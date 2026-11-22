@@ -76,7 +76,7 @@ describe("failuresRepository.health: mail", () => {
     expect(health.open.mail_dead).toBe(2);
     expect(health.mail).toEqual({
       queued: 3,
-      held: { mail_unapproved: 0, kind_disabled: 0, opted_out: 2, no_address: 1, not_allowlisted: 0, not_member: 0 },
+      held: { mail_unapproved: 0, kind_disabled: 0, opted_out: 2, no_address: 1, not_allowlisted: 0, not_member: 0, experiment_control: 0 },
     });
     // The 4th/5th queries are operatorCounts()'s own SQL (lib/repositories/mail-outbox.ts),
     // not a copy re-derived here -- both use the DB clock, never a JS Date.

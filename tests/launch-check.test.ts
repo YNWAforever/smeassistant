@@ -19,6 +19,8 @@ function fixtureFetch(canonicalOrigin = origin) {
       "/api/owner/magic-link": json(400, "invalid_email"),
       "/api/oauth/google/claim/start": json(401, "unauthenticated"),
       "/api/webhooks/stripe": json(400, "Missing stripe-signature header"),
+      "/api/cron/dispatch": json(401, "unauthorized"),
+      "/api/workspaces/00000000-0000-4000-8000-000000000000/my-mail-preferences": json(401, "unauthenticated"),
       "/api/scan/start": json(400, "market must be HK or TW"),
     };
     const r = bodies[url.pathname] ?? reply(200, `<HTML data-theme='light' LANG='${url.pathname.slice(1)}'>`);
@@ -29,10 +31,20 @@ function fixtureFetch(canonicalOrigin = origin) {
 describe("public launch checks", () => {
   it("lists bounded public probes without registration or fixture-mode claims", () => {
     const probes = buildProbes(origin, { claimFlagOn: true });
-    expect(probes).toHaveLength(11);
+    expect(probes).toHaveLength(13);
     expect(probes.every((p) => p.category)).toBe(true);
     expect(probes.map((p) => p.name).join(" ")).not.toMatch(/registered|fixture guard/);
-    expect(probes.filter((p) => p.method === "POST").map((p) => p.body)).toEqual([{}, {}, { business_name: "launch-check", market: "XX", manual_entry: true }]);
+    expect(probes.filter((p) => p.method === "POST").map((p) => p.body)).toEqual([{}, {}, {}, { business_name: "launch-check", market: "XX", manual_entry: true }]);
+  });
+
+  it("treats the cron endpoint and member mail preferences as closed without credentials", () => {
+    expect(evaluate(probe("cron dispatch rejection"), json(401, "unauthorized")).ok).toBe(true);
+    expect(evaluate(probe("member mail preference rejection"), json(401, "unauthenticated")).ok).toBe(true);
+    // A 200 would mean the hosted origin accepts anonymous writes to either.
+    expect(evaluate(probe("cron dispatch rejection"), reply(200, "{\"ok\":true}")).ok).toBe(false);
+    expect(evaluate(probe("member mail preference rejection"), reply(200, "{\"ok\":true}")).ok).toBe(false);
+    // A wrong error string is a different failure and must not pass as closed.
+    expect(evaluate(probe("cron dispatch rejection"), json(401, "forbidden")).ok).toBe(false);
   });
 
   it("recognizes the anonymous authentication boundary with claim enabled", () => {
@@ -156,7 +168,7 @@ describe("launch-check command", () => {
     fetchImpl.mockImplementationOnce(stalled);
     const log = vi.fn();
     expect(await main(["--origin", origin, "--claim-flag", "on"], { fetchImpl, log, timeoutMs: 5 })).toBe(1);
-    expect(fetchImpl).toHaveBeenCalledTimes(11);
+    expect(fetchImpl).toHaveBeenCalledTimes(13);
     expect(log.mock.calls.flat().join("\n")).toContain("request failed:");
   });
 });

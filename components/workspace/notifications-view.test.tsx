@@ -25,7 +25,7 @@ function model(overrides: Partial<NotificationsModel> = {}): NotificationsModel 
     email: { rescanComplete: true, regressionAlert: true, monthlyDigest: true },
     role: "owner",
     mailState: "closed",
-    myEmails: { rescanComplete: false, regressionAlert: false },
+    myEmails: { rescanComplete: false, regressionAlert: false, weeklyTask: false },
     myAddress: "owner@example.com",
     ...overrides,
   };
@@ -77,7 +77,7 @@ describe("NotificationsView", () => {
     const root = render(model({
       mailState: "open",
       email: { rescanComplete: false, regressionAlert: true, monthlyDigest: true },
-      myEmails: { rescanComplete: true, regressionAlert: true },
+      myEmails: { rescanComplete: true, regressionAlert: true, weeklyTask: false },
     }));
     const card = cardFor(root, t("en", "mail.myEmailsTitle"));
     const blocked = t("en", "mail.kindBlocked");
@@ -93,7 +93,7 @@ describe("NotificationsView", () => {
     const root = render(model({
       mailState: "none_on",
       email: { rescanComplete: false, regressionAlert: false, monthlyDigest: true },
-      myEmails: { rescanComplete: false, regressionAlert: false },
+      myEmails: { rescanComplete: false, regressionAlert: false, weeklyTask: false },
     }));
     expect(root.textContent).not.toContain(t("en", "mail.kindBlocked"));
   });
@@ -128,5 +128,17 @@ describe("NotificationsView", () => {
     const switches = card ? Array.from(card.querySelectorAll('button[role="switch"]')) : [];
     expect(switches.length).toBeGreaterThan(0);
     for (const el of switches) expect(el.hasAttribute("disabled")).toBe(false);
+  });
+
+  it("offers the weekly task email with its own limits and no workspace gate", () => {
+    const root = render(model({ myEmails: { rescanComplete: false, regressionAlert: false, weeklyTask: true } }));
+    const card = cardFor(root, t("en", "mail.myEmailsTitle"));
+    expect(card?.textContent).toContain(t("en", "mail.weeklyTask"));
+    // Says when it will not arrive: a week without a task sends nothing.
+    expect(card?.textContent).toContain(t("en", "mail.weeklyTaskNote"));
+    // And, while the pilot runs, that the member may be assigned to a no-email group.
+    expect(card?.textContent).toContain(t("en", "mail.weeklyTaskPilot"));
+    // The workspace gate note belongs to the two scan kinds only.
+    expect(card?.textContent).not.toContain(t("en", "mail.kindBlocked"));
   });
 });

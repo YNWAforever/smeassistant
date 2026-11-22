@@ -175,6 +175,20 @@ import { ReportPage } from "@/components/report-view";
 import { DashboardPriorities } from "./dashboard-priorities";
 const priority = (rank: number): ReportProps["priorities"][number] => ({ key: `priority-${rank}`, rank, label: `Action ${rank}`, module: "ig", moduleLabel: "Instagram", severity: "high", severityLabel: "High", tone: "high", scoreImpact: null, overallImpact: null, summary: "Supporting sentence", action: "Private action", evidence: { source: "Private source", excerpt: "Private excerpt", observedAt: null }, effort: null });
 const detailed: ReportProps = { ...report, priorities: [priority(2), priority(1), priority(3), priority(4)], findingGroups: [{ module: "ig", label: "Instagram details", findings: [{ id: "finding", key: "priority-2", module: "ig", label: "Private finding", severity: "high", severityLabel: "High", tone: "high", scoreImpact: null, overallImpact: null, message: "Private message", action: "Private action", evidence: [["source", "Private excerpt"]], fixPackDraft: "Private draft" }] }], evidence: [{ id: "image", provider: "instagram", evidenceType: "post", sourceUrl: "https://example.com/source", mediaUrl: "/private-photo", capturedAt: "2026-09-07", publishedAt: null, text: "Fixture photo", status: "stored", limitationCode: null }] };
+it("opens a review task only when the report has both a relevant finding and an unanswered sample", () => {
+  const review = { rating: 4, text: "", time: "2026-09-07", ownerResponse: null };
+  const gbp = { name: "Fixture Cafe", address: "", mapsUrl: null, rating: null, reviewsCount: null, categories: [], recentReviews: [review] };
+  const proof = { ig: null, gbp, aeo: null, merchant: null, trust: null };
+  const group = detailed.findingGroups[0];
+  const withEvidence = { ...report, proof, findingGroups: [{ ...group, findings: [{ ...group.findings[0], key: "gbp.owner_response_low" }] }] };
+  const reviewLink = (data: ReportProps) => [...markup(<DashboardSummary report={data} />).querySelectorAll("a")].find(a => a.textContent?.includes("Prepare a review reply"));
+  const link = reviewLink(withEvidence);
+  expect(new URL(link!.href).searchParams.get("returnTo")).toBe("/en/owner/onboarding?claim=fixture&first=review-response");
+  expect(reviewLink({ ...withEvidence, findingGroups: [] })).toBeUndefined();
+  expect(reviewLink({ ...withEvidence, proof: { ...proof, gbp: { ...gbp, recentReviews: [{ ...review, ownerResponse: "Already replied" }] } } })).toBeUndefined();
+  expect(reviewLink({ ...withEvidence, sample: true })).toBeUndefined();
+});
+
 describe("dashboard priorities", () => {
   it("preserves supplied non-sequential ranks instead of using display indexes", () => {
     const root = markup(<DashboardPriorities report={{ ...report, priorities: [priority(7), priority(12)] }} />);

@@ -112,12 +112,24 @@ it("refuses a different expected target before transport", async () =>
   expect(
     (await readiness({ ...env, NEON_READINESS_DATABASE: "other" })).category,
   ).toBe("target"));
-it('T21 rejects mutation privileges on immutable brand history',async()=>{
+it("T21 rejects mutation privileges on immutable brand history",async()=>{
   expect((await readiness(env)).status).toBe('ready');
   await db.query('GRANT UPDATE,DELETE,TRUNCATE ON brand_revisions TO sme_app_runtime');
   try{expect(await readiness(env)).toMatchObject({status:'not_ready',category:'privileges'})}
   finally{await db.query('REVOKE UPDATE,DELETE,TRUNCATE ON brand_revisions FROM sme_app_runtime')}
   expect((await readiness(env)).status).toBe('ready');
+});
+it("rejects write grants on pilot evidence, which only its trigger may write", async () => {
+  expect((await readiness(env)).status).toBe("ready");
+  // 0028 grants the runtime SELECT on this table alone; a stray INSERT would
+  // let the application forge actor-role history the pilot reports as evidence.
+  await db.query("GRANT INSERT,UPDATE,DELETE ON owner_pilot_actor_evidence TO sme_app_runtime");
+  try {
+    expect(await readiness(env)).toMatchObject({ status: "not_ready", category: "privileges" });
+  } finally {
+    await db.query("REVOKE INSERT,UPDATE,DELETE ON owner_pilot_actor_evidence FROM sme_app_runtime");
+  }
+  expect((await readiness(env)).status).toBe("ready");
 });
 it("Stage 3 requires only confirmation-column updates and rejects mutable search evidence grants", async () => {
   expect((await readiness(env)).status).toBe("ready");

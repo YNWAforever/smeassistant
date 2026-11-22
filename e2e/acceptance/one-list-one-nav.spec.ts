@@ -72,7 +72,19 @@ for (const item of [
     await page.locator("details.queue-more summary").click();
     await page.getByRole("link", { name: item.drafts, exact: true }).click();
     await expect(page).toHaveURL(/location=primary&view=fixpack/);
+    await page.setViewportSize({ width: 375, height: 812 });
     await page.goto(`${base}/actions/new?location=primary`);
+    const visualTools = page.locator(".create-visual-tools");
+    await expect(visualTools).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    // The portal answers /en/ and /zh-HK/; Taiwan Chinese is a 404.
+    const portal = item.locale === "en" ? "en" : "zh-HK";
+    await expect(visualTools.getByRole("link")).toHaveCount(2);
+    await expect(visualTools.getByRole("link").nth(0)).toHaveAttribute("href", `https://aip.fimmick.com/${portal}/agents/ai-image-editor-PRO-multi-photo`);
+    const upload = visualTools.getByRole("link").nth(1);
+    await upload.click();
+    await expect(page).toHaveURL(`${environment.app}${base}/business/assets?location=primary`);
+    await page.goBack();
     await expect(page.locator(".goal-card:visible")).toHaveCount(3);
     const other = page.locator("details.other-goals");
     await expect(other).not.toHaveAttribute("open");

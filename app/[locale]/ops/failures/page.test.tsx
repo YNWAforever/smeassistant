@@ -14,7 +14,7 @@ const HEALTH: OperatorHealth = {
   recent: { scan_failed: { day: 2, week: 5 }, draft_failed: { day: 0, week: 1 } },
   open: { scan_dead_lettered: 1, google_connection: 0, workspace_processing: 0, mail_dead: 4 },
   categories: [{ category: "COLLECTION_FAILED", day: 2, week: 4 }],
-  mail: { queued: 7, held: { mail_unapproved: 0, kind_disabled: 0, opted_out: 3, no_address: 1, not_allowlisted: 0, not_member: 0 } },
+  mail: { queued: 7, held: { mail_unapproved: 0, kind_disabled: 0, opted_out: 3, no_address: 1, not_allowlisted: 0, not_member: 0, experiment_control: 0 } },
 };
 const DEAD: FailureItem = {
   kind: "scan_dead_lettered", id: "3fa85f64-5717-4562-b3fc-2c963f66afa6", reference: "SCAN-3FA85F", correlationId: null,

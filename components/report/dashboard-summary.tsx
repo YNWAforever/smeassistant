@@ -3,6 +3,9 @@ import { DemoBadge, FactType } from "@/components/product-ui";
 import { CoverageMeter } from "@/components/visual/coverage-meter";
 import { ScoreDial } from "@/components/visual/score-dial";
 import { TrendChip } from "@/components/visual/trend";
+import { reviewOnboardingHref } from "@/lib/funnel/review-handoff";
+import { isUnansweredReview } from "@/lib/workspace/evidence-inputs";
+import { templateForFinding } from "@/lib/workspace/templates";
 import { ReportActions } from "./report-actions";
 import { Badge } from "@/components/ui/badge";
 import { copy } from "@/lib/copy";
@@ -28,6 +31,10 @@ export function DashboardSummary({ report }: { report: ReportProps }) {
   const body = failed ? c.failedBody : score == null ? c.withheldBody : comparison.kind === "comparable" ? comparison.body : comparison.kind === "incomparable" ? comparison.reason : comparison.kind === "not_evaluated" ? comparisonC.currentReportBody : c.firstScanBody;
   const scanDate = report.scannedAt && !Number.isNaN(Date.parse(report.scannedAt)) ? report.scannedAt : null;
   const summary = report.access !== "public" && !report.locked ? report.summary : null;
+  const canPrepareReply = Boolean(report.proof?.gbp?.recentReviews.some(isUnansweredReview))
+    && report.findingGroups.some(group => group.findings.some(finding => templateForFinding(finding.key)?.key === "review-response"));
+  const claimQuery = new URLSearchParams({ claim: report.slug ?? "" });
+  if (canPrepareReply && report.slug) claimQuery.set("returnTo", reviewOnboardingHref(report.locale, report.slug));
   return <section className={styles.summary} aria-labelledby="dashboard-title">
     <header className={styles.titleRow}>
       <div>
@@ -78,7 +85,7 @@ export function DashboardSummary({ report }: { report: ReportProps }) {
           <h2>{c.claimTitle}</h2>
           <p>{c.claimBody}</p>
         </div>}
-        <ReportActions locale={report.locale} claimHref={report.access === "viewer" && report.slug ? `/${report.locale}/owner/sign-in?claim=${encodeURIComponent(report.slug)}` : undefined} />
+        <ReportActions locale={report.locale} claimLabel={canPrepareReply ? copy[report.locale].report.actions.prepareReply : undefined} claimHref={report.access === "viewer" && report.slug ? `/${report.locale}/owner/sign-in?${claimQuery}` : undefined} />
       </aside>
     )}
   </section>;

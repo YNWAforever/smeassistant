@@ -147,6 +147,12 @@
 .goal-card.is-selected { border-color: var(--teal); background: var(--teal-soft); box-shadow: 0 0 0 1px var(--teal) inset; }
 .create-tabs [data-slot="tabs-content"] { padding: 18px; }
 .create-tabs [data-slot="tabs-content"] > .eyebrow { margin: 0 0 10px; }
+.create-visual-tools { display: grid; gap: 10px; margin: 0 0 22px; }
+.create-visual-tools h2, .create-visual-tools p { margin: 0; }
+.create-visual-tools p { color: var(--ink-3); }
+.create-visual-tools .destination-list { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+.create-visual-tools .text-link { display: inline-flex; justify-self: start; align-items: center; gap: 6px; }
+.create-visual-tools .text-link svg { width: 16px; height: 16px; }
 .create-review-layout { display: grid; margin-top: 14px; grid-template-columns: minmax(0, 1.5fr) minmax(280px, .75fr); align-items: start; gap: 14px; }
 .create-review-layout > * { min-width: 0; }
 .required-inputs { display: flex; margin-top: 18px; flex-wrap: wrap; align-items: center; gap: 8px; }

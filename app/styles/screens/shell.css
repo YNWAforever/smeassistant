@@ -553,12 +553,10 @@
     width: 100%;
     min-width: 0;
   }
-/* The search-glass mark is decorative and read as a search button; phones give its room to the shop and location. */
-.workspace-mobile-brand > .brand-mark {
-    display: none;
-  }
+/* Keep the wordmark compact so that the selected shop and location stay readable. */
+.workspace-mobile-brand > img { width: clamp(44px, 12vw, 64px); height: auto; flex: none; }
 /* The top bar already carries the location menu on phones; the page copy would repeat it. */
-.workspace-shell:has(.workspace-topbar .mobile-location-select) .workspace-content .page-intro .location-select {
+.workspace-shell:has(.workspace-topbar .mobile-location-select) .workspace-content :is(.page-intro, .home-v2 .kinnso-page-header) .location-select {
     display: none;
   }
 .assistant-sheet {

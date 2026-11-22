@@ -70,7 +70,7 @@ test("late measured usage settles after timeout without another inference or a l
   await page.goto(`/en/owner/${merchant.slug}/actions/${merchant.actionId}`);
   await expect(page.locator("#draft-content")).toHaveValue(original);
   await expect(page.locator("#draft-content")).toHaveAttribute("readonly", "");
-  await page.locator(".approval-panel").getByRole("button", { name: "Change the draft", exact: true }).click();
+  await page.locator(".approval-panel").getByRole("button", { name: "Edit this draft", exact: true }).click();
   const before = (await (await fetch(`${environment.llm}/requests`)).json()).length;
   await fetch(`${environment.llm}/hold`, { method: "POST" });
   try {
@@ -99,7 +99,7 @@ test("late measured usage settles after timeout without another inference or a l
     await expect(page.getByRole("button", { name: "Reload draft and run status" })).toBeVisible();
     await page.reload(); await waitForHydration(page);
     await expect(page.locator("#draft-content")).toHaveValue(original);
-    await page.locator(".approval-panel").getByRole("button", { name: "Change the draft", exact: true }).click();
+    await page.locator(".approval-panel").getByRole("button", { name: "Edit this draft", exact: true }).click();
     await expect(page.locator(".draft-editor-card").getByRole("button", { name: "Regenerate with the agent as a new version", exact: true })).toBeEnabled();
     expect(sql(environment.db, `select count(*) from deliveries where workspace_id='${merchant.workspaceId}';`)).toBe("0");
     await page.screenshot({ path: `${evidence}/late-usage-settled.png`, fullPage: true });

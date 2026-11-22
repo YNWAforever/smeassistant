@@ -678,7 +678,7 @@ describe("getNotifications", () => {
     const model = await getNotifications(invited);
 
     expect(model.myAddress).toBe("real-signin@example.test");
-    expect(model.myEmails).toEqual({ rescanComplete: true, regressionAlert: false });
+    expect(model.myEmails).toEqual({ rescanComplete: true, regressionAlert: false, weeklyTask: false });
     expect(mailOutboxMock.memberSwitches).toHaveBeenCalledWith("ws-1", "u1");
   });
 
@@ -697,7 +697,7 @@ describe("getNotifications", () => {
 
     const model = await getNotifications(ctx);
 
-    expect(model.myEmails).toEqual({ rescanComplete: false, regressionAlert: false });
+    expect(model.myEmails).toEqual({ rescanComplete: false, regressionAlert: false, weeklyTask: false });
     expect(model.myAddress).toBeNull();
     expect(model.role).toBe("owner");
   });

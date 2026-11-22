@@ -1,28 +1,48 @@
 import "server-only";
 import type { Pool, PoolClient } from "pg";
-import { LEASE_MINUTES, type HoldReason, type MailKind, type RecipientFacts } from "../mail/decide";
+import { LEASE_MINUTES, MAIL_KIND_RULES, type HoldReason, type MailKind, type RecipientFacts, type ScanMailKind } from "../mail/decide";
 
 type Locale = "en" | "zh-HK" | "zh-TW";
 
-function notifyColumn(kind: MailKind): "notify_rescan_complete" | "notify_regression_alert" {
-  return kind === "rescan_complete" ? "notify_rescan_complete" : "notify_regression_alert";
+/**
+ * The workspace gate for a kind, as SQL (`TRUE` when the kind has none). The
+ * weekly task email is the member's own choice, so 0029 gives it no workspace
+ * toggle; every scan kind still reads its `notify_*` column.
+ */
+function kindAllowedSql(kind: MailKind): string {
+  const toggle = MAIL_KIND_RULES[kind].workspaceToggle;
+  return toggle === null ? "TRUE" : `w.${toggle}`;
 }
 
-function memberColumn(kind: MailKind): "mail_rescan_complete" | "mail_regression_alert" {
-  return kind === "rescan_complete" ? "mail_rescan_complete" : "mail_regression_alert";
+function memberColumn(kind: MailKind): string {
+  return MAIL_KIND_RULES[kind].memberOptIn;
 }
+
+/**
+ * Phase 21: an active enrollment in the control arm suppresses the weekly mail
+ * only. Scan mail is unrelated to the experiment and never reads this.
+ */
+const EXPERIMENT_HELD_SQL = `EXISTS (
+  SELECT 1 FROM owner_pilot_enrollments e
+  WHERE e.owner_user_id = $2 AND e.status = 'active' AND e.email_arm = 'control'
+)`;
 
 export interface OutboxInsert {
   id: string;
   workspace_id: string;
   user_id: string;
-  job_id: string;
+  /** Null for the weekly task email; the 0029 shape check forbids null for scan kinds. */
+  job_id: string | null;
   kind: MailKind;
   to_address: string | null;
   locale: Locale;
   state: "queued" | "held";
   hold_reason: HoldReason | null;
   payload: Record<string, unknown>;
+  /** ISO week label for weekly_task rows; null for scan mail. */
+  dedupe_key?: string | null;
+  /** Weekly rows expire with their week. */
+  expires_at?: Date | null;
 }
 
 /** The full outbox row a claim hands to the sender. `lease_token` is non-null: claimDue always sets a fresh one. */
@@ -30,13 +50,15 @@ export interface ClaimedRow {
   id: string;
   workspace_id: string;
   user_id: string;
-  job_id: string;
+  job_id: string | null;
   kind: MailKind;
   to_address: string | null;
   locale: Locale;
   state: string;
   hold_reason: HoldReason | null;
   payload: Record<string, unknown>;
+  dedupe_key: string | null;
+  expires_at: Date | null;
   attempts: number;
   lease_token: string;
   lease_until: Date;
@@ -54,12 +76,15 @@ export type FinishOutcome =
 export interface MemberMailSwitchUpdate {
   rescanComplete?: boolean;
   regressionAlert?: boolean;
+  /** Phase 21: the member's own weekly task email opt-in. */
+  weeklyTask?: boolean;
   locale: Locale | null;
 }
 
 export interface MemberMailSwitches {
   rescanComplete: boolean;
   regressionAlert: boolean;
+  weeklyTask: boolean;
   locale: Locale | null;
   /** `app_users.email` for this member's `user_id` -- the address mail is actually sent to (never `workspace_members.email`, the invite address). */
   address: string | null;
@@ -90,7 +115,45 @@ const EMPTY_HELD_COUNTS: Record<HoldReason, number> = {
   no_address: 0,
   not_allowlisted: 0,
   not_member: 0,
+  experiment_control: 0,
 };
+
+/**
+ * One member's current mail facts for a kind. Shared by the enqueue-time read
+ * and the send-time re-check so the two can never disagree about which columns
+ * or which experiment rule apply.
+ */
+async function readMemberFacts(client: Pool | PoolClient, userId: string, workspaceId: string, kind: MailKind): Promise<RecipientFacts> {
+  const result = await client.query<{
+    accepted: boolean;
+    kind_allowed: boolean;
+    opted_in: boolean;
+    address: string | null;
+    experiment_held: boolean;
+  }>(
+    `SELECT (m.accepted_at IS NOT NULL) AS accepted,
+            ${kindAllowedSql(kind)} AS kind_allowed,
+            coalesce(m.${memberColumn(kind)}, false) AS opted_in,
+            u.email AS address,
+            ${EXPERIMENT_HELD_SQL} AS experiment_held
+     FROM workspaces w
+     LEFT JOIN workspace_members m ON m.workspace_id = w.id AND m.user_id = $2 AND m.accepted_at IS NOT NULL
+     LEFT JOIN app_users u ON u.id = $2
+     WHERE w.id = $1`,
+    [workspaceId, userId],
+  );
+  const r = result.rows[0];
+  if (!r) return { accepted: false, kindAllowed: false, optedIn: false, address: null };
+  return {
+    accepted: r.accepted,
+    kindAllowed: r.kind_allowed,
+    optedIn: r.opted_in,
+    address: r.address,
+    // Only the weekly kind can be held by the experiment; a scan kind must
+    // never be reported as experiment-held even for an enrolled control owner.
+    experimentHeld: kind === "weekly_task" ? r.experiment_held : false,
+  };
+}
 
 /**
  * The mail outbox (docs/superpowers/specs/2026-09-27-mail-outbox-design.md
@@ -113,9 +176,9 @@ export function mailOutboxRepository(client: Pool | PoolClient) {
      */
     async recipients(
       workspaceId: string,
-      kind: MailKind,
+      kind: ScanMailKind,
     ): Promise<Array<{ userId: string; facts: RecipientFacts; locale: Locale | null }>> {
-      const notifyCol = notifyColumn(kind);
+      const notifySql = kindAllowedSql(kind);
       const memberCol = memberColumn(kind);
       const result = await client.query<{
         user_id: string;
@@ -124,7 +187,7 @@ export function mailOutboxRepository(client: Pool | PoolClient) {
         address: string | null;
         locale: Locale | null;
       }>(
-        `SELECT m.user_id, w.${notifyCol} AS kind_allowed, m.${memberCol} AS opted_in, u.email AS address, m.mail_locale AS locale
+        `SELECT m.user_id, ${notifySql} AS kind_allowed, m.${memberCol} AS opted_in, u.email AS address, m.mail_locale AS locale
          FROM workspace_members m
          JOIN workspaces w ON w.id = m.workspace_id
          JOIN app_users u ON u.id = m.user_id
@@ -139,20 +202,24 @@ export function mailOutboxRepository(client: Pool | PoolClient) {
     },
 
     /**
-     * `on conflict (id) do nothing`: the deterministic id (completionId in
-     * the enqueue caller) means a re-run completion, or a duplicate delivery
+     * `on conflict do nothing` (no target): the deterministic id (completionId
+     * in the enqueue caller) means a re-run completion, or a duplicate delivery
      * of the same enqueue call, inserts nothing extra and never resurrects or
-     * resets a row that has since moved on (Review Focus 3).
+     * resets a row that has since moved on (Review Focus 3). Phase 21 adds a
+     * second uniqueness rule -- one weekly email per owner per week -- and the
+     * untargeted form covers both without the caller having to know which one
+     * fired.
      */
     async insert(rows: OutboxInsert[]): Promise<number> {
       if (!rows.length) return 0;
       const result = await client.query<{ id: string }>(
-        `INSERT INTO mail_outbox(id,workspace_id,user_id,job_id,kind,to_address,locale,state,hold_reason,payload)
-         SELECT x.id,x.workspace_id,x.user_id,x.job_id,x.kind,x.to_address,x.locale,x.state,x.hold_reason,x.payload
+        `INSERT INTO mail_outbox(id,workspace_id,user_id,job_id,kind,to_address,locale,state,hold_reason,payload,dedupe_key,expires_at)
+         SELECT x.id,x.workspace_id,x.user_id,x.job_id,x.kind,x.to_address,x.locale,x.state,x.hold_reason,x.payload,x.dedupe_key,x.expires_at
          FROM jsonb_to_recordset($1::jsonb) AS x(
            id uuid, workspace_id uuid, user_id uuid, job_id uuid, kind text,
-           to_address text, locale text, state text, hold_reason text, payload jsonb)
-         ON CONFLICT (id) DO NOTHING
+           to_address text, locale text, state text, hold_reason text, payload jsonb,
+           dedupe_key text, expires_at timestamptz)
+         ON CONFLICT DO NOTHING
          RETURNING id`,
         [JSON.stringify(rows)],
       );
@@ -185,8 +252,8 @@ export function mailOutboxRepository(client: Pool | PoolClient) {
          FROM due
          WHERE m.id = due.id
          RETURNING m.id, m.workspace_id, m.user_id, m.job_id, m.kind, m.to_address, m.locale,
-                   m.state, m.hold_reason, m.payload, m.attempts, m.lease_token, m.lease_until,
-                   m.next_attempt_at, m.created_at`,
+                   m.state, m.hold_reason, m.payload, m.dedupe_key, m.expires_at, m.attempts,
+                   m.lease_token, m.lease_until, m.next_attempt_at, m.created_at`,
         [now, limit, LEASE_MINUTES],
       );
       return result.rows;
@@ -198,29 +265,19 @@ export function mailOutboxRepository(client: Pool | PoolClient) {
       return result.rows.length>0;
     },
 
+    /**
+     * Current membership/gate/switch/address (and, for the weekly kind, the
+     * pilot arm) for one member, re-read just before sending. Also the
+     * enqueue-time read for the weekly task email, which has no scan job to
+     * hang the decision on.
+     */
+    async memberFacts(userId: string, workspaceId: string, kind: MailKind): Promise<RecipientFacts> {
+      return readMemberFacts(client, userId, workspaceId, kind);
+    },
+
     /** Current membership/gate/switch/address for a claimed row, re-read just before sending. */
     async sendFacts(row: ClaimedRow): Promise<RecipientFacts> {
-      const notifyCol = notifyColumn(row.kind);
-      const memberCol = memberColumn(row.kind);
-      const result = await client.query<{
-        accepted: boolean;
-        kind_allowed: boolean;
-        opted_in: boolean;
-        address: string | null;
-      }>(
-        `SELECT (m.accepted_at IS NOT NULL) AS accepted,
-                w.${notifyCol} AS kind_allowed,
-                coalesce(m.${memberCol}, false) AS opted_in,
-                u.email AS address
-         FROM workspaces w
-         LEFT JOIN workspace_members m ON m.workspace_id = w.id AND m.user_id = $2 AND m.accepted_at IS NOT NULL
-         LEFT JOIN app_users u ON u.id = $2
-         WHERE w.id = $1`,
-        [row.workspace_id, row.user_id],
-      );
-      const r = result.rows[0];
-      if (!r) return { accepted: false, kindAllowed: false, optedIn: false, address: null };
-      return { accepted: r.accepted, kindAllowed: r.kind_allowed, optedIn: r.opted_in, address: r.address };
+      return readMemberFacts(client, row.user_id, row.workspace_id, row.kind);
     },
 
     /**
@@ -309,9 +366,10 @@ export function mailOutboxRepository(client: Pool | PoolClient) {
         `UPDATE workspace_members
          SET mail_rescan_complete = COALESCE($3, mail_rescan_complete),
              mail_regression_alert = COALESCE($4, mail_regression_alert),
-             mail_locale = $5
+             mail_locale = $5,
+             mail_weekly_task = COALESCE($6, mail_weekly_task)
          WHERE workspace_id=$1 AND user_id=$2 AND accepted_at IS NOT NULL`,
-        [workspaceId, userId, updates.rescanComplete ?? null, updates.regressionAlert ?? null, updates.locale],
+        [workspaceId, userId, updates.rescanComplete ?? null, updates.regressionAlert ?? null, updates.locale, updates.weeklyTask ?? null],
       );
     },
 
@@ -323,8 +381,8 @@ export function mailOutboxRepository(client: Pool | PoolClient) {
      * member actually signs in and receives mail with).
      */
     async memberSwitches(workspaceId: string, userId: string): Promise<MemberMailSwitches | null> {
-      const result = await client.query<{ mail_rescan_complete: boolean; mail_regression_alert: boolean; mail_locale: Locale | null; address: string | null }>(
-        `SELECT m.mail_rescan_complete, m.mail_regression_alert, m.mail_locale, u.email AS address
+      const result = await client.query<{ mail_rescan_complete: boolean; mail_regression_alert: boolean; mail_weekly_task: boolean; mail_locale: Locale | null; address: string | null }>(
+        `SELECT m.mail_rescan_complete, m.mail_regression_alert, m.mail_weekly_task, m.mail_locale, u.email AS address
          FROM workspace_members m
          LEFT JOIN app_users u ON u.id = m.user_id
          WHERE m.workspace_id=$1 AND m.user_id=$2 AND m.accepted_at IS NOT NULL`,
@@ -332,7 +390,7 @@ export function mailOutboxRepository(client: Pool | PoolClient) {
       );
       const row = result.rows[0];
       if (!row) return null;
-      return { rescanComplete: row.mail_rescan_complete, regressionAlert: row.mail_regression_alert, locale: row.mail_locale, address: row.address };
+      return { rescanComplete: row.mail_rescan_complete, regressionAlert: row.mail_regression_alert, weeklyTask: row.mail_weekly_task, locale: row.mail_locale, address: row.address };
     },
 
     /**

@@ -130,7 +130,7 @@ describe("retryDelayMinutes", () => {
 
 describe("exported vocabularies", () => {
   it("MAIL_KINDS matches the schema's kind check constraint", () => {
-    expect(MAIL_KINDS).toEqual(["rescan_complete", "regression_alert"]);
+    expect(MAIL_KINDS).toEqual(["rescan_complete", "regression_alert", "weekly_task"]);
   });
 
   it("HOLD_REASONS matches the schema's hold_reason check constraint", () => {
@@ -141,6 +141,7 @@ describe("exported vocabularies", () => {
       "no_address",
       "not_allowlisted",
       "not_member",
+      "experiment_control",
     ]);
   });
 });

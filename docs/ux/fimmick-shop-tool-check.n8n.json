@@ -1,0 +1,48 @@
+{
+  "name": "Kinnso OS | Check four shop tools in Fimmick",
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "nodes": [
+    {
+      "id": "b1706476-9ac3-449d-a675-d9adcada50c2",
+      "name": "Check catalog manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0],
+      "parameters": {}
+    },
+    {
+      "id": "8e0061eb-e997-4066-b769-5d99da7d8e56",
+      "name": "Read Fimmick tool catalog",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, 0],
+      "notesInFlow": true,
+      "notes": "Select a Header Auth credential with the name Authorization and the value Bearer followed by a space and your Fimmick token.",
+      "parameters": {
+        "method": "GET",
+        "url": "https://aip.fimmick.com/api/v1/aigc/tools",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Accept", "value": "application/json" }] },
+        "options": { "timeout": 15000, "redirect": { "redirect": { "followRedirects": false } }, "response": { "response": { "responseFormat": "json" } } }
+      }
+    },
+    {
+      "id": "38063e76-81ef-4649-a46b-3eed195d7ed6",
+      "name": "Match shop tools and report costs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [560, 0],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const catalog = $input.first().json.data;\nif (!Array.isArray(catalog)) throw new Error('Expected the Fimmick tool collection in data.');\nconst shortlist = [\n  ['Improve a shop photo', 'AI image editor PRO Multi Photo', 'First pilot'],\n  ['Make a poster for a special', 'Offline Print Material Designer', 'First pilot'],\n  ['Show someone holding my product', 'Model Holding Products', 'Retail follow-up'],\n  ['Animate a product photo', 'Image-to-Video Animator', 'Later']\n];\nconst normalize = name => typeof name === 'string' ? name.trim().toLowerCase() : '';\nconst hasName = value => typeof value === 'string' && value.trim().length > 0;\nconst isCost = value => Number.isSafeInteger(value) && value >= 0;\nreturn shortlist.map(([task, name, stage], index) => {\n  const summary = { priority: index + 1, task, stage, display_name: name };\n  const matches = catalog.filter(tool => normalize(tool?.display_name) === normalize(name));\n  if (matches.length !== 1) {\n    return { json: { ...summary, catalog_status: matches.length ? 'ambiguous' : 'missing', matches: matches.length } };\n  }\n  const tool = matches[0];\n  const sameKey = catalog.filter(row => row?.unique_name === tool.unique_name);\n  if (hasName(tool.unique_name) && sameKey.length > 1) return { json: { ...summary, catalog_status: 'ambiguous', matches: sameKey.length } };\n  const complete = hasName(tool.identifier) && hasName(tool.unique_name) && Array.isArray(tool.fields) && isCost(tool.required_credits) && typeof tool.can_modify_result === 'boolean' && (!tool.can_modify_result || isCost(tool.required_credits_for_modification));\n  return { json: { ...summary, catalog_status: complete ? 'metadata_available' : 'incomplete_metadata', identifier: tool.identifier ?? null, unique_name: tool.unique_name ?? null, fields: tool.fields ?? null, generation_credits: tool.required_credits ?? null, modifications_supported: tool.can_modify_result ?? null, modification_credits: tool.required_credits_for_modification ?? null } };\n});"
+      }
+    }
+  ],
+  "connections": {
+    "Check catalog manually": { "main": [[{ "node": "Read Fimmick tool catalog", "type": "main", "index": 0 }]] },
+    "Read Fimmick tool catalog": { "main": [[{ "node": "Match shop tools and report costs", "type": "main", "index": 0 }]] }
+  }
+}

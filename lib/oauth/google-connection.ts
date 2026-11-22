@@ -216,6 +216,7 @@ export interface ClaimStatePayload {
   userId: string;
   nonce: string;
   issuedAt: number;
+  firstTask?: "review-response";
   /** smeassistant addition; see OAuthStatePayload.locale. */
   locale?: string;
 }
@@ -231,6 +232,7 @@ function isClaimStatePayload(value: unknown): value is ClaimStatePayload {
   const v = value as Record<string, unknown>;
   return (
     typeof v.jobId === "string" &&
+    (v.firstTask === undefined || v.firstTask === "review-response") &&
     typeof v.placeId === "string" &&
     typeof v.slug === "string" &&
     typeof v.userId === "string" &&
@@ -290,9 +292,10 @@ export function signClaimState(
   userId: string,
   nonce: string = randomBytes(16).toString("base64url"),
   locale?: string,
+  firstTask?: "review-response",
 ): string {
   const body = Buffer.from(
-    JSON.stringify({ jobId, placeId, slug, userId, nonce, issuedAt: Date.now(), ...(locale ? { locale } : {}) }),
+    JSON.stringify({ ...(firstTask ? { firstTask } : {}), jobId, placeId, slug, userId, nonce, issuedAt: Date.now(), ...(locale ? { locale } : {}) }),
     "utf8",
   ).toString("base64url");
   return `${body}.${sign(body, "claim")}`;

@@ -1,5 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import { test, expect, signIn } from "../../test/e2e/fixtures";
+import { sql } from "../../test/e2e/environment";
 
 /**
  * The redesigned Today answers one question on a 375×812 phone: what should I
@@ -26,6 +27,9 @@ for (const visual of [
   { locale: "zh-TW", heading: "今天", why: "為什麼是這件？", unavailable: "目前無法讀取已記錄的發現。" },
 ] as const) {
   test(`owner home shows one next step above the fold at 375px (${visual.locale})`, async ({ page, merchant, environment }) => {
+    sql(environment.db, `UPDATE workspaces SET business_name='榕樹茶室' WHERE id='${merchant.workspaceId}';
+      UPDATE locations SET name='大坑' WHERE id='${merchant.locationId}';
+      UPDATE actions SET summary='{"en":"Prepare a reply to a customer review.","zh-HK":"為一位客人嘅評論準備回覆。","zh-TW":"為一則顧客評論準備回覆。"}' WHERE id='${merchant.actionId}';`);
     await signIn(page, environment, merchant, "owner");
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto(`/${visual.locale}/owner/${merchant.slug}?location=primary`);
@@ -85,7 +89,10 @@ for (const visual of [
     await expect(page.locator(".assistant-launcher")).toHaveCount(0);
     await expect(page.locator(".home-v2-month")).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
-    await page.screenshot({ path: test.info().outputPath("owner-today-mobile.png"), fullPage: true });
+    await expect(page.locator(".home-v2-ask-suggestions a").first()).toBeHidden();
+    await expect(button).toHaveCSS("color", "rgb(37, 38, 31)");
+    await why.locator("summary").blur();
+    await page.screenshot({ path: test.info().outputPath("owner-today-mobile.png"), style: "nextjs-portal { display: none; }" });
   });
 }
 

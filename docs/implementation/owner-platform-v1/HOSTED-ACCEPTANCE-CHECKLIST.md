@@ -27,6 +27,7 @@ What that means:
 | §18–§20 | **Spend provider money** (live scans), or decide whether the scheduler may. |
 | §21 | **Changes billing configuration** (Stripe test mode). |
 | §22 | **Writes to a Fimmick-owned Google Business Profile listing** and changes **non-production** configuration (P4.6; a later candidate, not `080ddf6`). |
+| §23 | **Changes production configuration and sends real email** to the allowlisted staff recipient only (Phase 21 weekly task email; a later candidate, not `080ddf6`). |
 
 Each section starts with a one-line **Effect**.
 
@@ -236,7 +237,7 @@ ROLLBACK;
 **Effect: free, writes production data and stores a file** in the private Blob store.
 
 - **Needs:** the owner's decision to store a test file in production storage. **Cost:** negligible Vercel Blob storage.
-- **Preconditions:** a test workspace from §8; a small image you own (not a customer photo), under 5 MB, JPEG, PNG or WebP.
+- **Preconditions:** a test workspace from §8; a small image you own (not a customer photo), under 5 MB, JPEG, PNG or WebP. Storage must be configured first: a Vercel **private** Blob store with `BLOB_READ_WRITE_TOKEN` and the matching `BLOB_STORE_ID` (`docs/integration/neon-private-storage.md`; the server refuses a token and store id that belong to different stores, and without either it fails closed rather than writing anywhere).
 - **Steps:**
   1. Workspace → **Assets** → upload the image. Confirm its rights.
   2. Confirm the thumbnail displays.
@@ -316,7 +317,7 @@ ROLLBACK;
 - **Dependency:** the mail-producing event in step 3 is a completed workspace rescan, which first happens in §19 (paid, provider spend). Do steps 1–2 now; do steps 3–5 after §19, or record them `not run`.
 - **Steps:**
   1. **Invitation:** as an owner, Settings → Team → invite a test recipient as viewer. As the recipient, request a sign-in link at `/en/owner/sign-in` and open it. Confirm you join the workspace as viewer.
-  2. **Open application mail:** in Vercel set `APPLICATION_MAIL_APPROVED` to exactly `2026-10-mail-v2`, a new `MAIL_UNSUBSCRIBE_SECRET` of at least 32 random bytes (generate it in a password manager and type it straight into Vercel), and `MAIL_RECIPIENT_ALLOWLIST` to the DEC-05 test recipients → redeploy (`PHASE-3-REPORT.md` P3.5c, "Owner actions").
+  2. **Open application mail:** in Vercel set `APPLICATION_MAIL_APPROVED` to exactly `2026-11-mail-v3` (Phase 21 raised the template version; the older `2026-10-mail-v2` now leaves every kind closed), a new `MAIL_UNSUBSCRIBE_SECRET` of at least 32 random bytes (generate it in a password manager and type it straight into Vercel), and `MAIL_RECIPIENT_ALLOWLIST` to the DEC-05 test recipients → redeploy (`PHASE-3-REPORT.md` P3.5c, "Owner actions").
   3. After the §19 rescan completes, check the outbox:
 
      ```sql
@@ -630,6 +631,36 @@ ROLLBACK;
 
 - **Pass:** exactly one counted delivery for the version across publish and export; the reply on Google equals the approved text; a `delivery.publish_started`, a `delivery.published` and a `delivery.publish_cancelled` audit row; no review text, reviewer name or reply text in any delivery column; steps 2, 4, 7, 9 and 11 as described. **Fail:** a reply posted without the confirmation tick, a second counted delivery, an overwritten existing reply, a publish or delete offered to a role that may not use it, a delivery left `publishing` after **Check on Google** with Google reachable, or any text stored on a delivery.
 - **Fill in:** a new §5 row "Phase 4 flag: `GBP_REPLY_PUBLISH_ENABLED` (non-production)" in the release-evidence file of the candidate that contains P4.6, and the connector half of "Conditional preview/connector acceptance".
+
+## §23 Phase 21 weekly owner task email (staff-only staged send)
+
+**Effect: changes production configuration and sends real email to the allowlisted staff recipient only; writes production data (a member preference and one outbox row per opted-in owner-week).**
+
+> **Exposure:** with `WEEKLY_TASK_MAIL_ENABLED=1` and mail open, every opted-in member can receive one email each Monday. `MAIL_RECIPIENT_ALLOWLIST` is the only thing between a staged send and a real customer; keep it at the decided test recipients. **Rollback:** unset `WEEKLY_TASK_MAIL_ENABLED` (no new rows) or set `MAIL_PAUSED=true` (queued rows kept, nothing sends), then redeploy.
+
+- **Needs:** DEC-05 (recipients) and DEC-07 (sender, channel); the mail provider key. **Cost:** the sends you authorize — one message per opted-in member per week.
+- **Preconditions:** §2's journal includes `0029_pilot_weekly_email.sql`; mail is open at the Phase 21 template version (`APPLICATION_MAIL_APPROVED=2026-11-mail-v3`; the older `2026-10-mail-v2` leaves every kind closed) with `RESEND_API_KEY`, `REPORT_EMAIL_FROM`, `APP_ORIGIN` and `MAIL_UNSUBSCRIBE_SECRET`. The pass only enqueues during the **Monday 09:00 hour in `Asia/Hong_Kong`**; a deployment outside that hour sends nothing, which is expected rather than a failure.
+- **Steps:**
+  1. Sign in as the test owner, open Settings → Notifications → your own emails, enable "One task for the week" and save. Confirm the note about a possible no-email group is on screen before saving.
+  2. In Vercel set `WEEKLY_TASK_MAIL_ENABLED=1` (exactly `1`) with the allowlist at the test recipients → redeploy.
+  3. On a Monday between 09:00 and 09:59 HKT, invoke the cron route once with its bearer secret (`POST /api/cron/dispatch`). Record the `weekly` object from the response.
+  4. Check the outbox:
+
+     ```sql
+     BEGIN TRANSACTION READ ONLY;
+     SET LOCAL ROLE smeassistant_migrator;
+     SELECT id, user_id, kind, state, hold_reason, dedupe_key, expires_at,
+            to_address IS NOT NULL AS has_address, sent_at
+       FROM public.mail_outbox WHERE kind = 'weekly_task' ORDER BY created_at DESC LIMIT 20;
+     ROLLBACK;
+     ```
+
+  5. Confirm exactly one row for that owner and week, its state, the arrival time, that the task link opens the named action, and that the unsubscribe link opens `/unsubscribe`.
+  6. Confirm the negatives: an owner with no open task has no row; a control-arm owner holds with `experiment_control`; a member who never opted in has no row.
+  7. Roll back with `WEEKLY_TASK_MAIL_ENABLED` unset → redeploy.
+- **Evidence:** deployment ID; week label; the dispatch `weekly` object (`state`, `considered`, `enqueued`, `held`, `failed`, `deferred`); `mail_outbox` IDs, state, `hold_reason` and `sent_at`; arrival time; a screenshot of the switch and of the received message with the recipient's address redacted.
+- **Pass:** one opted-in owner, one row, one arrival, the correct language and task link; no row for any negative case; nothing `held` for a reason the runbook does not explain. **Fail:** a send to anyone outside the allowlist, more than one row per owner-week, a control-arm row that sent, or a row for an owner with no open task.
+- **Fill in:** a new §5 row "Phase 21 weekly task email (staged)" in the release-evidence file; attach the `report:pilot --pack` file for the week once the cohort is enrolled.
 
 ## Invitations and report recovery (not run)
 

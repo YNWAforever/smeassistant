@@ -387,8 +387,8 @@ export interface NotificationsModel {
    * email you".
    */
   mailState: MemberMailState;
-  /** The caller's own two mail opt-ins (`workspace_members.mail_*`), always editable regardless of role. */
-  myEmails: { rescanComplete: boolean; regressionAlert: boolean };
+  /** The caller's own three mail opt-ins (`workspace_members.mail_*`), always editable regardless of role. */
+  myEmails: { rescanComplete: boolean; regressionAlert: boolean; weeklyTask: boolean };
   /** The address mail would go to (the caller's own account email); null only if the session has none. */
   myAddress: string | null;
 }
@@ -414,12 +414,15 @@ function memberMailState(input: {
   address: string | null;
   allowlist: Set<string> | null;
   gates: { rescanComplete: boolean; regressionAlert: boolean };
-  mine: { rescanComplete: boolean; regressionAlert: boolean };
+  mine: { rescanComplete: boolean; regressionAlert: boolean; weeklyTask: boolean };
 }): MemberMailState {
   if (!input.open) return "closed";
   if (input.paused) return "paused";
   if (!input.address) return "no_address";
   if (input.allowlist && !input.allowlist.has(input.address.trim().toLowerCase())) return "not_allowlisted";
+  // Phase 21's weekly task email is deliberately outside this state: the note
+  // under it speaks about "when these happen" (scan events), and the weekly mail
+  // has its own opt-in, its own note, and no workspace gate at all.
   if (!input.mine.rescanComplete && !input.mine.regressionAlert) return "none_on";
   const deliverable = (input.mine.rescanComplete && input.gates.rescanComplete) || (input.mine.regressionAlert && input.gates.regressionAlert);
   return deliverable ? "open" : "blocked";
@@ -1055,6 +1058,7 @@ export async function getNotifications(ctx: WorkspaceContext): Promise<Notificat
   const myEmails = {
     rescanComplete: mySwitches?.rescanComplete ?? false,
     regressionAlert: mySwitches?.regressionAlert ?? false,
+    weeklyTask: mySwitches?.weeklyTask ?? false,
   };
   // The address mail is actually sent to (app_users.email via
   // memberSwitches), never ctx.account.email -- that is

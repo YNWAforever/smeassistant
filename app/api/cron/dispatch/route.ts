@@ -15,6 +15,8 @@ import { deadLetterRepository } from "@/lib/repositories/dead-letter";
 import { pauseState, logPauseRefusal } from "@/lib/budgets/pause";
 import { mailOutboxRepository } from "@/lib/repositories/mail-outbox";
 import { deliverMail, type DeliverMailSummary } from "@/lib/mail/deliver";
+import { sendWeeklyTaskMail, type WeeklyRunSummary } from "@/lib/mail/send-weekly-tasks";
+import { weeklyTaskRepository } from "@/lib/repositories/weekly-tasks";
 import { createMailTransport } from "@/lib/mail/transport";
 
 export const maxDuration = 60;
@@ -154,6 +156,26 @@ async function dispatchTick(budget: ExecutionBudget): Promise<Response> {
     failure("verify_website_actions", cause);
   }
 
+  // Phase 21: one weekly pass that enqueues the owner task email. It runs before
+  // the delivery step so a row enqueued during this tick can go out in the same
+  // pass. Both gates live inside: the flag is closed by default, and the pass
+  // only acts during the Monday 09:00 window in the report timezone.
+  let weekly: WeeklyRunSummary | null = null;
+  try {
+    assertExecutionBudget(budget);
+    const pool = getPool();
+    weekly = await sendWeeklyTaskMail({
+      now: () => new Date(),
+      env: process.env,
+      repo: mailOutboxRepository(pool),
+      tasks: weeklyTaskRepository(pool),
+      budget,
+    });
+    if (weekly.deferred) deferredSteps.push("enqueue_weekly_tasks");
+  } catch (cause) {
+    failure("enqueue_weekly_tasks", cause);
+  }
+
   // P3.5c: delivers the mail_outbox after the completion reconcile, so a
   // workspace-completion effect written earlier in this same tick (or a
   // stuck one just reconciled) can be mailed in the same pass. Its own
@@ -167,7 +189,7 @@ async function dispatchTick(budget: ExecutionBudget): Promise<Response> {
     failure("deliver_mail", cause);
   }
 
-  return NextResponse.json({ notified, reclaimCandidates, autoClosed, reconciled, verified, mail, ...(deferredSteps.length ? { deferredSteps: [...new Set(deferredSteps)] } : {}) }, { status: 200, headers: { "Cache-Control": "no-store" } });
+  return NextResponse.json({ notified, reclaimCandidates, autoClosed, reconciled, verified, weekly, mail, ...(deferredSteps.length ? { deferredSteps: [...new Set(deferredSteps)] } : {}) }, { status: 200, headers: { "Cache-Control": "no-store" } });
 }
 
 /**

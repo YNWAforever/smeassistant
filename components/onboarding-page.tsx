@@ -26,6 +26,7 @@ export type ClaimEvidence = {
   address?: string | null
   region: string | null
   workspaceId: string | null
+  locationId?: string | null
   placeId: string | null
   igHandle: string | null
   websiteUrl: string | null
@@ -45,6 +46,7 @@ export type SavedSetup = {
   approvedClaims: string
   /** A primary location exists, i.e. `POST /api/workspaces/claim` completed. */
   hasLocation: boolean
+  secondary?: boolean
   /** Profile existence is independent of whether its voice has been set. */
   brandProfileExists: boolean
   workspaceSlug: string | null
@@ -53,6 +55,7 @@ export type SavedSetup = {
 export type OnboardingProps = {
   locale: PrototypeLocale
   claim?: string
+  firstReview?: boolean
   plan?: string
   /**
    * Derived from persisted ownership. Legacy steps 3–4 resume at basics too;
@@ -139,7 +142,7 @@ export function OnboardingPage(props: OnboardingProps) {
   return <OnboardingForm key={[props.scopeKey, props.claim, props.evidence?.workspaceId, props.ownsWorkspace, props.savedUnavailable === true].join(":")} {...props} />
 }
 
-function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUnavailable = false, oauthEnabled, contacts = [], evidence, ownsWorkspace, gbpConnected, accessRequest, lookupFailed = false }: OnboardingProps) {
+function OnboardingForm({ locale, claim, firstReview, plan, resumeStep, saved = null, savedUnavailable = false, oauthEnabled, contacts = [], evidence, ownsWorkspace, gbpConnected, accessRequest, lookupFailed = false }: OnboardingProps) {
   const router = useRouter()
   const t = copy[locale].onboarding
   const { market, timezone } = marketOf(evidence?.region ?? null)
@@ -181,7 +184,9 @@ function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUn
   const existingBrand = ownsWorkspace && saved?.brandProfileExists === true
   const brandHref = saved?.workspaceSlug && /^[a-z0-9_-]+$/i.test(saved.workspaceSlug)
     ? `/${locale}/owner/${encodeURIComponent(saved.workspaceSlug)}/business/profile` : null
-  const reloadHref = `/${locale}/owner/onboarding${claim ? `?claim=${encodeURIComponent(claim)}` : ""}`
+  const finishLabel = firstReview ? t.basics.finishReview : t.basics.finish
+  const reviewQuery = firstReview ? "&first=review-response" : ""
+  const reloadHref = `/${locale}/owner/onboarding${claim ? `?claim=${encodeURIComponent(claim)}${reviewQuery}` : ""}`
   const canContinue = !savedUnavailable && !lookupFailed && Boolean(evidence) && ownsWorkspace && (step === 1 || workspaceName.trim().length > 0)
   const ref = evidence?.shareSlug ?? claim ?? ""
 
@@ -198,6 +203,7 @@ function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUn
         signal: controller.signal,
         body: JSON.stringify({
           claim_slug: evidence.shareSlug,
+          ...(firstReview ? { first_task: "review-response" } : {}),
           workspace_name: workspaceName.trim(),
           primary_location: { name: effectiveLocationName, address: locationAddress.trim() || null },
           market,
@@ -209,7 +215,7 @@ function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUn
           } : {}),
         }),
       })
-      const data = (await response.json().catch(() => null)) as { workspaceSlug?: unknown; matchedActionId?: unknown; error?: unknown } | null
+      const data = (await response.json().catch(() => null)) as { workspaceSlug?: unknown; locationSlug?: unknown; matchedActionId?: unknown; error?: unknown } | null
       if (controller.signal.aborted) return
       if (!response.ok) {
         setSubmitState({ kind: "error", message: response.status === 403 ? t.errors.forbidden : t.errors.failed })
@@ -226,7 +232,8 @@ function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUn
       const destination = actionId
         ? `/${locale}/owner/${slug}/actions/${encodeURIComponent(actionId)}`
         : `/${locale}/owner/${slug}`
-      router.push(destination)
+      const locationSlug = typeof data?.locationSlug === "string" ? data.locationSlug : ""
+      router.push(locationSlug ? `${destination}?location=${encodeURIComponent(locationSlug)}` : destination)
       completed = true
     } catch {
       if (!controller.signal.aborted) setSubmitState({ kind: "error", message: t.errors.network })
@@ -286,7 +293,7 @@ function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUn
         </div>
         <CapabilityBadge value="Live" />
       </div>
-      <Button asChild><a href={`/api/oauth/google/claim/start?slug=${encodeURIComponent(claim)}&locale=${locale}`}><ShieldCheck />{t.google.action}<ArrowRight /></a></Button>
+      <Button asChild><a href={`/api/oauth/google/claim/start?slug=${encodeURIComponent(claim)}&locale=${locale}${reviewQuery}`}><ShieldCheck />{t.google.action}<ArrowRight /></a></Button>
       <p className="limitation-note"><TriangleAlert /> {t.google.readOnly}</p>
     </div>
   ) : (
@@ -339,13 +346,14 @@ function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUn
       {verifiedStrip}
       <p>{t.basics.intro}</p>
       <div className="field-stack"><Label htmlFor="workspace-name">{t.basics.businessName}</Label><Input id="workspace-name" value={workspaceName} required maxLength={160} onChange={(event) => setWorkspaceName(event.target.value)} /></div>
-      <div className="field-stack"><Label htmlFor="primary-address">{t.basics.address}</Label><Input id="primary-address" value={locationAddress} maxLength={500} onChange={(event) => setLocationAddress(event.target.value)} /></div>
+      {saved?.secondary && <p><strong>{t.basics.scannedLocation}</strong> {saved.locationName}</p>}
+      <div className="field-stack"><Label htmlFor="primary-address">{t.basics.address}</Label><Input id="primary-address" readOnly={saved?.secondary} value={locationAddress} maxLength={500} onChange={(event) => setLocationAddress(event.target.value)} /></div>
       <p className="limitation-note">{t.basics.connectionsLater}</p>
       {brandSummary}
       <details className="owner-disclosure">
         <summary>{t.basics.moreSettings}</summary>
         <div className="onboarding-form">
-          <div className="field-stack"><Label htmlFor="primary-location">{t.basics.primaryLocation}</Label><Input id="primary-location" value={locationOverride ? locationName : workspaceName} maxLength={160} placeholder={workspaceName} onChange={(event) => { setLocationName(event.target.value); setLocationOverride(true) }} /></div>
+          {!saved?.secondary && <div className="field-stack"><Label htmlFor="primary-location">{t.basics.primaryLocation}</Label><Input id="primary-location" value={locationOverride ? locationName : workspaceName} maxLength={160} placeholder={workspaceName} onChange={(event) => { setLocationName(event.target.value); setLocationOverride(true) }} /></div>}
           <div className="two-column-fields"><div className="field-stack"><Label htmlFor="onboarding-market">{t.basics.market}</Label><Input id="onboarding-market" value={marketName} readOnly /></div><div className="field-stack"><Label htmlFor="onboarding-timezone">{t.basics.timezone}</Label><Input id="onboarding-timezone" value={timezone} readOnly /></div></div>
           {!existingBrand && <>
             <div className="field-stack"><Label htmlFor="onboarding-voice">{t.basics.voice}</Label><Select value={voice} onValueChange={(value) => setVoice(value as BrandVoice)}><SelectTrigger id="onboarding-voice" className="w-full"><SelectValue>{voiceLabels[voice]}</SelectValue></SelectTrigger><SelectContent>{BRAND_VOICE_VALUES.map((key) => <SelectItem key={key} value={key}>{voiceLabels[key]}</SelectItem>)}</SelectContent></Select></div>
@@ -395,7 +403,7 @@ function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUn
             {/* Keep step navigation separate from the submitter during a click. */}
             {step === 1
               ? <Button key="continue" type="button" onClick={() => setStep(2)}>{t.basics.continue}<ArrowRight /></Button>
-              : <Button key="finish" form="onboarding-basics" type="submit" disabled={!canContinue || submitState.kind === "saving"}>{submitState.kind === "saving" ? t.basics.saving : t.basics.finish}<ArrowRight /></Button>}
+              : <Button key="finish" form="onboarding-basics" type="submit" disabled={!canContinue || submitState.kind === "saving"}>{submitState.kind === "saving" ? t.basics.saving : finishLabel}<ArrowRight /></Button>}
           </div>}
         </section>
       </main>

@@ -2,6 +2,10 @@
 
 The redesign of the SME scanner workspace as **Kinnso OS** (decided 2026-10-19). This folder holds the phase reports, the changelog and the screenshots they cite.
 
+The [owner weekly pilot and growth plan](owner-weekly-pilot.md) describes the mobile owner journey, the first 100-owner cohort and the criteria for expanding distribution.
+
+The [shop photo guide](pocket-agents-n8n.md) opens the verified Fimmick photo editor directly, explains how to bring a finished image back into Kinnso, and maps the Kam Man Kitchen proposal to shop-owner tasks.
+
 ## Reports
 
 | Phase | Scope | Report |

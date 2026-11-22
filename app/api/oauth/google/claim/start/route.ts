@@ -70,7 +70,9 @@ export async function GET(req: Request) {
 
     // Bound to the initiating account, so the callback can refuse a state
     // redeemed inside someone else's session.
-    const state = signClaimState(job.id, job.place_id, slug, user.id, undefined, locale);
+    const review = requestUrl.searchParams.getAll("first");
+    const firstTask = review.length === 1 && review[0] === "review-response" ? "review-response" : undefined;
+    const state = signClaimState(job.id, job.place_id, slug, user.id, undefined, locale, firstTask);
     return NextResponse.redirect(buildConsentUrl(state, process.env.GOOGLE_OAUTH_CLAIM_REDIRECT_URI));
   } catch (error) {
     console.error("[oauth/google/claim/start] failed", error);

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   getUser: vi.fn(),
@@ -8,11 +8,14 @@ const mocks = vi.hoisted(() => ({
   buildSnapshot: vi.fn(async () => undefined),
   completeWorkspaceClaim: vi.fn(),
   enforceRateLimit: vi.fn(async () => ({ allowed: true, retryAfterSeconds: 1 })),
-  claimJob: vi.fn(async () => null as { input_snapshot: Record<string, unknown> | null } | null),
+  openReview: vi.fn(),
+  openOffer: vi.fn(),
+  claimJob: vi.fn(async () => null as { workspace_id?: string; location_id?: string; id?: string; input_snapshot: Record<string, unknown> | null } | null),
   findMatchedIntentAction: vi.fn(async () => null as string | null),
 }));
 
 vi.mock("@/lib/repositories/action-derivation", () => ({ deriveActionsForClaim: mocks.derive }));
+vi.mock("@/lib/repositories/workspace-read", () => ({ workspaceReadRepository: () => ({ openReviewActionForClaim: mocks.openReview, openConfirmedOfferAction: mocks.openOffer }) }));
 vi.mock("@/lib/repositories/snapshots", () => ({ snapshotRepository: () => mocks.snapshotRepo }));
 vi.mock("@/lib/workspace/snapshots", () => ({ buildSnapshot: mocks.buildSnapshot, loadSnapshotForJob: vi.fn(async () => null) }));
 vi.mock("@/lib/workspace/intent-match", () => ({ findMatchedIntentAction: mocks.findMatchedIntentAction }));
@@ -51,6 +54,7 @@ function post(body: unknown): Promise<Response> {
 }
 
 describe("POST /api/workspaces/claim", () => {
+  afterEach(() => vi.unstubAllEnvs());
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.legacy.mockReset();
@@ -149,7 +153,7 @@ describe("POST /api/workspaces/claim", () => {
       workspaceSlug: "kam-man-house",
       locationId: "loc-1",
     });
-    mocks.claimJob.mockResolvedValue({ input_snapshot: { intent: "review-response" } });
+    mocks.claimJob.mockResolvedValue({ id: "report-1", workspace_id: "ws-1", location_id: "loc-1", input_snapshot: { intent: "website-faq" } });
     mocks.findMatchedIntentAction.mockResolvedValue("action-1");
 
     const res = await post(BODY);
@@ -157,7 +161,39 @@ describe("POST /api/workspaces/claim", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ matchedActionId: "action-1" });
     expect(mocks.claimJob).toHaveBeenCalledWith("abc123");
-    expect(mocks.findMatchedIntentAction).toHaveBeenCalledWith("ws-1", "loc-1", "review-response");
+    expect(mocks.findMatchedIntentAction).toHaveBeenCalledWith("ws-1", "loc-1", "website-faq");
+  });
+
+  it("keeps the review handoff on the report and shop that have just been verified", async () => {
+    mocks.getUser.mockResolvedValue(USER);
+    mocks.completeWorkspaceClaim.mockResolvedValue({ kind: "completed", workspaceId: "ws-1", workspaceSlug: "shop", locationId: "loc-2", locationSlug: "second-shop" });
+    const job = { id: "report-1", workspace_id: "ws-1", location_id: "loc-2", input_snapshot: null };
+    mocks.claimJob.mockResolvedValue(job);
+    mocks.openReview.mockResolvedValue("review-task");
+    const send = async () => (await post({ ...BODY, first_task: "review-response" })).json();
+    expect(await send()).toMatchObject({ matchedActionId: "review-task", locationSlug: "second-shop" });
+    expect(mocks.openReview).toHaveBeenCalledWith("ws-1", "loc-2", "report-1", expect.any(Array));
+    mocks.claimJob.mockResolvedValue({ ...job, location_id: "loc-1" });
+    expect(await send()).toMatchObject({ matchedActionId: null, locationSlug: "second-shop" });
+    expect(mocks.openReview).toHaveBeenCalledTimes(1);
+    mocks.claimJob.mockResolvedValue({ ...job, input_snapshot: { intent: "review-response" } });
+    expect(await (await post(BODY)).json()).toMatchObject({ matchedActionId: "review-task" });
+    expect(mocks.findMatchedIntentAction).not.toHaveBeenCalled();
+  });
+
+  it("can suggest a confirmed shop offer when no review or prior intent exists", async () => {
+    mocks.getUser.mockResolvedValue(USER);
+    mocks.completeWorkspaceClaim.mockResolvedValue({ kind: "completed", workspaceId: "ws-1", workspaceSlug: "shop", locationId: "loc-2", locationSlug: "second-shop" });
+    mocks.claimJob.mockResolvedValue({ id: "report-1", workspace_id: "ws-1", location_id: "loc-2", input_snapshot: null });
+    mocks.openReview.mockResolvedValue(null);
+    mocks.openOffer.mockResolvedValue("offer-task");
+    vi.stubEnv("OFFER_PROMOTIONS_ENABLED", "false");
+    expect(await (await post(BODY)).json()).toMatchObject({ matchedActionId: null });
+    expect(mocks.openOffer).not.toHaveBeenCalled();
+    vi.stubEnv("OFFER_PROMOTIONS_ENABLED", "true");
+    expect(await (await post(BODY)).json()).toMatchObject({ matchedActionId: "offer-task" });
+    expect(await (await post({ ...BODY, first_task: "review-response" })).json()).toMatchObject({ matchedActionId: null });
+    expect(mocks.openOffer).toHaveBeenCalledTimes(1);
   });
 
   it("still completes the claim, with a null matched action, when the intent lookup itself fails", async () => {

@@ -17,7 +17,7 @@ function pageButton(name: string | RegExp) {
   return screen.queryAllByRole("button", { name })[0] ?? screen.getAllByRole("link", { name })[0];
 }
 function editSavedDraft() {
-  const change = screen.queryAllByRole("button", { name: /^(Change the draft|唔啱，改返|不合適，修改草稿)$/ })[0];
+  const change = screen.queryAllByRole("button", { name: /^(Edit this draft|改呢一版|改這一版)$/ })[0];
   if (change) fireEvent.click(change);
 }
 function openWhy() {
@@ -267,7 +267,7 @@ describe("focused draft review", () => {
     expect(root.querySelector(".draft-editor-card > .draft-editor-actions")).toBeNull();
     expect(root.querySelector(".delivery-card")).toBeNull();
     expect(root.querySelector(".approval-panel")?.textContent).toContain("確認呢一版");
-    expect(root.querySelector(".approval-panel")?.textContent).toContain("唔啱，改返");
+    expect(root.querySelector(".approval-panel")?.textContent).toContain("改呢一版");
     expect(root.querySelector('[role="tab"][data-state]')?.textContent).not.toContain("來源證據");
   });
 
@@ -405,7 +405,7 @@ describe("owner step controls", () => {
 
   it("keeps Regenerate unique on re-edit and repeats Save only while text is dirty", () => {
     mountVersion();
-    fireEvent.click(pageButton("Change the draft"));
+    fireEvent.click(pageButton("Edit this draft"));
     expect(screen.getByRole("button", { name: /^Regenerate/ }).closest(".draft-editor-card")).not.toBeNull();
     expect(document.querySelector(".sticky-approval-bar")).toBeNull();
     fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "Unsaved owner revision" } });
@@ -440,7 +440,7 @@ describe("owner step controls", () => {
     mountVersion();
     expect(screen.getByLabelText("Draft")).toHaveAttribute("readonly");
     expect(screen.queryByRole("button", { name: /Generate a draft|Regenerate with the agent/ })).toBeNull();
-    fireEvent.click(pageButton("Change the draft"));
+    fireEvent.click(pageButton("Edit this draft"));
     const draft = screen.getByLabelText("Draft");
     expect(draft).not.toHaveAttribute("readonly");
     expect(draft).toHaveValue("The exact saved reply");
@@ -455,7 +455,7 @@ describe("owner step controls", () => {
 
   it("can return to the saved confirmation after opening the editor, but never drops dirty text", () => {
     mountVersion();
-    fireEvent.click(pageButton("Change the draft"));
+    fireEvent.click(pageButton("Edit this draft"));
     const draft = screen.getByLabelText("Draft");
     const back = pageButton("Review saved text");
     expect(draft).not.toHaveAttribute("readonly");
@@ -584,6 +584,59 @@ describe("scanned review choices", () => {
     );
     expect(screen.getByRole("checkbox", { name: `${copy.en.workspace.scanInputs.include}: ★ 5` })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: `${copy.en.workspace.scanInputs.include}: ★ 1` })).not.toBeChecked();
+  });
+
+  function approvalSheet(value: ActionDetail) {
+    value.versions = [versionRow({ id: "saved-version", version_no: 1, approval_state: "draft" })];
+    return verificationMarkup(value).querySelector(".review-sheet");
+  }
+
+  it("shows the selected review excerpt and rating, never the opaque selection keys", () => {
+    const value = detail("review-response");
+    value.scanInputs = [{
+      key: "reviews_without_response", source: "gbp_reviews", factType: "Observed",
+      snapshotId: "snapshot-1", jobId: "job-1", observedAt: "2026-10-15T00:00:00Z",
+      reviews: [{ key: "opaque-key-should-not-render", rating: 4, excerpt: "Cold noodles at lunch", time: null }],
+      selected: ["opaque-key-should-not-render"], available: 1, inspected: 1, populationCount: 5,
+    }];
+    const sheet = approvalSheet(value);
+    expect(sheet?.textContent).toContain(copy.en.action.approval.sourceReview);
+    expect(sheet?.textContent).toContain("Cold noodles at lunch");
+    expect(sheet?.textContent).toContain("★★★★☆ 4/5");
+    expect(sheet?.textContent).not.toContain("opaque-key-should-not-render");
+  });
+
+  it("labels a selected review with no retained text as rating only", () => {
+    const value = detail("review-response");
+    value.scanInputs = [{
+      key: "reviews_without_response", source: "gbp_reviews", factType: "Observed",
+      snapshotId: "snapshot-1", jobId: "job-1", observedAt: "2026-10-15T00:00:00Z",
+      reviews: [{ key: "rating-only", rating: 5, excerpt: "", time: null }],
+      selected: ["rating-only"], available: 1, inspected: 1, populationCount: 5,
+    }];
+    const sheet = approvalSheet(value);
+    expect(sheet?.textContent).toContain("★★★★★ 5/5");
+    expect(sheet?.textContent).toContain(copy.en.action.approval.ratingOnly);
+  });
+
+  it("says no review is selected when the task selection is empty", () => {
+    const value = detail("review-response");
+    value.scanInputs = [{
+      key: "reviews_without_response", source: "gbp_reviews", factType: "Observed",
+      snapshotId: "snapshot-1", jobId: "job-1", observedAt: "2026-10-15T00:00:00Z",
+      reviews: [{ key: "one", rating: 1, excerpt: "Cold food", time: null }],
+      selected: [], available: 1, inspected: 1, populationCount: 5,
+    }];
+    const sheet = approvalSheet(value);
+    expect(sheet?.textContent).toContain(copy.en.action.approval.sourceAbsent);
+    expect(sheet?.textContent).not.toContain("Cold food");
+  });
+
+  it("omits a review source panel for offer templates", () => {
+    const sheet = approvalSheet(detail("offer-instagram-post" as TemplateKey));
+    expect(sheet).not.toBeNull();
+    expect(sheet?.querySelector(".review-sheet-source")).toBeNull();
+    expect(sheet?.textContent).not.toContain("Action summary");
   });
 });
 

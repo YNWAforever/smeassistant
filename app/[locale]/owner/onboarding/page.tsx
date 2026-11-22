@@ -62,7 +62,8 @@ async function loadClaimEvidence(slug: string): Promise<ClaimEvidence | null | "
     address: text(snapshot.address),
     region: data.region,
     workspaceId: data.workspace_id,
-    placeId: data.place_id,
+    locationId: data.location_id,
+    placeId: text(data.place_id, snapshot.placeId, snapshot.place_id),
     igHandle: text(data.ig_handle, snapshot.instagramHandle, snapshot.ig_handle),
     websiteUrl: text(data.website_url, snapshot.websiteUrl, snapshot.website_url),
   };
@@ -94,7 +95,7 @@ async function hasActiveGbpConnection(workspaceId:string):Promise<boolean> {
  * workspace WITH one has completed setup: the fields below then show the values
  * that were actually saved instead of re-proposing the scan's guesses.
  */
-async function loadSavedSetup(workspaceId: string): Promise<SavedSetup | null> {
+async function loadSavedSetup(workspaceId: string, evidence: ClaimEvidence): Promise<SavedSetup | null> {
   try {
     const read = workspaceReadRepository();
     const [workspaces, locations, brand] = await Promise.all([
@@ -102,12 +103,15 @@ async function loadSavedSetup(workspaceId: string): Promise<SavedSetup | null> {
       read.locations([workspaceId]),
       brandRepository().get(workspaceId),
     ]);
-    const primary = locations[0] ?? null;
+    const primary = locations.find(location => location.is_primary);
+    const attached = locations.find(location => location.id === evidence.locationId);
+    const secondary = attached ? !attached.is_primary : Boolean(primary && !(evidence.placeId && primary.place_id === evidence.placeId));
     if (!workspaces[0]) return null;
     return {
       workspaceName: text(workspaces[0]?.business_name),
-      locationName: text(primary?.name),
-      locationAddress: text(primary?.address),
+      locationName: secondary ? evidence.businessName : text(primary?.name),
+      locationAddress: secondary ? evidence.address ?? null : text(primary?.address),
+      secondary,
       voice: text(brand?.voice),
       approvedClaims: Array.isArray(brand?.approved_claims) ? (brand.approved_claims as string[]).join("\n") : "",
       hasLocation: Boolean(primary),
@@ -134,6 +138,8 @@ export default async function OwnerOnboarding({
   const claim = parseReportSlug(query.claim) ?? undefined;
   const search = new URLSearchParams();
   if (claim) search.set("claim", claim);
+  const firstReview = Boolean(claim && query.first === "review-response");
+  if (firstReview) search.set("first", "review-response");
   const plan = firstParam(query.plan);
   if (plan) search.set("plan", plan);
   const returnTo = `/${locale}/owner/onboarding${search.size ? `?${search.toString()}` : ""}`;
@@ -145,7 +151,7 @@ export default async function OwnerOnboarding({
   const owned = ownedRead === true;
   const lookupFailed = evidenceRead === "failed" || ownedRead === "failed";
   const [gbpConnected, saved] = owned && evidence?.workspaceId
-    ? await Promise.all([hasActiveGbpConnection(evidence.workspaceId), loadSavedSetup(evidence.workspaceId)])
+    ? await Promise.all([hasActiveGbpConnection(evidence.workspaceId), loadSavedSetup(evidence.workspaceId, evidence)])
     : [false, null];
 
   // Derived from persisted state alone. The OAuth callback used to hand the
@@ -196,6 +202,7 @@ export default async function OwnerOnboarding({
       accessRequest={accessRequest}
       locale={locale}
       claim={claim}
+      firstReview={firstReview}
       plan={plan}
       resumeStep={resumeStep}
       saved={saved}

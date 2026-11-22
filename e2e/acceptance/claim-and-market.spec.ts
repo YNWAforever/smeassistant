@@ -90,7 +90,7 @@ for (const { locale, finish } of [
   await page.getByRole("button", { name: finish, exact: true }).click();
   expect((await completion).status()).toBe(200);
   expect(submittedSetups).toHaveLength(1);
-  await expect(page).toHaveURL(new RegExp(`/${locale}/owner/${merchant.slug}$`));
+  await expect(page).toHaveURL(url => url.pathname === `/${locale}/owner/${merchant.slug}` && url.searchParams.get("location") === "confirmed-fixture-bakery");
   // This is the real owner component reading the newly persisted snapshot and
   // derived action, rather than a mocked success page.
   await expect(page.locator(".home-v2-next h2")).not.toBeEmpty();

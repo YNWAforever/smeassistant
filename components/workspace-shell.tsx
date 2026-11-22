@@ -1,5 +1,6 @@
 "use client"
 
+import Image from "next/image"
 import Link from "next/link"
 import { usePathname, useSearchParams } from "next/navigation"
 import {
@@ -11,7 +12,6 @@ import {
   Home,
   MessagesSquare,
   MoreHorizontal,
-  Search,
   Settings,
 } from "lucide-react"
 import { useEffect, type ReactNode } from "react"
@@ -128,8 +128,8 @@ export function WorkspaceShell({ locale, workspace, children }: { locale: Protot
         <SidebarHeader className="workspace-sidebar-header">
           {/* The plain workspace URL (no ?location=): the home link signed-in tests and bookmarks rely on. */}
           <Link className="brand-lockup brand-lockup-inverse" href={base}>
-            <span className="brand-mark" aria-hidden="true"><Search /></span>
-            <span><strong>{t.brand.name}</strong><small>{t.brand.tagline}</small></span>
+            <Image src="/brand/kinnso-wordmark.svg" aria-hidden="true" alt="" width={90} height={22} unoptimized />
+            <span><strong className="sr-only">{t.brand.name}</strong><small>{t.brand.tagline}</small></span>
           </Link>
           <Link className="workspace-switcher" href={`/${locale}/owner/select-workspace`} aria-label={t.switcher}>
             <span className="workspace-avatar">{workspace.avatarInitial}</span>
@@ -170,7 +170,7 @@ export function WorkspaceShell({ locale, workspace, children }: { locale: Protot
       <SidebarInset className="workspace-main">
         <header className={`workspace-topbar${isChat ? " workspace-topbar--chat" : ""}`}>
           {!isChat && <div className="workspace-mobile-brand md:hidden">
-            <span className="brand-mark" aria-hidden="true"><Search /></span>
+            <Image src="/brand/kinnso-wordmark.svg" alt={t.brand.name} width={64} height={16} unoptimized />
             <span><strong>{workspace.name}</strong>{workspace.locations.length > 1 ? <LocationSelect locale={locale} value={location} locations={workspace.locations} className="mobile-location-select" /> : <small>{locationName}</small>}</span>
           </div>}
           {!isChat && <div className="workspace-topbar-context hidden md:flex" aria-label={`${t.context.owner}: ${workspaceSection}`}>

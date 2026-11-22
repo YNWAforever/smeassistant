@@ -18,10 +18,16 @@ export type WorkspaceActionsCopy = {
     separateLifecycleStates: string; actionAgentRunApproval: string; thisPageLinkIs: string; refreshList: string;
   }
   create: {
-    describeTheObjectiveIn: string; yourRoleOrLocation: string; actionCreatedButThe: string; actionCreatedRunInProgress: string; actionCreatedAFew: string; draftFailedRetry: string;
+    yourRoleOrLocation: string; actionCreatedButThe: string; actionCreatedRunInProgress: string; actionCreatedAFew: string; draftFailedRetry: string;
     actionCreatedAndThe: string; actionCreated: string; evidenceLed: string; ownerObjective: string; sourceUnconfirmed: string;
     toReview: string; outcomeLedCreationCentre: string; whatDoYouWant: string; chooseABusinessOutcome: string; openActionQueue: string;
     recommendedFromEvidence: string; allOutcomes: string; noEvidenceLedGoals: string; youCanStillStart: string; recommendedStartingPoints: string;
+    /**
+     * Only verified tools are offered. The poster designer's generate form never
+     * rendered on the pilot account, so it has no copy and no launch link yet.
+     */
+    visualTools: string; portalAccess: string; editPhoto: string; editPhotoHint: string; uploadResult: string;
+    opensInNewTab: string;
     otherCapabilities: string; whyThisIsSuggested: string; noMeasuredEvidenceBacks: string; objectiveLabel: string; forExamplePromoteThis: string;
     theObjectiveIsRecorded: string; requiredBeforeStarting: string; noExtraInputsNeeded: string; ownerStillConfirmsFactual: string; anOpenActionOf: string;
     openTheExistingAction: string; usageAndDelivery: string; generationAndRevisionUse: string; oneApprovedDeliveryIs: string; createTheActionAnd: string;
@@ -78,7 +84,6 @@ export const workspaceActionsEn: WorkspaceActionsCopy = {
     refreshList: "Refresh list",
   },
   create: {
-    describeTheObjectiveIn: "Describe the objective in a sentence or two first.",
     yourRoleOrLocation: "Your role or location scope cannot create actions.",
     actionCreatedButThe: "Action created, but the draft could not be started.",
     actionCreatedRunInProgress: "Action created; its draft is still being written and nothing was charged twice.",
@@ -90,9 +95,15 @@ export const workspaceActionsEn: WorkspaceActionsCopy = {
     ownerObjective: "Your idea",
     sourceUnconfirmed: "Not yet checked",
     toReview: "{effortMinutes} of your time",
-    outcomeLedCreationCentre: "Write something for your shop",
-    whatDoYouWant: "What do you want to get done?",
-    chooseABusinessOutcome: "Choose what you want to write. Read and confirm the draft before using it.",
+    outcomeLedCreationCentre: "Create for your shop",
+    whatDoYouWant: "What do you want to make?",
+    chooseABusinessOutcome: "Choose a photo task or a writing task.",
+    visualTools: "Photo tools",
+    portalAccess: "This opens in Fimmick. Sign in with your Fimmick account and check the credit cost before generating.",
+    editPhoto: "Improve a shop photo",
+    editPhotoHint: "Upload a dish or product photo and describe the changes you want.",
+    uploadResult: "Upload the finished image to your shop",
+    opensInNewTab: "opens in a new tab",
     openActionQueue: "Open Tasks",
     recommendedFromEvidence: "Recommended from evidence",
     allOutcomes: "All outcomes",
@@ -178,7 +189,6 @@ export const workspaceActionsZhHK: WorkspaceActionsCopy = {
     refreshList: "重新載入清單",
   },
   create: {
-    describeTheObjectiveIn: "請用一兩句寫下你想達成的目標。",
     yourRoleOrLocation: "你的角色或地點範圍不允許建立待辦。",
     actionCreatedButThe: "待辦已建立，但未能開始生成草稿。",
     actionCreatedRunInProgress: "待辦已建立；草稿仍在生成中，沒有重複收費。",
@@ -190,9 +200,15 @@ export const workspaceActionsZhHK: WorkspaceActionsCopy = {
     ownerObjective: "你嘅想法",
     sourceUnconfirmed: "未查證",
     toReview: "要你花{effortMinutes}",
-    outcomeLedCreationCentre: "幫舖頭寫啲嘢",
-    whatDoYouWant: "你想完成甚麼？",
-    chooseABusinessOutcome: "揀你想寫咩，寫好之後由你睇過、確認先用。",
+    outcomeLedCreationCentre: "幫舖頭整宣傳內容",
+    whatDoYouWant: "你想整啲咩？",
+    chooseABusinessOutcome: "執相，或者寫段文。",
+    visualTools: "相片工具",
+    portalAccess: "工具會喺 Fimmick 開啟。用你嘅 Fimmick 帳戶登入，生成之前先睇清楚要用幾多點數。",
+    editPhoto: "幫舖頭張相執一執",
+    editPhotoHint: "上載一張餸相或者產品相，再寫低想點執。",
+    uploadResult: "將整好嘅圖上載到舖頭素材庫",
+    opensInNewTab: "會喺新分頁開啟",
     openActionQueue: "開啟待辦清單",
     recommendedFromEvidence: "根據證據建議",
     allOutcomes: "所有成果",
@@ -269,7 +285,6 @@ export const workspaceActionsZhTW: WorkspaceActionsCopy = {
     refreshList: "重新載入清單",
   },
   create: {
-    describeTheObjectiveIn: "請用一兩句寫下你想達成的目標。",
     yourRoleOrLocation: "你的角色或據點範圍不允許建立待辦。",
     actionCreatedButThe: "待辦已建立，但未能開始生成草稿。",
     actionCreatedRunInProgress: "待辦已建立；草稿仍在產生中，沒有重複計費。",
@@ -281,9 +296,15 @@ export const workspaceActionsZhTW: WorkspaceActionsCopy = {
     ownerObjective: "你的想法",
     sourceUnconfirmed: "尚未查證",
     toReview: "需要你花{effortMinutes}",
-    outcomeLedCreationCentre: "幫店裡寫點東西",
-    whatDoYouWant: "你想完成什麼？",
-    chooseABusinessOutcome: "選你想寫什麼，寫好後由你看過、確認再使用。",
+    outcomeLedCreationCentre: "製作店內宣傳內容",
+    whatDoYouWant: "你想做什麼？",
+    chooseABusinessOutcome: "選擇修照片，或寫一則文案。",
+    visualTools: "照片工具",
+    portalAccess: "工具會在 Fimmick 開啟。請使用自己的 Fimmick 帳號登入，產生圖片前先確認所需點數。",
+    editPhoto: "調整店裡的照片",
+    editPhotoHint: "上傳一道餐點或一件商品的照片，寫下想調整的地方。",
+    uploadResult: "將完成的圖片上傳到店裡的素材庫",
+    opensInNewTab: "會在新分頁開啟",
     openActionQueue: "開啟待辦清單",
     recommendedFromEvidence: "根據證據建議",
     allOutcomes: "所有成果",

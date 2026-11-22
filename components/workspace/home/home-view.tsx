@@ -1,5 +1,6 @@
+import Image from "next/image"
 import Link from "next/link"
-import { ArrowRight, Clock3, FileClock, Sparkles } from "lucide-react"
+import { ArrowRight, Clock3, FileClock } from "lucide-react"
 import type { ReactNode } from "react"
 
 import { PageHeader } from "@/components/kinnso/page-header"
@@ -14,6 +15,7 @@ import { resolveText } from "@/lib/domain"
 import type { ActionOverview } from "@/lib/workspace/overview"
 import { effortLabel, formatDateTime, priorityClass, priorityLabel, withLocation } from "@/lib/workspace/format"
 import type { HomeBrief } from "@/lib/workspace/queries-pages"
+import { findTemplate } from "@/lib/workspace/templates"
 import type { WorkspaceRole } from "@/lib/workspace/authorize-workspace"
 
 /**
@@ -53,6 +55,13 @@ export function HomeView({
     .slice(0, 3)
   const unscanned = priority === null && (locations.length === 0 || (location !== "all" && brief.snapshot === null))
   const allLocations = location === "all" && priority === null && !unscanned
+  const channelLabel = (action: ActionOverview) => {
+    const channel = findTemplate(action.templateKey)?.channel
+    if (channel === "instagram") return copy.channelInstagram
+    if (channel === "website") return copy.channelWebsite
+    if (channel === "search_ai") return copy.channelSearch
+    return channel === "google" ? copy.channelGoogle : ""
+  }
 
   const hrefFor = (action: ActionOverview, versionId?: string) =>
     action.templateKey === "google-reconnect"
@@ -114,7 +123,9 @@ export function HomeView({
           <div className="home-v2-next-actions">
             {unscanned && !allLocations
               ? <Button asChild size="lg"><Link href={`/${locale}/scan`}>{copy.noScanCta}<ArrowRight aria-hidden="true" /></Link></Button>
-              : <Button asChild size="lg"><Link href={withLocation(`${base}/actions/new`, location)}>{copy.quietCta}<ArrowRight aria-hidden="true" /></Link></Button>}
+              : role === "viewer"
+                ? <Button asChild size="lg"><Link href={withLocation(`${base}/actions`, location)}>{copy.view}<ArrowRight aria-hidden="true" /></Link></Button>
+                : <Button asChild size="lg"><Link href={withLocation(`${base}/actions/new`, location)}>{copy.quietCta}<ArrowRight aria-hidden="true" /></Link></Button>}
           </div>
         </section>
       )}
@@ -131,11 +142,12 @@ export function HomeView({
           <ul>
             {waiting.map((action) => (
               <li key={action.id}>
+                <TemplateIcon templateKey={action.templateKey} size="md" />
                 <div>
                   <strong>{resolveText(action.title, locale)}</strong>
-                  {action.latestVersion && <small>{`v${action.latestVersion.versionNo}`}</small>}
+                  <small>{[channelLabel(action), resolveText(action.location.name, locale), action.latestVersion && `v${action.latestVersion.versionNo}`].filter(Boolean).join(" · ")}</small>
                 </div>
-                <Link href={hrefFor(action, action.latestVersion?.id)}>{copy.review}<ArrowRight aria-hidden="true" /></Link>
+                <Link href={hrefFor(action, action.latestVersion?.id)} aria-label={`${copy.review}: ${resolveText(action.title, locale)}`}>{copy.review}<ArrowRight aria-hidden="true" /></Link>
               </li>
             ))}
           </ul>
@@ -143,7 +155,7 @@ export function HomeView({
       )}
 
       <section className="home-v2-ask" aria-labelledby="home-v2-ask-title">
-        <Sparkles aria-hidden="true" />
+        <Image className="home-v2-ask-face" src="/brand/kinnso-assistant.webp" alt="" width={40} height={40} />
         <div>
           <h2 id="home-v2-ask-title">{copy.askTitle}</h2>
           <p>{copy.askBody}</p>

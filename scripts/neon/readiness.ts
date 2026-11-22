@@ -218,14 +218,18 @@ export async function readiness(
         JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
         CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('DELETE')) privileges(name)
         WHERE n.nspname='public' AND c.relname=ANY($2::text[])
-          AND (c.relname NOT IN ('brand_revisions','conversation_document_versions','conversation_search_briefs') OR privileges.name IN ('SELECT','INSERT'))
+          AND (c.relname NOT IN ('brand_revisions','conversation_document_versions','conversation_search_briefs','owner_pilot_actor_evidence') OR privileges.name IN ('SELECT','INSERT'))
           AND (c.relname NOT IN ('conversation_research_accounts','conversation_research_ledger') OR privileges.name<>'DELETE')
+          -- 0028: pilot evidence is written only by its SECURITY DEFINER
+          -- trigger, so the runtime holds SELECT and nothing else.
+          AND (c.relname<>'owner_pilot_actor_evidence' OR privileges.name='SELECT')
           AND NOT has_table_privilege(current_user,c.oid,privileges.name)
       ) AND NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname='public' AND (
           (c.relname IN ('brand_revisions','conversation_document_versions','conversation_search_briefs') AND has_table_privilege(current_user,c.oid,'UPDATE,DELETE,TRUNCATE,TRIGGER'))
           OR (c.relname IN ('conversation_research_accounts','conversation_research_ledger') AND has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,TRIGGER'))
+          OR (c.relname='owner_pilot_actor_evidence' AND has_table_privilege(current_user,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER'))
         )
       ) AND NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_attribute a

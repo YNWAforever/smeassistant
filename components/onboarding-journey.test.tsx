@@ -95,13 +95,13 @@ describe("focused onboarding journey", () => {
   });
 
   it("keeps the business market when the interface uses a different locale and opens the promised action", async () => {
-    request.mockResolvedValue(Response.json({ ok: true, workspaceSlug: "fixture-tw", locationId: "fixture-location", matchedActionId: "fixture-action" }));
-    setup({ evidence: { ...evidence, region: "tw" } });
+    request.mockResolvedValue(Response.json({ ok: true, workspaceSlug: "fixture-tw", locationId: "fixture-location", locationSlug: "taipei-east", matchedActionId: "fixture-action" }));
+    setup({ firstReview: true, evidence: { ...evidence, region: "tw" } });
     fireEvent.change(screen.getByLabelText("Business name"), { target: { value: "Confirmed Bakery" } });
-    fireEvent.click(screen.getByRole("button", { name: "Finish and see results" }));
-    await waitFor(() => expect(navigation.push).toHaveBeenCalledWith("/en/owner/fixture-tw/actions/fixture-action"));
+    fireEvent.click(screen.getByRole("button", { name: "Finish and open review task" }));
+    await waitFor(() => expect(navigation.push).toHaveBeenCalledWith("/en/owner/fixture-tw/actions/fixture-action?location=taipei-east"));
     expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toMatchObject({
-      workspace_name: "Confirmed Bakery", primary_location: { name: "Confirmed Bakery", address: null },
+      first_task: "review-response", workspace_name: "Confirmed Bakery", primary_location: { name: "Confirmed Bakery", address: null },
       market: "tw", timezone: "Asia/Taipei", locale: "en",
     });
   });

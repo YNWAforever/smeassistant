@@ -416,7 +416,8 @@ export const mailOutbox = pgTable("mail_outbox", {
  id: uuid("id").notNull().default(sql.raw("gen_random_uuid()")),
  workspaceId: uuid("workspace_id").notNull(),
  userId: uuid("user_id").notNull(),
- jobId: uuid("job_id").notNull(),
+ /** Null for a weekly task email (no scan job); required by check for scan kinds. */
+ jobId: uuid("job_id"),
  kind: text("kind").notNull(),
  toAddress: text("to_address"),
  locale: text("locale").notNull(),
@@ -429,6 +430,10 @@ export const mailOutbox = pgTable("mail_outbox", {
  nextAttemptAt: timestamp("next_attempt_at", {withTimezone:true, mode:"string"}).notNull().default(sql.raw("now()")),
  providerMessageId: text("provider_message_id"),
  lastError: text("last_error"),
+ /** ISO week label for a weekly task email; NULL for scan mail. */
+ dedupeKey: text("dedupe_key"),
+ /** Weekly rows die with their week; scan mail uses the fixed 72-hour window. */
+ expiresAt: timestamp("expires_at", {withTimezone:true, mode:"string"}),
  createdAt: timestamp("created_at", {withTimezone:true, mode:"string"}).notNull().default(sql.raw("now()")),
  updatedAt: timestamp("updated_at", {withTimezone:true, mode:"string"}).notNull().default(sql.raw("now()")),
  sentAt: timestamp("sent_at", {withTimezone:true, mode:"string"}),
@@ -437,13 +442,17 @@ export const mailOutbox = pgTable("mail_outbox", {
  foreignKey({name:"mail_outbox_workspace_id_fkey",columns:[t.workspaceId],foreignColumns:[((): AnyPgColumn => workspaces.id)()]}).onDelete("cascade"),
  foreignKey({name:"mail_outbox_user_id_fkey",columns:[t.userId],foreignColumns:[((): AnyPgColumn => appUsers.id)()]}).onDelete("cascade"),
  foreignKey({name:"mail_outbox_job_id_fkey",columns:[t.jobId],foreignColumns:[((): AnyPgColumn => auditJobs.id)()]}).onDelete("cascade"),
- check("mail_outbox_kind_check", sql.raw("(kind = ANY (ARRAY['rescan_complete'::text, 'regression_alert'::text]))")),
+ check("mail_outbox_kind_check", sql.raw("(kind = ANY (ARRAY['rescan_complete'::text, 'regression_alert'::text, 'weekly_task'::text]))")),
  check("mail_outbox_locale_check", sql.raw("(locale = ANY (ARRAY['en'::text, 'zh-HK'::text, 'zh-TW'::text]))")),
  check("mail_outbox_state_check", sql.raw("(state = ANY (ARRAY['queued'::text, 'sending'::text, 'sent'::text, 'retry'::text, 'held'::text, 'dead'::text, 'expired'::text]))")),
- check("mail_outbox_hold_reason_check", sql.raw("((hold_reason IS NULL) OR (hold_reason = ANY (ARRAY['mail_unapproved'::text, 'kind_disabled'::text, 'opted_out'::text, 'no_address'::text, 'not_allowlisted'::text, 'not_member'::text])))")),
+ check("mail_outbox_hold_reason_check", sql.raw("((hold_reason IS NULL) OR (hold_reason = ANY (ARRAY['mail_unapproved'::text, 'kind_disabled'::text, 'opted_out'::text, 'no_address'::text, 'not_allowlisted'::text, 'not_member'::text, 'experiment_control'::text])))")),
  check("mail_outbox_hold_reason_state_check", sql.raw("((state = 'held'::text) = (hold_reason IS NOT NULL))")),
+ check("mail_outbox_job_kind_check", sql.raw("((kind = 'weekly_task'::text) = (job_id IS NULL))")),
+ check("mail_outbox_weekly_week_check", sql.raw("((kind = 'weekly_task'::text) = (dedupe_key IS NOT NULL))")),
+ check("mail_outbox_weekly_expiry_check", sql.raw("((kind <> 'weekly_task'::text) OR (expires_at IS NOT NULL))")),
  index("mail_outbox_due_idx").using("btree", sql.raw("state, next_attempt_at")),
  index("mail_outbox_workspace_idx").using("btree", sql.raw("workspace_id, created_at DESC")),
+ uniqueIndex("mail_outbox_weekly_owner_week_key").using("btree", sql.raw("user_id, kind, dedupe_key")).where(sql.raw("(kind = 'weekly_task'::text)")),
  pgPolicy("server_application", {for:"all", to:"sme_app_runtime", using:sql`true`, withCheck:sql`true`}),
 ]).enableRLS();
 
@@ -829,6 +838,8 @@ export const workspaceMembers = pgTable("workspace_members", {
  locationScope: uuid("location_scope").array(),
  mailRescanComplete: boolean("mail_rescan_complete").notNull().default(sql.raw("false")),
  mailRegressionAlert: boolean("mail_regression_alert").notNull().default(sql.raw("false")),
+ /** Phase 21: the member's own weekly task email opt-in. There is no workspace-level toggle. */
+ mailWeeklyTask: boolean("mail_weekly_task").notNull().default(sql.raw("false")),
  mailLocale: text("mail_locale"),
 }, t => [
  foreignKey({name:"workspace_members_invited_by_fkey",columns:[t.invitedBy],foreignColumns:[((): AnyPgColumn => appUsers.id)()]}).onDelete("set null"),

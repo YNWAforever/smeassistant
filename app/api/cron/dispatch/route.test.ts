@@ -93,6 +93,8 @@ describe("POST /api/cron/dispatch", () => {
       autoClosed: 0,
       reconciled: { completed: 2, retry: 1 },
       verified: { locationsChecked: 0, actionsConsidered: 0, actionsVerified: 0, actionsFailed: 0 },
+      // The weekly pass is closed by default: no flag means it never looks at a shop.
+      weekly: { state: "disabled", considered: 0, enqueued: 0, held: 0, failed: 0, deferred: false },
       mail: DEFAULT_MAIL_SUMMARY,
     });
   });
@@ -155,6 +157,8 @@ describe("POST /api/cron/dispatch", () => {
       autoClosed: 0,
       reconciled: { completed: 1 },
       verified: { locationsChecked: 0, actionsConsidered: 0, actionsVerified: 0, actionsFailed: 0 },
+      // The weekly pass is closed by default: no flag means it never looks at a shop.
+      weekly: { state: "disabled", considered: 0, enqueued: 0, held: 0, failed: 0, deferred: false },
       mail: DEFAULT_MAIL_SUMMARY,
     });
     expect(fetchMock).not.toHaveBeenCalled();
@@ -186,6 +190,8 @@ describe("POST /api/cron/dispatch", () => {
       autoClosed: 0,
       reconciled: {},
       verified: { locationsChecked: 0, actionsConsidered: 0, actionsVerified: 0, actionsFailed: 0 },
+      // The weekly pass is closed by default: no flag means it never looks at a shop.
+      weekly: { state: "disabled", considered: 0, enqueued: 0, held: 0, failed: 0, deferred: false },
       mail: DEFAULT_MAIL_SUMMARY,
     });
   });
@@ -214,6 +220,8 @@ describe("POST /api/cron/dispatch", () => {
       autoClosed: 0,
       reconciled: { completed: 1 },
       verified: { locationsChecked: 0, actionsConsidered: 0, actionsVerified: 0, actionsFailed: 0 },
+      // The weekly pass is closed by default: no flag means it never looks at a shop.
+      weekly: { state: "disabled", considered: 0, enqueued: 0, held: 0, failed: 0, deferred: false },
       mail: DEFAULT_MAIL_SUMMARY,
     });
     expect(errorSpy).toHaveBeenCalledWith("[cron/dispatch] verify_website_actions failed", expect.objectContaining({ message: "boom" }));
@@ -290,6 +298,8 @@ describe("GET /api/cron/dispatch (how Vercel Cron calls it)", () => {
       autoClosed: 0,
       reconciled: { completed: 1 },
       verified: { locationsChecked: 0, actionsConsidered: 0, actionsVerified: 0, actionsFailed: 0 },
+      // The weekly pass is closed by default: no flag means it never looks at a shop.
+      weekly: { state: "disabled", considered: 0, enqueued: 0, held: 0, failed: 0, deferred: false },
       mail: DEFAULT_MAIL_SUMMARY,
     });
     expect(notifyDueSchedules).toHaveBeenCalled();
@@ -358,7 +368,7 @@ describe("dispatch shared 55-second work deadline (T-11)", () => {
     notifyDueSchedules.mockImplementation(async () => { elapsed = 55_000; return { due: 2, notified: 2 }; });
     const body = await (await POST(request())).json();
     expect(body.notified).toEqual({ due: 2, notified: 2 });
-    expect(body.deferredSteps).toEqual(["reclaim_abandoned_scans", "close_exhausted_scans", "reconcile_stuck_completions", "verify_website_actions", "deliver_mail"]);
+    expect(body.deferredSteps).toEqual(["reclaim_abandoned_scans", "close_exhausted_scans", "reconcile_stuck_completions", "verify_website_actions", "enqueue_weekly_tasks", "deliver_mail"]);
     for (const fn of [claimableJobIds, closeExhausted, reconcileWorkspaceScans, runWebsiteVerification, deliverMail, fetchMock]) expect(fn).not.toHaveBeenCalled();
   });
   it("charges reclaim headers and body against time already spent by earlier steps", async () => {

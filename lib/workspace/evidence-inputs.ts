@@ -61,15 +61,17 @@ export interface ScannedReviewSelection {
   inspected: number;
 }
 
+export function isUnansweredReview(review: { ownerResponse: string | null; text: string; rating: number }): boolean {
+  return !review.ownerResponse && (Boolean(review.text.trim()) || (Number.isFinite(review.rating) && review.rating >= 1 && review.rating <= 5));
+}
+
 export function selectScannedReviews(rawData: unknown): ScannedReviewSelection {
   const proof = sanitizeReportProof(rawData, []);
   const retained = proof.gbp?.recentReviews ?? [];
   return {
     inspected: retained.length,
     sampled: retained
-      .filter((review) => !review.ownerResponse && (
-        review.text.trim() || (Number.isFinite(review.rating) && review.rating >= 1 && review.rating <= 5)
-      ))
+      .filter(isUnansweredReview)
       .sort((a, b) => (b.time || "").localeCompare(a.time || ""))
       .map((review) => ({
         rating: review.rating || null,

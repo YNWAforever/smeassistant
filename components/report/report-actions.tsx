@@ -17,7 +17,7 @@ import { copy, type PrototypeLocale } from "@/lib/copy"
  * Printing opens every collapsed section and shows findings a filter hid,
  * then restores both, so the PDF holds the whole report.
  */
-export function ReportActions({ locale, claimHref }: { locale: PrototypeLocale; claimHref?: string }) {
+export function ReportActions({ locale, claimHref, claimLabel }: { locale: PrototypeLocale; claimHref?: string; claimLabel?: string }) {
   const t = copy[locale].report.actions
   useEffect(() => {
     let opened: HTMLDetailsElement[] = []
@@ -55,7 +55,7 @@ export function ReportActions({ locale, claimHref }: { locale: PrototypeLocale; 
       <div className="report-actions-buttons">
         {claimHref && (
           <Button asChild className="min-h-11">
-            <Link href={claimHref}>{t.save}<ArrowRight aria-hidden="true" /></Link>
+            <Link href={claimHref}>{claimLabel ?? t.save}<ArrowRight aria-hidden="true" /></Link>
           </Button>
         )}
         <Button type="button" variant="outline" className="min-h-11" onClick={copyLink}>

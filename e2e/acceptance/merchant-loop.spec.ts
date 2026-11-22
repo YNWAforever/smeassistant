@@ -31,7 +31,7 @@ for (const market of ["hk", "tw"] as const) test(`${market}: local fixture link 
   await page.getByRole("tab", { name: "History" }).click();
   await expect(page.locator(".version-list button")).toHaveCount(1, { timeout: 90000 });
   await page.getByRole("tab", { name: "Write & confirm" }).click();
-  await page.locator(".approval-panel").getByRole("button", { name: "Change the draft", exact: true }).click();
+  await page.locator(".approval-panel").getByRole("button", { name: "Edit this draft", exact: true }).click();
   await page.locator("#draft-content").fill("Edited version two: fixture acceptance.");
   await page.locator(".draft-editor-card").getByRole("button", { name: /Save manual edits/ }).click();
   await page.getByRole("tab", { name: "History" }).click();

@@ -6,6 +6,7 @@ import OffersMode from "@/components/workspace/new/offers-mode";
 import { PackCard } from "@/components/workspace/pack-card";
 import { copy } from "@/lib/copy";
 import { resolveText } from "@/lib/domain";
+import { getModeKeyForIndustry } from "@/lib/scan-modes";
 import { offerPromotionsEnabled } from "@/lib/workspace/offers-flag";
 import { loadHomeWorkPacks } from "@/lib/workspace/packs";
 import { workPacksEnabled } from "@/lib/workspace/packs-flag";
@@ -62,6 +63,7 @@ async function GoalMode(page: OwnerPageContext) {
       workspaceSlug={page.workspaceSlug}
       workspaceId={page.ctx.workspace.id}
       role={page.membership.role}
+      foodBusiness={page.ctx.workspace.industry === "fnb" || getModeKeyForIndustry(page.ctx.workspace.industry) === "fnb"}
       inScope={inScopeFor(page.membership, location?.id ?? null)}
       location={page.locationSlug}
       locationId={location?.id ?? null}

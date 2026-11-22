@@ -7,7 +7,7 @@ import { mailOutboxRepository } from "@/lib/repositories/mail-outbox";
 import { enforceRateLimit, rateLimitedResponse } from "@/lib/security/rate-limit";
 
 const WORKSPACE_ID_RE = /^[0-9a-f-]{36}$/i;
-const KNOWN_KEYS = new Set(["rescanComplete", "regressionAlert", "locale"]);
+const KNOWN_KEYS = new Set(["rescanComplete", "regressionAlert", "weeklyTask", "locale"]);
 
 /**
  * PATCH /api/workspaces/[workspaceId]/my-mail-preferences
@@ -60,11 +60,15 @@ export async function PATCH(
   if (body.regressionAlert !== undefined && typeof body.regressionAlert !== "boolean") {
     return NextResponse.json({ error: "regressionAlert must be a boolean" }, { status: 400 });
   }
+  if (body.weeklyTask !== undefined && typeof body.weeklyTask !== "boolean") {
+    return NextResponse.json({ error: "weeklyTask must be a boolean" }, { status: 400 });
+  }
 
   try {
     await mailOutboxRepository(getPool()).setMemberSwitches(workspaceId, auth.user.id, {
       rescanComplete: body.rescanComplete as boolean | undefined,
       regressionAlert: body.regressionAlert as boolean | undefined,
+      weeklyTask: body.weeklyTask as boolean | undefined,
       locale: body.locale,
     });
   } catch {

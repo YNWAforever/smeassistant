@@ -41,6 +41,11 @@ export type HomeCopyV2 = {
   allLocationsTitle: string
   allLocationsBody: string
   viewerNote: string
+  allLocations: string
+  channelGoogle: string
+  channelInstagram: string
+  channelWebsite: string
+  channelSearch: string
 }
 
 const en: HomeCopyV2 = {
@@ -79,6 +84,11 @@ const en: HomeCopyV2 = {
   allLocationsTitle: "Choose one location to see its next step",
   allLocationsBody: "Today never combines locations into one score. Pick a shop or location to see what needs you.",
   viewerNote: "You can read tasks and drafts. An owner or manager confirms changes.",
+  allLocations: "All locations",
+  channelGoogle: "Google Business Profile",
+  channelInstagram: "Instagram",
+  channelWebsite: "Website",
+  channelSearch: "Search and AI",
 }
 
 const zhHK: HomeCopyV2 = {
@@ -117,6 +127,11 @@ const zhHK: HomeCopyV2 = {
   allLocationsTitle: "揀一間舖，睇佢嘅下一步",
   allLocationsBody: "今日唔會將幾間舖砌成一個總分。揀一間舖或者地點，睇有咩要你做。",
   viewerNote: "你可以睇待辦同草稿；改動要由店主或經理確認。",
+  allLocations: "所有地點",
+  channelGoogle: "Google 商家檔案",
+  channelInstagram: "Instagram",
+  channelWebsite: "網站",
+  channelSearch: "搜尋同 AI",
 }
 
 const zhTW: HomeCopyV2 = {
@@ -155,6 +170,11 @@ const zhTW: HomeCopyV2 = {
   allLocationsTitle: "選一間店，看它的下一步",
   allLocationsBody: "今天不會把幾間店拼成一個總分。選一間店或據點，看有什麼要你做。",
   viewerNote: "你可以看待辦和草稿；改動要由店主或經理確認。",
+  allLocations: "所有據點",
+  channelGoogle: "Google 商家檔案",
+  channelInstagram: "Instagram",
+  channelWebsite: "網站",
+  channelSearch: "搜尋與 AI",
 }
 
 export const homeCopyV2: Record<PrototypeLocale, HomeCopyV2> = {

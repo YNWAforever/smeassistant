@@ -236,7 +236,7 @@ export function exportVersion(versionId: string, mode: ExportMode): Promise<Clie
 
 export type RescanResult = { jobId: string };
 export type NotificationPreferences = { notifyRescanComplete?: boolean; notifyRegressionAlert?: boolean; notifyMonthlyDigest?: boolean };
-export type MyMailPreferences = { rescanComplete?: boolean; regressionAlert?: boolean; locale: string };
+export type MyMailPreferences = { rescanComplete?: boolean; regressionAlert?: boolean; weeklyTask?: boolean; locale: string };
 export type InviteMemberResult = { memberId: string };
 export type MemberPatch = { role?: "manager" | "viewer"; location_scope?: string[] | null };
 export type BrandInput = { voice: string; approved_claims: string[]; prohibited_terms: string[]; languages: string[]; facts: Record<string, string>;expectedRevisionId?:string|null };

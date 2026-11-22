@@ -6,6 +6,7 @@ import { identityProvider } from "@/lib/identity/composition";
 import { authDiagnostic } from "@/lib/identity/sign-in-diagnostics";
 import type { AuthFlow } from "@/lib/identity/sign-in-flow";
 import { resolveApplicationUser } from "@/lib/identity/users";
+import { reviewOnboardingHref } from "@/lib/funnel/review-handoff";
 import { claimsRepository } from "@/lib/repositories/claims";
 import { membershipRepository } from "@/lib/repositories/membership";
 import { shouldRecordAccessRequest } from "@/lib/workspace/access-request";
@@ -47,6 +48,7 @@ async function finishClaim(user: SessionUser, flow: AuthFlow): Promise<string | 
     },
   });
   if (outcome.kind === "unavailable") return null;
+  if (flow.returnTo === reviewOnboardingHref(flow.locale, flow.claim)) return `${flow.returnTo}&claimed=${outcome.kind}`;
   return `/${flow.locale}/owner/onboarding?claim=${encodeURIComponent(flow.claim)}&claimed=${outcome.kind}`;
 }
 

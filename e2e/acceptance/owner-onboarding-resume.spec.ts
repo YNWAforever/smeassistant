@@ -67,7 +67,7 @@ for (const item of [
     const body = saved.request().postDataJSON();
     expect(body).not.toHaveProperty("brand_voice");
     expect(body).not.toHaveProperty("approved_claims");
-    await expect(page).toHaveURL(new RegExp(`/${item.locale}/owner/${merchant.slug}$`));
+    await expect(page).toHaveURL(url => url.pathname === `/${item.locale}/owner/${merchant.slug}` && Boolean(url.searchParams.get("location")));
     expect(sql(environment.db, `select voice from brand_profiles where workspace_id='${merchant.workspaceId}';`)).toBe("direct");
     expect(sql(environment.db, `select approved_claims[1] from brand_profiles where workspace_id='${merchant.workspaceId}';`)).toBe("New confirmed fixture claim");
     expect(sql(environment.db, `select facts->>'fixture_fact' from brand_profiles where workspace_id='${merchant.workspaceId}';`)).toBe("Preserved fact");
@@ -114,7 +114,7 @@ for (const item of [
     // Enter in the single-line business field is an explicit form completion.
     await page.locator("#workspace-name").press("Enter");
     expect((await completion).status()).toBe(200);
-    await expect(page).toHaveURL(new RegExp(`/${item.locale}/owner/${merchant.slug}$`));
+    await expect(page).toHaveURL(url => url.pathname === `/${item.locale}/owner/${merchant.slug}` && Boolean(url.searchParams.get("location")));
     expect(submissions).toBe(1);
     expect(sql(environment.db, `select voice from brand_profiles where workspace_id='${merchant.workspaceId}';`)).toBe("professional");
     expect(sql(environment.db, `select count(*) from locations where workspace_id='${merchant.workspaceId}';`)).toBe("1");
@@ -167,7 +167,7 @@ test("failed completion keeps fields and focus, and a double-click retry creates
   await expect(page.locator("#workspace-name")).toHaveValue("Retry fixture name");
   expect(sql(environment.db, `select count(*) from brand_profiles where workspace_id='${merchant.workspaceId}';`)).toBe("0");
   await page.getByRole("button", { name: "Finish and see results", exact: true }).dblclick();
-  await expect(page).toHaveURL(new RegExp(`/en/owner/${merchant.slug}$`));
+  await expect(page).toHaveURL(url => url.pathname === `/en/owner/${merchant.slug}` && Boolean(url.searchParams.get("location")));
   expect(submissions).toBe(2); // one rejected transport, one explicit successful retry
   expect(sql(environment.db, `select count(*) from locations where workspace_id='${merchant.workspaceId}';`)).toBe("1");
   expect(sql(environment.db, `select count(*) from brand_profiles where workspace_id='${merchant.workspaceId}';`)).toBe("1");
@@ -188,4 +188,64 @@ test("a viewer cannot use onboarding to read or change the owner's brand", async
   } });
   expect(denied.status()).toBe(403);
   expect(sql(environment.db, `select voice from brand_profiles where workspace_id='${merchant.workspaceId}';`)).toBe("professional");
+});
+
+
+test("review handoff opens the second shop's saved review task on mobile", async ({ page, merchant, environment }) => {
+  const job = seedReport(environment, merchant);
+  sql(environment.db, `UPDATE audit_jobs SET location_id='${merchant.otherLocationId}', raw_data='{"gbp":{"reviews":[{"rating":4,"text":"Loved the milk tea. Is it available in the afternoon?","time":"2026-09-01"}]}}' WHERE id='${job.id}'`);
+  await signIn(page, environment, merchant);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/en/owner/onboarding?claim=${job.slug}&first=review-response`);
+  await expect(page.getByText("Shop on this report")).toBeVisible();
+  await expect(page.getByLabel("Address (optional)")).toHaveValue("12 Fixture Road");
+  const completion = page.waitForResponse(r => r.url().endsWith("/api/workspaces/claim") && r.request().method() === "POST");
+  await page.getByRole("button", { name: "Finish and open review task", exact: true }).click();
+  const response = await completion;
+  expect(response.status()).toBe(200);
+  const body = await response.json();
+  expect(body.locationSlug).toBe("other");
+  expect(body.workspaceSlug).toBe(merchant.slug);
+  expect(body.matchedActionId).toMatch(/^[0-9a-f-]{36}$/);
+  expect(sql(environment.db, `SELECT location_id FROM actions WHERE workspace_id='${merchant.workspaceId}' AND id='${body.matchedActionId}';`)).toBe(merchant.otherLocationId);
+  await expect(page).toHaveURL(url => url.pathname.endsWith(`/${body.matchedActionId}`) && url.searchParams.get("location") === "other");
+  await expect(page.locator(".action-detail-page")).toContainText("Loved the milk tea. Is it available in the afternoon?");
+  const draft = "Thank you for taking the time to leave this review.";
+  const save = await page.request.post(`/api/actions/${body.matchedActionId}/versions`, { data: { body: draft, base_version_id: null } });
+  expect(save.status()).toBe(201);
+  await page.reload();
+  const sheet = page.locator(".review-sheet");
+  await expect(sheet.locator(".review-sheet-source")).toContainText("Loved the milk tea. Is it available in the afternoon?");
+  await expect(sheet.locator(".review-sheet-draft")).toHaveText(new RegExp(draft));
+  const confirm = sheet.getByRole("button", { name: "Confirm this version", exact: true });
+  await expect(confirm).toBeEnabled();
+  await expect(confirm).toHaveCSS("color", "rgb(37, 38, 31)");
+  await page.locator(".approval-panel").screenshot({ path: test.info().outputPath("owner-review-mobile.png") });
+  await confirm.click();
+  await page.getByRole("dialog").getByRole("button", { name: "Confirm this version", exact: true }).click();
+  await expect(page.locator(".approval-panel").getByRole("button", { name: "Copy text", exact: true })).toBeEnabled();
+  expect(sql(environment.db, `SELECT count(*) FROM deliveries WHERE workspace_id='${merchant.workspaceId}';`)).toBe("0");
+});
+
+test("a quiet review queue opens only a confirmed, unexpired offer from this shop", async ({ page, merchant, environment }) => {
+  const job = seedReport(environment, merchant);
+  const offers = [
+    { locationId: merchant.otherLocationId, status: "confirmed", end: 1 },
+    { locationId: merchant.locationId, status: "confirmed", end: -1 },
+    { locationId: merchant.locationId, status: "draft", end: 2 },
+    { locationId: merchant.locationId, status: "confirmed", end: 3 },
+  ];
+  let expectedAction = "";
+  for (const offer of offers) {
+    const id = randomUUID(), action = randomUUID();
+    sql(environment.db, `INSERT INTO offers (id, workspace_id, location_id, title, details, valid_from, valid_until, status, confirmed_at)
+      VALUES ('${id}', '${merchant.workspaceId}', '${offer.locationId}', 'Fixture lunch offer', 'Owner supplied terms', current_date - 5, current_date + ${offer.end}, '${offer.status}', ${offer.status === "confirmed" ? "now()" : "null"});
+      INSERT INTO actions (id,workspace_id,location_id,offer_id,template_key,title,summary,evidence,priority,priority_factors,priority_score,effort_minutes,capability,dedupe_key)
+      VALUES ('${action}','${merchant.workspaceId}','${offer.locationId}','${id}','offer-google-post','{"en":"Prepare lunch offer"}','{}','{}','high','{}',50,5,'Live','${action}');`);
+    if (offer.end === 3) expectedAction = action;
+  }
+  await signIn(page, environment, merchant);
+  await page.goto(`/en/owner/onboarding?claim=${job.slug}`);
+  await page.getByRole("button", { name: "Finish and see results", exact: true }).click();
+  await expect(page).toHaveURL(url => url.pathname === `/en/owner/${merchant.slug}/actions/${expectedAction}` && url.searchParams.get("location") === "primary");
 });

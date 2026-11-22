@@ -30,6 +30,8 @@ export type DatabaseRows = {
   "oauth_connections": typeof schema.oauthConnections.$inferSelect;
   "offers": typeof schema.offers.$inferSelect;
   "output_versions": typeof schema.outputVersions.$inferSelect;
+  "owner_pilot_actor_evidence": typeof schema.ownerPilotActorEvidence.$inferSelect;
+  "owner_pilot_enrollments": typeof schema.ownerPilotEnrollments.$inferSelect;
   "preview_events": typeof schema.previewEvents.$inferSelect;
   "rate_limit_buckets": typeof schema.rateLimitBuckets.$inferSelect;
   "report_access_grants": typeof schema.reportAccessGrants.$inferSelect;
@@ -84,6 +86,8 @@ export type DatabaseInserts = {
   "oauth_connections": typeof schema.oauthConnections.$inferInsert;
   "offers": typeof schema.offers.$inferInsert;
   "output_versions": typeof schema.outputVersions.$inferInsert;
+  "owner_pilot_actor_evidence": typeof schema.ownerPilotActorEvidence.$inferInsert;
+  "owner_pilot_enrollments": typeof schema.ownerPilotEnrollments.$inferInsert;
   "preview_events": typeof schema.previewEvents.$inferInsert;
   "rate_limit_buckets": typeof schema.rateLimitBuckets.$inferInsert;
   "report_access_grants": typeof schema.reportAccessGrants.$inferInsert;

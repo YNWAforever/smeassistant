@@ -7,11 +7,13 @@
  */
 import type { MailAvailability } from "./availability";
 
-/** Mirrors mail_outbox_kind_check in neon/migrations/0010_mail_outbox.sql. */
-export const MAIL_KINDS = ["rescan_complete", "regression_alert"] as const;
+/** Mirrors mail_outbox_kind_check in neon/migrations/0029_pilot_weekly_email.sql. */
+export const MAIL_KINDS = ["rescan_complete", "regression_alert", "weekly_task"] as const;
 export type MailKind = (typeof MAIL_KINDS)[number];
+/** Kinds a finished scan produces. The weekly task email comes from the owner's task queue instead. */
+export type ScanMailKind = Exclude<MailKind, "weekly_task">;
 
-/** Mirrors mail_outbox_hold_reason_check in neon/migrations/0010_mail_outbox.sql. */
+/** Mirrors mail_outbox_hold_reason_check in neon/migrations/0029_pilot_weekly_email.sql. */
 export const HOLD_REASONS = [
   "mail_unapproved",
   "kind_disabled",
@@ -19,8 +21,28 @@ export const HOLD_REASONS = [
   "no_address",
   "not_allowlisted",
   "not_member",
+  /** Phase 21: the pilot's control arm. The member opted in; the experiment withholds the mail. */
+  "experiment_control",
 ] as const;
 export type HoldReason = (typeof HOLD_REASONS)[number];
+
+/**
+ * What each kind needs from the outbox, so the repository never branches on
+ * kind by name: a scan kind is gated by a workspace toggle and carries its
+ * scan job, while the weekly task email is the member's own choice, has no
+ * workspace gate and no job (the 0029 shape checks enforce both directions).
+ */
+export interface MailKindRules {
+  workspaceToggle: "notify_rescan_complete" | "notify_regression_alert" | null;
+  memberOptIn: "mail_rescan_complete" | "mail_regression_alert" | "mail_weekly_task";
+  needsScanJob: boolean;
+}
+
+export const MAIL_KIND_RULES: Readonly<Record<MailKind, MailKindRules>> = {
+  rescan_complete: { workspaceToggle: "notify_rescan_complete", memberOptIn: "mail_rescan_complete", needsScanJob: true },
+  regression_alert: { workspaceToggle: "notify_regression_alert", memberOptIn: "mail_regression_alert", needsScanJob: true },
+  weekly_task: { workspaceToggle: null, memberOptIn: "mail_weekly_task", needsScanJob: false },
+};
 
 export interface ScanJobForMail {
   status: string;
@@ -43,11 +65,11 @@ export interface ScanDiffForMail {
  * because an incomparable diff's regressed_findings is not evidence of
  * anything and decayed-only findings are time drift, not a regression.
  */
-export function mailKindsForScan(job: ScanJobForMail, diff: ScanDiffForMail | null): MailKind[] {
+export function mailKindsForScan(job: ScanJobForMail, diff: ScanDiffForMail | null): ScanMailKind[] {
   if (job.status !== "done" && job.status !== "partial") return [];
   if (!diff) return [];
 
-  const kinds: MailKind[] = ["rescan_complete"];
+  const kinds: ScanMailKind[] = ["rescan_complete"];
   if (diff.comparable && diff.regressed_findings.length > 0) {
     kinds.push("regression_alert");
   }
@@ -63,6 +85,11 @@ export interface RecipientFacts {
   /** The member's own mail_rescan_complete / mail_regression_alert opt-in for this kind. */
   optedIn: boolean;
   address: string | null;
+  /**
+   * Phase 21: an active pilot enrollment assigned to the control arm. Only the
+   * weekly task email consults this; scan mail always leaves it unset.
+   */
+  experimentHeld?: boolean;
 }
 
 export interface RecipientDecisionContext {
@@ -87,6 +114,10 @@ export function decideRecipient(
   if (!facts.accepted) return { state: "held", reason: "not_member" };
   if (!facts.kindAllowed) return { state: "held", reason: "kind_disabled" };
   if (!facts.optedIn) return { state: "held", reason: "opted_out" };
+  // The control arm comes after the member's own opt-out: someone who never
+  // opted in is "opted_out", not "experiment_control" -- the reason must stay
+  // the one fact that actually stopped the mail.
+  if (facts.experimentHeld) return { state: "held", reason: "experiment_control" };
   if (!facts.address) return { state: "held", reason: "no_address" };
 
   if (ctx.allowlist && !ctx.allowlist.has(facts.address.trim().toLowerCase())) {

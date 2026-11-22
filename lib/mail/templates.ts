@@ -5,7 +5,7 @@
 // already absolute, this module only interpolates and escapes them.
 import type { Locale } from "@/lib/locale";
 
-import type { MailKind } from "./decide";
+import type { ScanMailKind } from "./decide";
 
 export interface ScanMailInput {
   businessName: string;
@@ -28,7 +28,7 @@ interface MailCopy {
 
 // Placeholder tokens below are literal `{business}` / `{count}` /
 // `{workspaceUrl}` / `{unsubscribeUrl}` markers filled by fillTemplate.
-const COPY: Record<MailKind, Record<Locale, MailCopy>> = {
+const COPY: Record<ScanMailKind, Record<Locale, MailCopy>> = {
   rescan_complete: {
     en: {
       subject: "Rescan complete: {business}",
@@ -68,7 +68,7 @@ const COPY: Record<MailKind, Record<Locale, MailCopy>> = {
 };
 
 /** Keys whose value is a URL, rendered as `<a href>` in HTML instead of escaped text. */
-const LINK_KEYS = new Set(["workspaceUrl", "unsubscribeUrl", "signInUrl", "recoverUrl"]);
+const LINK_KEYS = new Set(["workspaceUrl", "unsubscribeUrl", "signInUrl", "recoverUrl", "taskUrl"]);
 
 function escapeHtml(value: string): string {
   return value
@@ -113,11 +113,58 @@ ${footerText}`,
  * interpolated value and renders `workspaceUrl`/`unsubscribeUrl` as anchors;
  * `text` is the raw interpolation, `body` + a blank line + `footer`.
  */
-export function renderScanMail(kind: MailKind, locale: Locale, input: ScanMailInput): RenderedMail {
+export function renderScanMail(kind: ScanMailKind, locale: Locale, input: ScanMailInput): RenderedMail {
   return renderCopy(COPY[kind][locale], {
     business: input.businessName,
     count: String(input.regressedCount ?? 0),
     workspaceUrl: input.workspaceUrl,
+    unsubscribeUrl: input.unsubscribeUrl,
+  });
+}
+
+export interface WeeklyTaskMailInput {
+  businessName: string;
+  /** The one open task this email is about, already in the member's language. */
+  taskTitle: string;
+  /** Absolute link to that action in the workspace the sender chose. */
+  taskUrl: string;
+  weekLabel: string;
+  unsubscribeUrl: string;
+}
+
+/**
+ * The weekly task email says exactly one thing: this shop has one open task
+ * this week, and here it is. It never implies the shop is falling behind, and
+ * it never promises an outcome. The footer states the two facts that keep the
+ * promise honest: the mail stops on its own in a week with no open task, and
+ * the member can stop it at any time.
+ */
+const WEEKLY_COPY: Record<Locale, MailCopy> = {
+  en: {
+    subject: "One shop task this week: {business}",
+    body: "{business} has one open task this week: {task} ({week}). Open it here: {taskUrl}",
+    footer:
+      "You're receiving this because you turned on weekly task emails. A week with no open task sends nothing. Stop these emails: {unsubscribeUrl}",
+  },
+  "zh-HK": {
+    subject: "今個星期一件舖頭事：{business}",
+    body: "{business} 今個星期有一件待辦：{task}（{week}）。喺呢度開始：{taskUrl}",
+    footer: "你收到此電郵，係因為你開啟咗每週待辦電郵。該星期冇待辦就唔會發送。停止接收：{unsubscribeUrl}",
+  },
+  "zh-TW": {
+    subject: "這個星期一件店裡的事：{business}",
+    body: "{business} 這星期有一件待辦：{task}（{week}）。從這裡開始：{taskUrl}",
+    footer: "你收到這封電子郵件，是因為你開啟了每週待辦通知。店裡沒有待辦的星期不會發送。停止接收：{unsubscribeUrl}",
+  },
+};
+
+/** Phase 21: one open task, its shop and its week. Renders text and HTML from the same copy. */
+export function renderWeeklyTaskMail(locale: Locale, input: WeeklyTaskMailInput): RenderedMail {
+  return renderCopy(WEEKLY_COPY[locale], {
+    business: input.businessName,
+    task: input.taskTitle,
+    week: input.weekLabel,
+    taskUrl: input.taskUrl,
     unsubscribeUrl: input.unsubscribeUrl,
   });
 }

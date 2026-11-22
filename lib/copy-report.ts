@@ -18,6 +18,7 @@ export type ReportUiCopy = {
   actions: {
     label: string
     save: string
+    prepareReply: string
     copyLink: string
     copied: string
     copyFailed: string
@@ -46,6 +47,7 @@ export const reportEn: ReportUiCopy = {
   actions: {
     label: "Report actions",
     save: "Save to my workspace",
+    prepareReply: "Prepare a review reply",
     copyLink: "Copy link",
     copied: "Link copied",
     copyFailed: "Could not copy the link",
@@ -74,6 +76,7 @@ export const reportZhHK: ReportUiCopy = {
   actions: {
     label: "報告操作",
     save: "儲存到我的工作台",
+    prepareReply: "草擬評論回覆",
     copyLink: "複製連結",
     copied: "已複製連結",
     copyFailed: "未能複製連結",
@@ -102,6 +105,7 @@ export const reportZhTW: ReportUiCopy = {
   actions: {
     label: "報告操作",
     save: "儲存到我的工作台",
+    prepareReply: "撰寫評論回覆",
     copyLink: "複製連結",
     copied: "已複製連結",
     copyFailed: "無法複製連結",

@@ -154,6 +154,11 @@ export type ActionCopy = {
     dialogBody: string
     keepReviewing: string
     requestChanges: string
+    editDraft: string
+    recordChanges: string
+    sourceReview: string
+    sourceAbsent: string
+    ratingOnly: string
     reject: string
     rejectTitle: string
     rejectBody: string
@@ -349,7 +354,12 @@ export const actionEn: ActionCopy = {
     dialogTitle: "Confirm this version?",
     dialogBody: "You are confirming {version}. Nothing posts automatically to Google or Instagram.",
     keepReviewing: "Keep reviewing",
-    requestChanges: "Change the draft",
+    requestChanges: "Request changes",
+    editDraft: "Edit this draft",
+    recordChanges: "Record requested changes",
+    sourceReview: "Currently selected reviews",
+    sourceAbsent: "No reviews are currently selected for the next draft.",
+    ratingOnly: "Rating only — the scan kept no review text.",
     reject: "Reject draft",
     rejectTitle: "Reject this version?",
     rejectBody: "The version remains in history but cannot be exported; a new version can be saved later.",
@@ -552,7 +562,12 @@ export const actionZhHK: ActionCopy = {
     dialogTitle: "確認呢一版？",
     dialogBody: "只會確認{version}，唔會自動貼上 Google 或 Instagram。",
     keepReviewing: "繼續審閱",
-    requestChanges: "唔啱，改返",
+    requestChanges: "要求改稿",
+    editDraft: "改呢一版",
+    recordChanges: "記低呢版要改",
+    sourceReview: "而家選用嘅評論",
+    sourceAbsent: "而家未揀任何評論；下一版草稿唔會用掃描評論。",
+    ratingOnly: "只有評分，掃描冇留低評論文字。",
     reject: "拒絕草稿",
     rejectTitle: "拒絕這個版本？",
     rejectBody: "版本會保留在審計紀錄，但不能匯出；其後可另存新版本。",
@@ -755,7 +770,12 @@ export const actionZhTW: ActionCopy = {
     dialogTitle: "確認這個指定版本？",
     dialogBody: "決定會記錄在{version}，不會自動發佈或扣除用量。",
     keepReviewing: "繼續審閱",
-    requestChanges: "不合適，修改草稿",
+    requestChanges: "要求修改",
+    editDraft: "改這一版",
+    recordChanges: "記錄這版要改",
+    sourceReview: "目前選用的評論",
+    sourceAbsent: "目前未選擇任何評論；下一版草稿不會使用掃描評論。",
+    ratingOnly: "只有評分，掃描沒有保留評論文字。",
     reject: "拒絕草稿",
     rejectTitle: "拒絕這個版本？",
     rejectBody: "版本會保留在審計紀錄，但不能匯出；其後可另存新版本。",

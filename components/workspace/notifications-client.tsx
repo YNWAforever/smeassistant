@@ -18,7 +18,7 @@ import type { NotificationRow } from "@/lib/workspace/queries-pages"
 import { markNotificationsRead, saveMyMailPreferences, saveNotificationPreferences } from "@/lib/workspace/client"
 
 export type EmailPreferences = { rescanComplete: boolean; regressionAlert: boolean; monthlyDigest: boolean }
-export type MyEmailPreferences = { rescanComplete: boolean; regressionAlert: boolean }
+export type MyEmailPreferences = { rescanComplete: boolean; regressionAlert: boolean; weeklyTask: boolean }
 
 /**
  * The workspace's "allow these emails" gates (docs/superpowers/specs/2026-
@@ -86,13 +86,13 @@ export function WorkspaceMailSwitchesForm({ locale, workspaceId, initial, disabl
  * read from the server; a switch the member has on while its gate is off is
  * marked `mail.kindBlocked`, so "on" never reads as "will be mailed".
  */
-export function MyMailPreferencesForm({ locale, workspaceId, initial, workspaceGates }: { locale: PrototypeLocale; workspaceId: string; initial: MyEmailPreferences; workspaceGates: MyEmailPreferences }) {
+export function MyMailPreferencesForm({ locale, workspaceId, initial, workspaceGates }: { locale: PrototypeLocale; workspaceId: string; initial: MyEmailPreferences; workspaceGates: { rescanComplete: boolean; regressionAlert: boolean } }) {
   const router = useRouter()
   const c = COPY[locale]
   const [prefs, setPrefs] = useState(initial)
   const [saved, setSaved] = useState(initial)
   const [busy, setBusy] = useState(false)
-  const dirty = prefs.rescanComplete !== saved.rescanComplete || prefs.regressionAlert !== saved.regressionAlert
+  const dirty = prefs.rescanComplete !== saved.rescanComplete || prefs.regressionAlert !== saved.regressionAlert || prefs.weeklyTask !== saved.weeklyTask
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -101,6 +101,7 @@ export function MyMailPreferencesForm({ locale, workspaceId, initial, workspaceG
     const result = await saveMyMailPreferences(workspaceId, {
       ...(prefs.rescanComplete !== saved.rescanComplete ? { rescanComplete: prefs.rescanComplete } : {}),
       ...(prefs.regressionAlert !== saved.regressionAlert ? { regressionAlert: prefs.regressionAlert } : {}),
+      ...(prefs.weeklyTask !== saved.weeklyTask ? { weeklyTask: prefs.weeklyTask } : {}),
       locale,
     })
     setBusy(false)
@@ -113,6 +114,7 @@ export function MyMailPreferencesForm({ locale, workspaceId, initial, workspaceG
   const rows: Array<{ key: keyof MyEmailPreferences; id: string; title: string }> = [
     { key: "rescanComplete", id: "my-rescan-alert", title: t(locale, "mail.rescanComplete") },
     { key: "regressionAlert", id: "my-regression-alert", title: t(locale, "mail.regressionAlert") },
+    { key: "weeklyTask", id: "my-weekly-task", title: t(locale, "mail.weeklyTask") },
   ]
   return (
     <form onSubmit={(event) => void submit(event)}>
@@ -120,7 +122,13 @@ export function MyMailPreferencesForm({ locale, workspaceId, initial, workspaceG
         {rows.map((row) => (
           <Label key={row.id} htmlFor={row.id}>
             <Switch id={row.id} checked={prefs[row.key]} disabled={busy} onCheckedChange={(checked) => setPrefs((current) => ({ ...current, [row.key]: checked }))} />
-            <span><strong>{row.title}</strong>{prefs[row.key] && !workspaceGates[row.key] && <small>{t(locale, "mail.kindBlocked")}</small>}</span>
+            <span>
+              <strong>{row.title}</strong>
+              {/* The weekly task email is the member's own choice; no workspace gate applies. */}
+              {row.key === "weeklyTask"
+                ? <><small>{t(locale, "mail.weeklyTaskNote")}</small>{prefs.weeklyTask && <small>{t(locale, "mail.weeklyTaskPilot")}</small>}</>
+                : prefs[row.key] && !workspaceGates[row.key as "rescanComplete" | "regressionAlert"] && <small>{t(locale, "mail.kindBlocked")}</small>}
+            </span>
           </Label>
         ))}
       </div>

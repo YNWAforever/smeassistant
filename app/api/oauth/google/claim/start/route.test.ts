@@ -58,7 +58,7 @@ describe("GET /api/oauth/google/claim/start", () => {
     const response = await GET(request(`?slug=${slug}&locale=zh-HK`));
     expect(response.status).toBe(307);
     expect(eq).toHaveBeenCalledWith("share_slug", slug);
-    expect(mocks.signClaimState).toHaveBeenCalledWith("job-1", "ChIJ_test", slug, "user-1", undefined, "zh-HK");
+    expect(mocks.signClaimState).toHaveBeenCalledWith("job-1", "ChIJ_test", slug, "user-1", undefined, "zh-HK", undefined);
   });
 
   it("rejects duplicate slug parameters before authentication or lookup", async () => {
@@ -175,7 +175,7 @@ describe("GET /api/oauth/google/claim/start", () => {
     expect(eq).toHaveBeenCalledWith("share_slug", "abc123");
     // The locale rides along in the signed state (smeassistant addition) so
     // the callback can redirect to /{locale}/…; the nonce keeps its default.
-    expect(mocks.signClaimState).toHaveBeenCalledWith("job-1", "ChIJ_test", "abc123", "user-1", undefined, "en");
+    expect(mocks.signClaimState).toHaveBeenCalledWith("job-1", "ChIJ_test", "abc123", "user-1", undefined, "en", undefined);
     // Pins that the redirect target is actually built from signClaimState's
     // return value, not some other in-scope string that also happens to
     // contain "accounts.google.com" -- and that it uses the claim flow's OWN
@@ -190,15 +190,22 @@ describe("GET /api/oauth/google/claim/start", () => {
     expect(response.headers.get("location")).toContain("state=signed-claim-state");
   });
 
+  it("carries only the named review action through Google proof", async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
+    mockAuditJobsRow({ id: "job-1", place_id: "ChIJ_test", workspace_id: null });
+    await GET(request("?slug=abc123&locale=en&first=review-response"));
+    expect(mocks.signClaimState).toHaveBeenLastCalledWith("job-1", "ChIJ_test", "abc123", "user-1", undefined, "en", "review-response");
+  });
+
   it("falls back to the default locale when none (or an unsupported one) is requested", async () => {
     mocks.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
     mockAuditJobsRow({ id: "job-1", place_id: "ChIJ_test", workspace_id: null });
 
     await GET(request("?slug=abc123"));
-    expect(mocks.signClaimState).toHaveBeenLastCalledWith("job-1", "ChIJ_test", "abc123", "user-1", undefined, "zh-HK");
+    expect(mocks.signClaimState).toHaveBeenLastCalledWith("job-1", "ChIJ_test", "abc123", "user-1", undefined, "zh-HK", undefined);
 
     await GET(request("?slug=abc123&locale=fr"));
-    expect(mocks.signClaimState).toHaveBeenLastCalledWith("job-1", "ChIJ_test", "abc123", "user-1", undefined, "zh-HK");
+    expect(mocks.signClaimState).toHaveBeenLastCalledWith("job-1", "ChIJ_test", "abc123", "user-1", undefined, "zh-HK", undefined);
   });
 
   it("refuses a job with no place_id on it -- there is nothing to verify against", async () => {

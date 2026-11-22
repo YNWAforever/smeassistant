@@ -10,7 +10,7 @@ export const deferredTriggers: string[] = [];
 // replay-compare against. verifyCatalog excludes these from the legacy deepEqual and
 // instead asserts their bare presence; their actual behavior is proven by dedicated tests
 // (e.g. test/integration/neon-membership.integration.test.ts for prevent_owner_removal).
-export const additionalFunctions: string[] = ["prevent_owner_removal","offer_is_expired","confirm_offer","archive_offer","offer_current_for_version","claim_preview_slot","finish_preview_slot","begin_publish_output_version","finish_publish_output_version","cancel_published_reply","begin_publish_instagram","guard_brand_revision_immutable","save_brand_revision","capture_brand_profile_revision","brand_snapshot_for_generation","guard_conversation_document_version_insert","guard_conversation_document_version_immutable","guard_conversation_document_asset_provenance","guard_conversation_research_ledger","guard_conversation_research_account","guard_conversation_search_brief"];
+export const additionalFunctions: string[] = ["prevent_owner_removal","offer_is_expired","confirm_offer","archive_offer","offer_current_for_version","claim_preview_slot","finish_preview_slot","begin_publish_output_version","finish_publish_output_version","cancel_published_reply","begin_publish_instagram","guard_brand_revision_immutable","save_brand_revision","capture_brand_profile_revision","brand_snapshot_for_generation","guard_conversation_document_version_insert","guard_conversation_document_version_immutable","guard_conversation_document_asset_provenance","guard_conversation_research_ledger","guard_conversation_research_account","guard_conversation_search_brief","record_owner_pilot_evidence"];
 // Retained legacy functions that a later migration re-created on purpose (0011 adds one
 // offer-freshness guard line to each; 0014 re-creates export_output_version again with the
 // once-per-version counting changes). verifyCatalog drops them from the legacy deepEqual and
@@ -18,7 +18,7 @@ export const additionalFunctions: string[] = ["prevent_owner_removal","offer_is_
 // one line, and lib/workspace/publish-sql.test.ts pins the 0014 export as 0011 plus changes (a)-(c).
 // They stay in retainedFunctions, so neon:readiness still requires them.
 export const changedFunctions: string[] = ["create_output_version","approve_output_version","export_output_version"];
-export const additionalTriggers: string[] = ["workspace_members_prevent_owner_removal","brand_revision_immutable","brand_profile_revision_capture","conversation_document_version_insert","conversation_document_version_immutable","conversation_document_asset_provenance","conversation_research_ledger_guard","conversation_research_account_guard","conversation_search_brief_guard"];
+export const additionalTriggers: string[] = ["workspace_members_prevent_owner_removal","brand_revision_immutable","brand_profile_revision_capture","conversation_document_version_insert","conversation_document_version_immutable","conversation_document_asset_provenance","conversation_research_ledger_guard","conversation_research_account_guard","conversation_search_brief_guard","owner_pilot_delivery_evidence","owner_pilot_delivery_counted_evidence","owner_pilot_action_run_evidence"];
 // Exact PostgreSQL definitions added by 0015; the independently retained legacy catalog stays unchanged.
 export const additionalIndexes = [
   { tablename: "action_runs", indexname: "action_runs_latest_metadata_idx", indexdef: "CREATE INDEX action_runs_latest_metadata_idx ON public.action_runs USING btree (workspace_id, action_id, created_at DESC, id DESC) INCLUDE (state)" },
@@ -28,6 +28,19 @@ export const additionalIndexes = [
   { tablename: "studio_conversation_members", indexname: "studio_conversation_members_user_idx", indexdef: "CREATE INDEX studio_conversation_members_user_idx ON public.studio_conversation_members USING btree (workspace_id, user_id, created_at DESC)" },
   { tablename: "studio_messages", indexname: "studio_messages_conversation_seq_idx", indexdef: "CREATE INDEX studio_messages_conversation_seq_idx ON public.studio_messages USING btree (conversation_id, seq)" },
   { tablename: "instagram_insights", indexname: "instagram_insights_latest_idx", indexdef: "CREATE INDEX instagram_insights_latest_idx ON public.instagram_insights USING btree (workspace_id, observed_at DESC, id DESC)" },
+  { tablename: "owner_pilot_enrollments", indexname: "owner_pilot_enrollments_pkey", indexdef: "CREATE UNIQUE INDEX owner_pilot_enrollments_pkey ON public.owner_pilot_enrollments USING btree (id)" },
+  { tablename: "owner_pilot_enrollments", indexname: "owner_pilot_enrollments_cohort_owner_code_key", indexdef: "CREATE UNIQUE INDEX owner_pilot_enrollments_cohort_owner_code_key ON public.owner_pilot_enrollments USING btree (cohort, owner_code)" },
+  { tablename: "owner_pilot_enrollments", indexname: "owner_pilot_enrollments_cohort_owner_user_id_key", indexdef: "CREATE UNIQUE INDEX owner_pilot_enrollments_cohort_owner_user_id_key ON public.owner_pilot_enrollments USING btree (cohort, owner_user_id)" },
+  { tablename: "owner_pilot_enrollments", indexname: "owner_pilot_enrollments_cohort_idx", indexdef: "CREATE INDEX owner_pilot_enrollments_cohort_idx ON public.owner_pilot_enrollments USING btree (cohort, status, enrolled_at, id)" },
+  { tablename: "owner_pilot_enrollments", indexname: "owner_pilot_enrollments_owner_active_idx", indexdef: "CREATE INDEX owner_pilot_enrollments_owner_active_idx ON public.owner_pilot_enrollments USING btree (owner_user_id) WHERE (status = 'active'::text)" },
+  { tablename: "owner_pilot_actor_evidence", indexname: "owner_pilot_actor_evidence_pkey", indexdef: "CREATE UNIQUE INDEX owner_pilot_actor_evidence_pkey ON public.owner_pilot_actor_evidence USING btree (id)" },
+  { tablename: "owner_pilot_actor_evidence", indexname: "owner_pilot_actor_evidence_task_key", indexdef: "CREATE UNIQUE INDEX owner_pilot_actor_evidence_task_key ON public.owner_pilot_actor_evidence USING btree (enrollment_id, action_run_id) WHERE (event = 'task_started'::text)" },
+  { tablename: "owner_pilot_actor_evidence", indexname: "owner_pilot_actor_evidence_completion_key", indexdef: "CREATE UNIQUE INDEX owner_pilot_actor_evidence_completion_key ON public.owner_pilot_actor_evidence USING btree (enrollment_id, delivery_id) WHERE (event = 'completion'::text)" },
+  { tablename: "owner_pilot_actor_evidence", indexname: "owner_pilot_actor_evidence_report_idx", indexdef: "CREATE INDEX owner_pilot_actor_evidence_report_idx ON public.owner_pilot_actor_evidence USING btree (enrollment_id, event, occurred_at, id)" },
+  // Phase 21 (0029): the weekly task email's per-owner-per-week dedupe and the
+  // pilot's email-arm lookup.
+  { tablename: "mail_outbox", indexname: "mail_outbox_weekly_owner_week_key", indexdef: "CREATE UNIQUE INDEX mail_outbox_weekly_owner_week_key ON public.mail_outbox USING btree (user_id, kind, dedupe_key) WHERE (kind = 'weekly_task'::text)" },
+  { tablename: "owner_pilot_enrollments", indexname: "owner_pilot_enrollments_cohort_arm_idx", indexdef: "CREATE INDEX owner_pilot_enrollments_cohort_arm_idx ON public.owner_pilot_enrollments USING btree (cohort, email_arm)" },
 ];
 // Tables added by 0021/0022 (Conversation Studio). They have no independently
 // captured legacy counterpart, so verifyCatalog excludes them from the legacy
@@ -38,7 +51,7 @@ export const additionalTables = ["studio_conversations", "studio_messages", "stu
 // but no exact column/constraint mirror here (0023 added a function only; 0024
 // added instagram_insights). They are excluded from the legacy deepEqual, their
 // RLS presence is asserted, and the policy count is offset by one per table.
-export const insightTables = ["instagram_insights"] as const;
+export const insightTables = ["instagram_insights", "owner_pilot_enrollments", "owner_pilot_actor_evidence"] as const;
 export type ExpectedColumn = { table_name: string; column_name: string; data_type: string; udt_name: string; is_nullable: string; column_default: string | null };
 export type ExpectedConstraint = { table_name: string; name: string; type: string; definition: string };
 export type ExpectedIndex = { tablename: string; indexname: string; indexdef: string };
@@ -174,12 +187,43 @@ export async function verifyCatalog(pool: Pool) {
   for (const [name, query] of Object.entries(catalogQueries)) actual[name] = (await pool.query(query)).rows;
   const identity = new Set(["app_users", "auth_identities"]);
   const business = (rows: Row[]) => rows.filter(row => !identity.has(String(row.table_name ?? row.tablename ?? row.name)));
-  const legacyBusiness = (rows: Row[]) => business(rows).filter(row => !["brand_revisions","conversation_document_versions","conversation_research_accounts","conversation_research_ledger","conversation_search_briefs","studio_conversations","studio_messages","studio_conversation_members","instagram_insights"].includes(String(row.table_name ?? row.tablename ?? row.name)));
+  const legacyBusiness = (rows: Row[]) => business(rows).filter(row => !["brand_revisions","conversation_document_versions","conversation_research_accounts","conversation_research_ledger","conversation_search_briefs","studio_conversations","studio_messages","studio_conversation_members","instagram_insights","owner_pilot_enrollments","owner_pilot_actor_evidence"].includes(String(row.table_name ?? row.tablename ?? row.name)));
   assert.deepEqual(legacyBusiness(actual.tables), legacy.tables, "retained business tables and RLS");
   assert.deepEqual(actual.tables.find(row=>row.name==='brand_revisions'),{name:'brand_revisions',rls:true},'immutable brand table and RLS');
   // Dropped legacy columns leave ordinal gaps; compare surviving order, not physical attnum.
   const columns = (rows: Row[]) => rows.map(row => Object.fromEntries(Object.entries(row).filter(([key]) => key !== "ordinal_position")));
-  assert.deepEqual(columns(legacyBusiness(actual.columns).filter(row=>!(row.table_name==='brand_profiles' && row.column_name==='current_revision_id'))), columns(legacy.columns), "all business columns/types/nullability/defaults");
+  // Phase 21 (0029) changes a retained table on purpose: mail_outbox gains the
+  // weekly dedupe/expiry columns and loses job_id's NOT NULL, workspace_members
+  // gains the member opt-in. They are excluded from the legacy mirror here and
+  // asserted exactly below, the same way brand_profiles.current_revision_id is.
+  const phase21Columns = new Set([
+    "mail_outbox.dedupe_key",
+    "mail_outbox.expires_at",
+    "mail_outbox.job_id",
+    "workspace_members.mail_weekly_task",
+  ]);
+  // The two check constraints 0029 re-creates, plus the three shape checks it adds.
+  const phase21Constraints = new Set([
+    "mail_outbox_kind_check",
+    "mail_outbox_hold_reason_check",
+    "mail_outbox_job_kind_check",
+    "mail_outbox_weekly_week_check",
+    "mail_outbox_weekly_expiry_check",
+  ]);
+  assert.deepEqual(columns(legacyBusiness(actual.columns).filter(row=>!(row.table_name==='brand_profiles' && row.column_name==='current_revision_id')).filter(row=>!phase21Columns.has(`${row.table_name}.${row.column_name}`))), columns(legacy.columns).filter(row=>!phase21Columns.has(`${row.table_name}.${row.column_name}`)), "all business columns/types/nullability/defaults");
+  const phase21Column = (table_name: string, column_name: string, data_type: string, udt_name: string, is_nullable: string, column_default: string | null) =>
+    ({ table_name, column_name, data_type, udt_name, is_nullable, column_default });
+  assert.deepEqual(columns(actual.columns.filter(row => row.table_name === "mail_outbox" && ["job_id", "dedupe_key", "expires_at"].includes(String(row.column_name)))), [
+    phase21Column("mail_outbox", "job_id", "uuid", "uuid", "YES", null),
+    phase21Column("mail_outbox", "dedupe_key", "text", "text", "YES", null),
+    phase21Column("mail_outbox", "expires_at", "timestamp with time zone", "timestamptz", "YES", null),
+  ], "weekly task mail columns and the nullable job");
+  assert.deepEqual(columns(actual.columns.filter(row => row.table_name === "workspace_members" && row.column_name === "mail_weekly_task")), [
+    phase21Column("workspace_members", "mail_weekly_task", "boolean", "bool", "NO", "false"),
+  ], "member weekly task opt-in defaults off");
+  assert.deepEqual(columns(actual.columns.filter(row => row.table_name === "owner_pilot_enrollments" && row.column_name === "email_arm")), [
+    phase21Column("owner_pilot_enrollments", "email_arm", "text", "text", "NO", "'not_run'::text"),
+  ], "pilot email arm defaults to not_run");
   assert.deepEqual(actual.tables.find(row=>row.name==='conversation_document_versions'),{name:'conversation_document_versions',rls:true},'document versions table and RLS');
   for(const name of ['conversation_research_accounts','conversation_research_ledger','conversation_search_briefs']) assert.deepEqual(actual.tables.find(row=>row.name===name),{name,rls:true},`${name} table and RLS`);
   for (const name of additionalTables) assert.deepEqual(actual.tables.find(row => row.name === name), {name, rls:true}, `${name} table and RLS`);
@@ -194,7 +238,7 @@ export async function verifyCatalog(pool: Pool) {
   assert.deepEqual(columns(actual.columns.filter(row => isStudioTable(row.table_name))), studioColumns, "exact studio columns/types/nullability/defaults");
   const notNullConstraints = await validateNotNullCatalog(pool, actual.constraints.filter(row => row.type === "n").length);
   const comparableConstraints = business(actual.constraints).filter(row => row.type !== "n");
-  assert.deepEqual(legacyBusiness(comparableConstraints).filter(row=>row.name!=='brand_profiles_current_revision_fkey' && row.name!=='oauth_connections_provider_check'), legacy.constraints.filter(row=>row.name!=="oauth_connections_provider_check").map(row => ({...row, definition:String(row.definition).replaceAll("auth.users", "app_users")})), "constraints and deletion semantics");
+  assert.deepEqual(legacyBusiness(comparableConstraints).filter(row=>row.name!=='brand_profiles_current_revision_fkey' && row.name!=='oauth_connections_provider_check').filter(row=>!phase21Constraints.has(String(row.name))), legacy.constraints.filter(row=>row.name!=="oauth_connections_provider_check").filter(row=>!phase21Constraints.has(String(row.name))).map(row => ({...row, definition:String(row.definition).replaceAll("auth.users", "app_users")})), "constraints and deletion semantics");
   assert.deepEqual(comparableConstraints.filter(row=>isStudioTable(row.table_name)),studioConstraints,'exact studio constraints and non-destructive deletion semantics');
   const constraint=(table_name:string,name:string,type:string,definition:string)=>({table_name,name,type,definition});
   assert.deepEqual(comparableConstraints.filter(row=>row.table_name==='brand_revisions' || row.name==='brand_profiles_current_revision_fkey'),[
@@ -205,6 +249,18 @@ export async function verifyCatalog(pool: Pool) {
    constraint('brand_revisions','brand_revisions_source_check','c',"CHECK ((source = ANY (ARRAY['baseline'::text, 'save'::text])))"),
    constraint('brand_revisions','brand_revisions_workspace_id_fkey','f','FOREIGN KEY (workspace_id) REFERENCES workspaces(id)'),
    constraint('brand_revisions','brand_revisions_workspace_id_id_key','u','UNIQUE (workspace_id, id)')],'exact revision constraints and non-destructive deletion semantics');
+  // Phase 21's constraints are asserted by meaning, not by PostgreSQL's exact
+  // parenthesisation: the point is that the weekly kind is additive, the control
+  // arm has its own hold reason, and a weekly row can never be job-less for a
+  // scan kind or week-less for the weekly one.
+  const phase21Definition = (name: string) => String(comparableConstraints.find(row => row.name === name)?.definition ?? "");
+  assert.match(phase21Definition("mail_outbox_kind_check"), /kind = ANY \(ARRAY\['rescan_complete'::text, 'regression_alert'::text, 'weekly_task'::text\]\)/, "weekly kind is additive to the scan kinds");
+  assert.match(phase21Definition("mail_outbox_hold_reason_check"), /'experiment_control'::text/, "the control arm has its own hold reason");
+  assert.match(phase21Definition("mail_outbox_job_kind_check"), /kind = 'weekly_task'::text\) = \(job_id IS NULL/, "only weekly mail may omit the job");
+  assert.match(phase21Definition("mail_outbox_weekly_week_check"), /kind = 'weekly_task'::text\) = \(dedupe_key IS NOT NULL/, "weekly mail must name its week");
+  assert.match(phase21Definition("mail_outbox_weekly_expiry_check"), /kind <> 'weekly_task'::text\) OR \(expires_at IS NOT NULL/, "weekly mail must expire with its week");
+  const armDefinition = String(comparableConstraints.find(row => row.name === "owner_pilot_enrollments_email_arm_check")?.definition ?? "");
+  assert.match(armDefinition, /email_arm = ANY \(ARRAY\['weekly_email'::text, 'control'::text, 'not_run'::text\]\)/, "pilot email arms are an explicit allowlist");
   assert.deepEqual(legacyBusiness(actual.indexes).filter(row => !additionalIndexes.some(index => index.indexname === row.indexname)), legacy.indexes, "all retained indexes and predicates");
   assert.deepEqual(actual.indexes.filter(row=>isStudioTable(row.tablename)),studioIndexes,'exact studio indexes');
   assert.deepEqual(actual.indexes.filter(row=>row.tablename==='brand_revisions'),[
@@ -222,13 +278,16 @@ export async function verifyCatalog(pool: Pool) {
   for (const name of changedFunctions) assert.ok(actual.functions.some(row => row.name === name), `changed function ${name} present`);
   assert.deepEqual(actual.enums, legacy.enums, "enum catalog");
   const policy = (await pool.query("SELECT tablename,roles::text[] AS roles,cmd,qual,with_check FROM pg_policies WHERE schemaname='public' ORDER BY tablename")).rows;
-  assert.equal(policy.length, legacy.tables.length + 19);
-  for (const row of policy.filter(row=>row.tablename!=='brand_revisions' && row.tablename!=='conversation_document_versions' && row.tablename!=='conversation_research_accounts' && row.tablename!=='conversation_research_ledger' && row.tablename!=='conversation_search_briefs' && row.tablename!=='instagram_insights' && !isStudioTable(row.tablename))) assert.deepEqual({...row, tablename:undefined}, {tablename:undefined,roles:["sme_app_runtime"],cmd:"ALL",qual:"true",with_check:"true"});
+  assert.equal(policy.length, legacy.tables.length + 21);
+  for (const row of policy.filter(row=>row.tablename!=='brand_revisions' && row.tablename!=='conversation_document_versions' && row.tablename!=='conversation_research_accounts' && row.tablename!=='conversation_research_ledger' && row.tablename!=='conversation_search_briefs' && row.tablename!=='instagram_insights' && row.tablename!=='owner_pilot_actor_evidence' && !isStudioTable(row.tablename))) assert.deepEqual({...row, tablename:undefined}, {tablename:undefined,roles:["sme_app_runtime"],cmd:"ALL",qual:"true",with_check:"true"});
+  assert.deepEqual(policy.find(row=>row.tablename==='owner_pilot_actor_evidence'), {tablename:'owner_pilot_actor_evidence',roles:['sme_app_runtime'],cmd:'SELECT',qual:'true',with_check:null}, 'pilot evidence is read-only for runtime');
   assert.deepEqual(policy.filter(row=>row.tablename==='brand_revisions').sort((a,b)=>String(a.cmd).localeCompare(String(b.cmd))),[
    {tablename:'brand_revisions',roles:['sme_app_runtime'],cmd:'INSERT',qual:null,with_check:'true'},
    {tablename:'brand_revisions',roles:['sme_app_runtime'],cmd:'SELECT',qual:'true',with_check:null}],'append-only revision policies');
   const revisionGrants=await pool.query("SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee='sme_app_runtime' AND table_schema='public' AND table_name='brand_revisions' ORDER BY privilege_type");
   assert.deepEqual(revisionGrants.rows,[{privilege_type:'INSERT'},{privilege_type:'SELECT'}],'runtime cannot mutate saved revisions');
+  const evidenceGrants=await pool.query("SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee='sme_app_runtime' AND table_schema='public' AND table_name='owner_pilot_actor_evidence' ORDER BY privilege_type");
+  assert.deepEqual(evidenceGrants.rows,[{privilege_type:'SELECT'}],'runtime cannot forge or delete pilot evidence');
   const invalidGrants = await pool.query(`SELECT table_name,privilege_type FROM information_schema.role_table_grants WHERE grantee='sme_app_runtime' AND (table_schema <> 'public' OR privilege_type NOT IN ('SELECT','INSERT','UPDATE','DELETE'))`);
   assert.equal(invalidGrants.rowCount, 0, "runtime only has DML table grants");
   const functionsPublic = await pool.query(`SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE n.nspname='public' AND a.grantee=0 AND a.privilege_type='EXECUTE'`);

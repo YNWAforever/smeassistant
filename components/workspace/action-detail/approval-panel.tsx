@@ -13,6 +13,7 @@ import { resolveText } from "@/lib/domain"
 import { formatDateTime, priorityLabel } from "@/lib/workspace/format"
 import { copy } from "@/lib/copy"
 import { editorStep } from "./owner-steps"
+import { ReviewSheet } from "./review-sheet"
 import type { ActionEditor } from "./use-action-editor"
 
 /** Both page and sticky controls open this single exact-version confirmation. */
@@ -36,19 +37,54 @@ export function StepPrimary({ ed }: { ed: ActionEditor }) {
     : <Button disabled={!ed.canGenerate || ed.showInputForm} onClick={() => void ed.generate()}>{ed.selectedVersion ? ed.ac.editor.regenerate : ed.ac.editor.generate}</Button>
 }
 
+function reviewLine(review: { rating: number | null; excerpt: string }, ratingOnly: string): string {
+  const excerpt = review.excerpt.trim()
+  if (review.rating === null) return excerpt
+  const stars = Math.max(0, Math.min(5, Math.round(review.rating)))
+  const rating = `${"★".repeat(stars)}${"☆".repeat(5 - stars)} ${stars}/5`
+  return `${rating}\n${excerpt || ratingOnly}`
+}
+
 export function ApprovalPanel({ ed }: { ed: ActionEditor }) {
-  const { ac, canApprove, dirty, selectedVersion, setEditingVersionId, publishPanel, instagramPublishPanel, locale, allowanceBlocked, base } = ed
+  const { ac, canApprove, dirty, selectedVersion, setEditingVersionId, publishPanel, instagramPublishPanel, locale, allowanceBlocked, base, versionName } = ed
   const step = editorStep(ed)
   if (ed.checklistSteps || step === 0) return null
+  const isReview = ed.action.templateKey === "review-response"
+  // The selection is mutable task input, not evidence bound to this version.
+  // Resolve the stored keys to the same excerpts the next run will receive; an
+  // owner-supplied review is deliberately not merged because it is editor input,
+  // not scan evidence stored on the version.
+  const selectedReviews = isReview && ed.reviewEvidence
+    ? ed.selectedReviews.map((key) => ed.reviewEvidence!.reviews.find((review) => review.key === key)).filter((review) => review !== undefined)
+    : []
+  const sourceText = isReview
+    ? selectedReviews.length > 0
+      ? selectedReviews.map((review) => reviewLine(review, ac.approval.ratingOnly)).join("\n\n")
+      : ac.approval.sourceAbsent
+    : ""
   const connectedGoogle = publishPanel?.enabled && publishPanel.connectionActive
   const connectedInstagram = instagramPublishPanel?.enabled && instagramPublishPanel.connectionActive
   return <div className="approval-panel"><SectionCard className={step === 2 ? "delivery-card" : undefined}>
-    {step === 1 ? <>
-      <StepPrimary ed={ed} />
-      <Button variant="ghost" disabled={!canApprove || dirty} onClick={() => {
-        if (selectedVersion) setEditingVersionId(selectedVersion.id)
-      }}>{ac.approval.requestChanges}</Button>
-    </> : <>
+    {step === 1 ? <ReviewSheet
+      eyebrow={ac.approval.eyebrow}
+      title={resolveText(ed.action.title, locale)}
+      versionName={versionName}
+      sourceLabel={ac.approval.sourceReview}
+      sourceText={sourceText}
+      draftLabel={ac.editor.draft}
+      draftText={selectedVersion?.body ?? ""}
+      note={`${ac.approval.safeDecision} · ${ac.approval.scope}`}
+      footer={<>
+        <StepPrimary ed={ed} />
+        <Button variant="outline" disabled={!canApprove || dirty} onClick={() => {
+          if (selectedVersion) setEditingVersionId(selectedVersion.id)
+        }}>{ac.approval.editDraft}</Button>
+        <details className="review-sheet-decision">
+          <summary>{ac.approval.requestChanges}</summary>
+          <Button variant="ghost" disabled={!canApprove || dirty || ed.approval === "changes_requested"} onClick={() => void ed.setDecision("changes_requested")}>{ac.approval.recordChanges}</Button>
+        </details>
+      </>}
+    /> : <>
       <p>{connectedGoogle
         ? locale === "zh-HK" ? "複製唔會自動貼上；要貼去 Google，請再確認發佈。" : "Copying does not post anything. Confirm publishing separately to post to Google."
         : connectedInstagram
@@ -71,7 +107,7 @@ export function VersionDetails({ ed }: { ed: ActionEditor }) {
     {ed.isApprovedCurrent && ed.selectedVersion && <Button variant="ghost" disabled={!ed.canEdit} onClick={() => ed.setEditingVersionId(ed.selectedVersion!.id)}>{ac.ownerSteps.edit}</Button>}
     {editorStep(ed) !== 2 && ed.selectedVersion && ed.publishPanel?.deliveries.some((row) => row.versionId === ed.selectedVersion!.id) && <PublishControls ed={ed} />}
     {ed.selectedVersion && !ed.isApprovedCurrent && <div className="field-stack"><Label htmlFor="reviewer-comment">{ac.approval.comment}</Label><Textarea id="reviewer-comment" value={ed.comment} onChange={(event) => ed.setComment(event.target.value)} disabled={!ed.canApprove} rows={3} /></div>}
-    {ed.selectedVersion && !ed.isApprovedCurrent && <details><summary>{ac.approval.requestChanges}</summary><Button disabled={!ed.canApprove || ed.dirty || ed.approval === "changes_requested"} onClick={() => void ed.setDecision("changes_requested")}>{ed.locale === "zh-HK" ? "記低呢版要改" : "Record requested changes"}</Button><details><summary>{ac.approval.reject}</summary><AlertDialog><AlertDialogTrigger asChild><Button variant="ghost" disabled={!ed.canApprove || ed.dirty || ed.approval === "rejected"}>{ac.approval.reject}</Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{ac.approval.rejectTitle}</AlertDialogTitle><AlertDialogDescription>{ac.approval.rejectBody}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{ac.approval.cancel}</AlertDialogCancel><AlertDialogAction onClick={() => void ed.setDecision("rejected")}>{ac.approval.rejectVersion}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog></details></details>}
+    {ed.selectedVersion && !ed.isApprovedCurrent && <details><summary>{ac.approval.requestChanges}</summary><Button disabled={!ed.canApprove || ed.dirty || ed.approval === "changes_requested"} onClick={() => void ed.setDecision("changes_requested")}>{ac.approval.recordChanges}</Button><details><summary>{ac.approval.reject}</summary><AlertDialog><AlertDialogTrigger asChild><Button variant="ghost" disabled={!ed.canApprove || ed.dirty || ed.approval === "rejected"}>{ac.approval.reject}</Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{ac.approval.rejectTitle}</AlertDialogTitle><AlertDialogDescription>{ac.approval.rejectBody}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{ac.approval.cancel}</AlertDialogCancel><AlertDialogAction onClick={() => void ed.setDecision("rejected")}>{ac.approval.rejectVersion}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog></details></details>}
     {ed.isApprovedCurrent && <Button variant="outline" disabled={!ed.canDeliver} onClick={() => void ed.deliver("export")}>{ed.busy === "export" ? <LoaderCircle /> : <Download />} {ed.exported ? ac.delivery.exportAgain : ac.delivery.exportApproved}</Button>}
   </>
 }

@@ -37,8 +37,10 @@ describe("mailAvailability", () => {
 
   it("treats the previous template version as unapproved", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    expect(MAIL_TEMPLATES_VERSION).toBe("2026-10-mail-v2");
-    expect(mailAvailability({ ...FULL_ENV, APPLICATION_MAIL_APPROVED: "2026-09-event-mail-v1" })).toEqual({
+    expect(MAIL_TEMPLATES_VERSION).toBe("2026-11-mail-v3");
+    // Phase 21 added the weekly task email, so the version that shipped
+    // without it can no longer open the sender.
+    expect(mailAvailability({ ...FULL_ENV, APPLICATION_MAIL_APPROVED: "2026-10-mail-v2" })).toEqual({
       open: false,
       reason: "mail_unapproved",
     });

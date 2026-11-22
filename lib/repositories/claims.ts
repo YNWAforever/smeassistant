@@ -149,12 +149,12 @@ export const claimCompletionStore = {
   * job it is completing describes THIS location or a different shop. It used to
   * take the primary row unconditionally and rewrite its identity.
   */
- async primaryLocation(workspaceId:string):Promise<{id:string;place_id:string|null}|null> {
-  return (await getPool().query<{id:string;place_id:string|null}>("SELECT id,place_id FROM locations WHERE workspace_id=$1 AND is_primary=true",[workspaceId])).rows[0]??null;
+ async primaryLocation(workspaceId:string):Promise<{id:string;slug:string;place_id:string|null}|null> {
+  return (await getPool().query<{id:string;slug:string;place_id:string|null}>("SELECT id,slug,place_id FROM locations WHERE workspace_id=$1 AND is_primary=true",[workspaceId])).rows[0]??null;
  },
  /** Workspace-scoped on purpose: a job's location_id is only usable while that location is still this workspace's. */
- async location(workspaceId:string,locationId:string):Promise<{id:string;place_id:string|null;is_primary:boolean}|null> {
-  return (await getPool().query<{id:string;place_id:string|null;is_primary:boolean}>("SELECT id,place_id,is_primary FROM locations WHERE id=$1 AND workspace_id=$2",[locationId,workspaceId])).rows[0]??null;
+ async location(workspaceId:string,locationId:string):Promise<{id:string;slug:string;place_id:string|null;is_primary:boolean}|null> {
+  return (await getPool().query<{id:string;slug:string;place_id:string|null;is_primary:boolean}>("SELECT id,slug,place_id,is_primary FROM locations WHERE id=$1 AND workspace_id=$2",[locationId,workspaceId])).rows[0]??null;
  },
  async updateLocation(id:string,fields:LocationFields):Promise<void> {
   await getPool().query("UPDATE locations SET name=$2,address=$3,district=$4,place_id=$5,ig_handle=$6,website_url=$7 WHERE id=$1",[id,fields.name,fields.address,fields.district,fields.place_id,fields.ig_handle,fields.website_url]);

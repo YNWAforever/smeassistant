@@ -425,10 +425,10 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon mail outbox repositor
     await member(ws, u, { mailRescanComplete: false, mailRegressionAlert: false, email: "invite-address@example.test" });
 
     await repo().setMemberSwitches(ws, u, { rescanComplete: true, locale: "zh-TW" });
-    expect(await repo().memberSwitches(ws, u)).toEqual({ rescanComplete: true, regressionAlert: false, locale: "zh-TW", address: "real-signin@example.test" });
+    expect(await repo().memberSwitches(ws, u)).toEqual({ rescanComplete: true, regressionAlert: false, weeklyTask: false, locale: "zh-TW", address: "real-signin@example.test" });
 
     await repo().setMemberSwitches(ws, u, { regressionAlert: true, locale: null });
-    expect(await repo().memberSwitches(ws, u)).toEqual({ rescanComplete: true, regressionAlert: true, locale: null, address: "real-signin@example.test" });
+    expect(await repo().memberSwitches(ws, u)).toEqual({ rescanComplete: true, regressionAlert: true, weeklyTask: false, locale: null, address: "real-signin@example.test" });
   });
 
   // Review finding: the settings page must name the address mail is actually

@@ -6,3 +6,5 @@ export * from "./conversation";
 export * from "./studio";
 
 export * from "./instagram-insights";
+
+export * from "./pilot";

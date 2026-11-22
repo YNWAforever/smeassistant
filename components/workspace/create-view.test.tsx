@@ -17,7 +17,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-import { CreateView, type CreateViewProps } from "@/components/workspace/create-view";
+import { CreateView, fimmickPortalHref, type CreateViewProps } from "@/components/workspace/create-view";
 import { copy } from "@/lib/copy";
 import { isOfferTemplate, TEMPLATES } from "@/lib/workspace/templates";
 import { getMessages } from "@/lib/i18n";
@@ -27,7 +27,7 @@ import { getMessages } from "@/lib/i18n";
  * Offer-backed templates are reached from Offers, not from an objective (R11).
  */
 const AGENT_TEMPLATES = TEMPLATES.filter((template) => template.agentKey !== null && !isOfferTemplate(template));
-const LEAD_KEYS = ["review-response", "visibility-content", "website-basics"] as const;
+const LEAD_KEYS = ["social-post", "review-response", "visibility-content"] as const;
 
 function render(overrides: Partial<CreateViewProps> = {}) {
   const root = document.createElement("div");
@@ -52,8 +52,45 @@ function cardTitles(root: HTMLElement): string[] {
   return Array.from(root.querySelectorAll(".goal-card h2")).map((node) => node.textContent?.trim() ?? "");
 }
 
+describe("Direct Fimmick tools", () => {
+  it.each(["en", "zh-HK", "zh-TW"] as const)("opens the verified photo tool and preserves the shop location for the upload (%s)", locale => {
+    const root = render({ locale });
+    const tools = root.querySelector(".create-visual-tools")!;
+    const labels = copy[locale].workspaceActions.create;
+    const portal = locale === "en" ? "en" : "zh-HK";
+    expect(tools.textContent).toContain(labels.portalAccess);
+    const links = [...tools.querySelectorAll<HTMLAnchorElement>("a[target='_blank']")];
+    expect(links.map(link => [link.querySelector("strong")?.textContent, link.getAttribute("href")])).toEqual([
+      [labels.editPhoto, `https://aip.fimmick.com/${portal}/agents/ai-image-editor-PRO-multi-photo`],
+    ]);
+    expect(links.every(link => link.relList.contains("noreferrer"))).toBe(true);
+    // Opening another tab must be announced, not only shown by the icon.
+    expect(links.map(link => link.querySelector(".sr-only")?.textContent?.trim())).toEqual([labels.opensInNewTab]);
+    expect(tools.querySelector("a.text-link")?.getAttribute("href")).toBe(`/${locale}/owner/kam-man-house/business/assets?location=yik-yam`);
+    expect(tools.nextElementSibling).toBe(root.querySelector(".create-tabs"));
+  });
+
+  // The poster page responds but never rendered its generate form, so offering it would be a dead end.
+  it("does not offer the poster designer before its form is verified", () => {
+    const tools = render().querySelector(".create-visual-tools")!;
+    expect(tools.innerHTML).not.toContain("offline-printing-materials-creator");
+    expect(tools.querySelectorAll("a[target='_blank']")).toHaveLength(1);
+  });
+
+  // The portal answers /en/ and /zh-HK/; /zh-TW/ is a 404, so Taiwan must not get it.
+  it.each([["en", "en"], ["zh-HK", "zh-HK"], ["zh-TW", "zh-HK"]] as const)("routes %s owners to the %s portal", (locale, portal) => {
+    expect(fimmickPortalHref(locale, "/agents/example")).toBe(`https://aip.fimmick.com/${portal}/agents/example`);
+  });
+
+  it("shows direct launch links only to editors in scope", () => {
+    expect(render({ role: "manager" }).querySelector(".create-visual-tools")).toBeTruthy();
+    expect(render({ role: "viewer" }).querySelector(".create-visual-tools")).toBeNull();
+    expect(render({ role: "manager", inScope: false }).querySelector(".create-visual-tools")).toBeNull();
+  });
+});
+
 describe("CreateView goal ordering", () => {
-  it("leads with review reply, FAQ and website basics, in that order", () => {
+  it("leads with Instagram captions, reviews and FAQs for a general shop", () => {
     const titles = cardTitles(render());
     const labels = copy.en.workspace.templates;
     expect(titles.slice(0, LEAD_KEYS.length)).toEqual(LEAD_KEYS.map((key) => labels[key].title));
@@ -65,6 +102,14 @@ describe("CreateView goal ordering", () => {
     const expected = AGENT_TEMPLATES.map((template) => labels[template.key].title);
     expect(titles.slice().sort()).toEqual(expected.slice().sort());
     expect(new Set(titles).size).toBe(titles.length);
+  });
+
+  it.each(["en", "zh-HK", "zh-TW"] as const)("promotes menu translation with its beta label for food shops (%s)", locale => {
+    const root = render({ locale, foodBusiness: true });
+    const menu = root.querySelectorAll(".create-tabs > .goal-card-grid .goal-card")[2];
+    expect(menu.querySelector("h2")?.textContent).toBe(copy[locale].workspace.templates["menu-translation"].title);
+    expect(menu.querySelector(".cap-beta")).not.toBeNull();
+    expect(cardTitles(root).filter(title => title === menu.querySelector("h2")?.textContent)).toHaveLength(1);
   });
 
   it("offers neither offer template: offer actions are created only from an offer", () => {
@@ -87,8 +132,9 @@ describe("CreateView goal ordering", () => {
   });
 
   it("keeps secondary evidence-led goals in the disclosure and starts on a visible lead goal", () => {
-    const root = render({ openActions: [{ id: "social", templateKey: "social-post", evidence: "A social opportunity", freshness: "today", factType: "Observed" }] });
-    expect(root.querySelector(".goal-card.is-selected h2")?.textContent).toBe("Reply to unanswered Google reviews");
+    const root = render({ openActions: [{ id: "seo", templateKey: "local-seo-brief", evidence: "Local search finding", freshness: "today", factType: "Observed" }] });
+    expect(root.querySelector(".goal-card.is-selected h2")?.textContent).toBe(copy.en.workspace.templates["social-post"].title);
+    expect(root.querySelector("details.other-goals")?.textContent).toContain("Local search finding");
     expect(root.querySelector("details .goal-card h2")?.textContent).toBeTruthy();
     expect(root.querySelector('[role="tablist"]')).toBeNull();
   });
@@ -125,6 +171,14 @@ describe("CreateView capability labelling", () => {
 });
 
 describe("CreateView and the AI drafting limit", () => {
+  it("uses the selected task title when the optional objective is blank", async () => {
+    renderLive(<CreateView locale="zh-HK" workspaceSlug="shop" workspaceId="ws" role="owner" inScope foodBusiness location="primary" locationId="loc" locations={[]} openActions={[]} />);
+    const title = copy["zh-HK"].workspace.templates["menu-translation"].title;
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(title) }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /開始寫稿/ })); });
+    expect(clientMocks.createObjectiveAction).toHaveBeenCalledWith({ workspace_id: "ws", template_key: "menu-translation", location_id: "loc", objective: title, run: true });
+  });
+
   beforeEach(() => {
     if (!window.matchMedia)
       window.matchMedia = ((query: string) => ({ matches: false, media: query, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia;

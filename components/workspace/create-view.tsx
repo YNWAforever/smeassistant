@@ -4,7 +4,7 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useState } from "react"
 import {
-  AlertTriangle, ArrowRight, CheckCircle2, ChevronRight, FileImage, Globe, Image as ImageIcon, Languages, LoaderCircle, MapPinned, MessageSquareText,
+  AlertTriangle, ArrowRight, CheckCircle2, ChevronRight, ExternalLink, FileImage, Globe, Image as ImageIcon, Languages, LoaderCircle, MapPinned, MessageSquareText,
   Newspaper, Search, Sparkles, Star, UserRoundPen, WandSparkles, XCircle,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -32,6 +32,7 @@ export interface CreateViewProps {
   workspaceId: string
   role: WorkspaceRole
   inScope: boolean
+  foodBusiness?: boolean
   location: string
   locationId: string | null
   locations: Array<{ slug: string; name: string }>
@@ -66,42 +67,45 @@ const GOALS = TEMPLATES.filter(
 )
 
 /**
- * P2.1 item 1: Create leads with the three workflows Phase 2 completes end to
- * end — review reply, FAQ + JSON-LD and website basics. Everything else stays
- * reachable in the same tab, below them, rather than competing for the same
- * attention in one flat grid.
+ * Only tools whose form was reached and read on the pilot account are offered.
+ * The poster designer's page responds but its generate form never rendered, so
+ * it stays out of the owner screen until that is verified.
  */
-const LEAD_KEYS: readonly TemplateKey[] = ["review-response", "visibility-content", "website-basics"]
-const LEAD_GOALS = GOALS.filter((goal) => LEAD_KEYS.includes(goal.key))
-const SECONDARY_GOALS = GOALS.filter((goal) => !LEAD_KEYS.includes(goal.key))
-/** Lead-first everywhere, so the recommended tab and the full list agree on order. */
-const ORDERED_GOALS = [...LEAD_GOALS, ...SECONDARY_GOALS]
+const FIMMICK_TOOLS = [
+  { path: "/agents/ai-image-editor-PRO-multi-photo", title: "editPhoto", hint: "editPhotoHint", icon: ImageIcon },
+] as const
 
-export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, location, locationId, locations, openActions }: CreateViewProps) {
+/**
+ * The portal localises Tool pages by path: /en/ and /zh-HK/ resolve, /zh-TW/ is
+ * a 404. Taiwan owners get the Traditional Chinese portal rather than English.
+ */
+export function fimmickPortalHref(locale: PrototypeLocale, path: string) {
+  return `https://aip.fimmick.com/${locale === "en" ? "en" : "zh-HK"}${path}`
+}
+
+export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, foodBusiness = false, location, locationId, locations, openActions }: CreateViewProps) {
   const pc = copy[locale].workspaceActions.create
   const router = useRouter()
   const base = `/${locale}/owner/${workspaceSlug}`
   const labels = copy[locale].workspace.templates
   const inputs = copy[locale].workspace.inputs
   const openByTemplate = new Map(openActions.map((a) => [a.templateKey, a]))
-  const [selectedKey, setSelectedKey] = useState<TemplateKey>(LEAD_GOALS[0].key)
+  const leadKeys: readonly TemplateKey[] = ["social-post", "review-response", foodBusiness ? "menu-translation" : "visibility-content"]
+  const leadGoals = GOALS.filter(goal => leadKeys.includes(goal.key)).sort((left, right) => leadKeys.indexOf(left.key) - leadKeys.indexOf(right.key))
+  const secondaryGoals = GOALS.filter(goal => !leadKeys.includes(goal.key))
+  const [selectedKey, setSelectedKey] = useState<TemplateKey>("social-post")
   const [objective, setObjective] = useState("")
   const [stage, setStage] = useState<"idle" | "queued" | "failed">("idle")
   const [failure, setFailure] = useState<string | null>(null)
-  const selected = ORDERED_GOALS.find((goal) => goal.key === selectedKey) ?? ORDERED_GOALS[0]
+  const selected = GOALS.find((goal) => goal.key === selectedKey) ?? leadGoals[0]
   const existing = openByTemplate.get(selected.key) ?? null
   const canCreate = role !== "viewer" && inScope
-  const objectiveTooShort = objective.trim().length < 8
 
   async function startDraft() {
-    if (!canCreate) return
-    if (objectiveTooShort) {
-      toast.error(pc.describeTheObjectiveIn)
-      return
-    }
+    if (!canCreate || stage === "queued") return
     setStage("queued")
     setFailure(null)
-    const result = await createObjectiveAction({ workspace_id: workspaceId, template_key: selected.key, location_id: locationId, objective: objective.trim(), run: true })
+    const result = await createObjectiveAction({ workspace_id: workspaceId, template_key: selected.key, location_id: locationId, objective: objective.trim() || labels[selected.key].title, run: true })
     if (!result.ok) {
       setStage("failed")
       setFailure(result.error)
@@ -146,7 +150,7 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
     const Icon = ICONS[goal.key]
     const open = openByTemplate.get(goal.key)
     return (
-      <button key={goal.key} type="button" className={selectedKey === goal.key ? "goal-card is-selected" : "goal-card"} aria-pressed={selectedKey === goal.key} onClick={() => { setSelectedKey(goal.key); setStage("idle") }}>
+      <button key={goal.key} type="button" className={selectedKey === goal.key ? "goal-card is-selected" : "goal-card"} aria-pressed={selectedKey === goal.key} disabled={stage === "queued"} onClick={() => { setSelectedKey(goal.key); setStage("idle") }}>
         <span><Icon /></span>
         <div>
           <Badge variant="outline">{open?.factType==='Observed' ? pc.evidenceLed : open?.factType==='Recommended' || !open ? pc.ownerObjective : pc.sourceUnconfirmed}</Badge>
@@ -170,18 +174,32 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
         actions={<><AskKinnsoLink locale={locale} workspaceSlug={workspaceSlug} location={location} label={copy[locale].shell.assistant.name} /><LocationSelect locale={locale} value={location} locations={locations} className="location-select" /><Button asChild variant="outline"><Link href={withLocation(`${base}/actions`, location)}>{pc.openActionQueue}<ArrowRight /></Link></Button></>}
       />
       {!canCreate && <RoleNotice kind="createReadOnly" locale={locale} />}
+      {canCreate && <section className="create-visual-tools" aria-labelledby="visual-tools-title">
+        <h2 id="visual-tools-title">{pc.visualTools}</h2>
+        <p>{pc.portalAccess}</p>
+        <ul className="destination-list">
+          {FIMMICK_TOOLS.map(({ path, title, hint, icon: Icon }) => (
+            <li key={path}><a className="destination-row" href={fimmickPortalHref(locale, path)} target="_blank" rel="noopener noreferrer">
+              <span className="destination-icon"><Icon aria-hidden="true" /></span>
+              <span className="destination-text"><strong>{pc[title]}</strong><small>{pc[hint]}</small><span className="sr-only"> {pc.opensInNewTab}</span></span>
+              <ExternalLink className="destination-chevron" aria-hidden="true" />
+            </a></li>
+          ))}
+        </ul>
+        <Link className="text-link" href={withLocation(`${base}/business/assets`, location)}>{pc.uploadResult}<ArrowRight aria-hidden="true" /></Link>
+      </section>}
       <div className="create-tabs">
-        <div className="goal-card-grid">{LEAD_GOALS.map(goalCard)}</div>
+        <div className="goal-card-grid">{leadGoals.map(goalCard)}</div>
         <details className="other-goals owner-disclosure">
           <summary>{pc.otherCapabilities}</summary>
-          <div className="goal-card-grid">{SECONDARY_GOALS.map(goalCard)}</div>
+          <div className="goal-card-grid">{secondaryGoals.map(goalCard)}</div>
         </details>
       </div>
       <div className="create-review-layout">
         <SectionCard>
           <p className="eyebrow">{existing ? pc.whyThisIsSuggested : pc.ownerObjective}</p><h2>{labels[selected.key].title}</h2>
           <details className="owner-disclosure"><summary>{copy[locale].home.trust}</summary><div className="fact-stack">{existing ? <div><FactType type={existing.factType ?? "Unknown"} /><p>{existing.source ? `${existing.source} · ` : ""}{existing.evidence}{existing.freshness ? ` · ${existing.freshness}` : ""}</p></div> : <div><FactType type="Unknown" /><p>{pc.noMeasuredEvidenceBacks}</p></div>}<div><FactType type="Recommended" /><p>{labels[selected.key].summary}</p></div></div></details>
-          <div className="field-stack"><Label htmlFor="objective">{pc.objectiveLabel}</Label><Textarea id="objective" rows={4} value={objective} onChange={(event) => setObjective(event.target.value)} placeholder={pc.forExamplePromoteThis} disabled={!canCreate || stage === "queued"} /><small>{pc.theObjectiveIsRecorded}</small></div>
+          <div className="field-stack"><Label htmlFor="objective">{pc.objectiveLabel}</Label><Textarea id="objective" maxLength={500} rows={4} value={objective} onChange={(event) => setObjective(event.target.value)} placeholder={pc.forExamplePromoteThis} disabled={!canCreate || stage === "queued"} /><small>{pc.theObjectiveIsRecorded}</small></div>
           <div className="required-inputs"><strong>{pc.requiredBeforeStarting}</strong>{selected.requiredInputs.length === 0 ? <span><CheckCircle2 /> {pc.noExtraInputsNeeded}</span> : selected.requiredInputs.map((key) => <span key={key}><AlertTriangle /> {inputs[key] ?? key}</span>)}<span><CheckCircle2 /> {pc.ownerStillConfirmsFactual}</span></div>
           {existing && <p className="limitation-note"><Sparkles /> {pc.anOpenActionOf} <Link href={withLocation(`${base}/actions/${existing.id}`, location)}>{pc.openTheExistingAction}</Link></p>}
         </SectionCard>

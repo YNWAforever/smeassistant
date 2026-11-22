@@ -12,7 +12,7 @@ export type MailAvailability =
   | { open: true }
   | { open: false; reason: "mail_unapproved" | "provider_unconfigured" };
 
-export const MAIL_TEMPLATES_VERSION = "2026-10-mail-v2";
+export const MAIL_TEMPLATES_VERSION = "2026-11-mail-v3";
 
 const MAIL_ENV_KEYS = ["RESEND_API_KEY", "REPORT_EMAIL_FROM", "APP_ORIGIN"] as const;
 

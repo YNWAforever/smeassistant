@@ -35,7 +35,7 @@ export interface CompleteWorkspaceClaimInput {
 }
 
 export type CompleteWorkspaceClaimResult =
-  | { kind: "completed"; workspaceId: string; workspaceSlug: string; locationId: string }
+  | { kind: "completed"; workspaceId: string; workspaceSlug: string; locationId: string; locationSlug: string }
   | { kind: "not_found" }
   | { kind: "not_attached" }
   | { kind: "forbidden" }
@@ -194,7 +194,7 @@ export async function completeWorkspaceClaim(
   const attached = job.location_id ? await db.location(workspace.id, job.location_id) : null;
   const primary = await db.primaryLocation(workspace.id);
   const sameListing = Boolean(primary && primary.place_id && placeId && primary.place_id === placeId);
-  const target = attached ?? (sameListing && primary ? { id: primary.id, is_primary: true } : null);
+  const target = attached ?? (sameListing && primary ? { id: primary.id, slug: primary.slug, is_primary: true } : null);
   const targetIsPrimary = target ? target.is_primary : primary === null;
 
   // `input.primaryLocation` is the owner's answer about the PRIMARY location,
@@ -214,13 +214,16 @@ export async function completeWorkspaceClaim(
   };
 
   let locationId: string;
+  let locationSlug: string;
   if (target) {
     locationId = target.id;
+    locationSlug = target.slug;
     await db.updateLocation(locationId, locationFields);
   } else {
     const slug = await db.locationSlug(workspace.id, slugify(locationFields.name));
     const created = await db.insertLocation({ workspace_id: workspace.id, slug, is_primary: primary === null, ...locationFields });
     locationId = created.id;
+    locationSlug = slug;
   }
   await db.attachLocation(job.id, locationId);
   // Conflict-ignore preserves previously edited brand and money-bearing usage.
@@ -240,5 +243,5 @@ export async function completeWorkspaceClaim(
     });
   }
 
-  return { kind: "completed", workspaceId: workspace.id, workspaceSlug, locationId };
+  return { kind: "completed", workspaceId: workspace.id, workspaceSlug, locationId, locationSlug };
 }

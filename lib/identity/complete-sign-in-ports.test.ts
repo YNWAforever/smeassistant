@@ -51,6 +51,13 @@ it("keeps a signed-in report recipient in verification even when the forbidden r
   expect(mocks.attach).not.toHaveBeenCalled();
 });
 
+it("preserves only the selected task for this report through verification", async () => {
+  const ports = await createCompletionPorts(new Request("https://app.test/api/owner/sign-in/complete"));
+  const returnTo = "/en/owner/onboarding?claim=shared-report&first=review-response";
+  expect(await ports.finishClaim(user, { ...flow, returnTo })).toBe(`${returnTo}&claimed=requires_verification`);
+  expect(await ports.finishClaim(user, { ...flow, returnTo: returnTo.replace("shared-report", "other-report") })).not.toContain("first=");
+});
+
 it("resumes existing verified ownership without creating or reattaching a workspace", async () => {
   mocks.owned.mockResolvedValue({ workspaceId: "owned-workspace" });
   mocks.job.mockResolvedValue({ id: "job", workspace_id: "owned-workspace" });

@@ -31,7 +31,7 @@ async function saveBrand(page: Page, merchant: MerchantSeed, facts: Record<strin
 async function editSaved(page: Page, chinese = false) {
   const text = page.locator("#draft-content");
   if ((await text.getAttribute("readonly")) === null) return;
-  const change = page.locator(".approval-panel").getByRole("button", { name: chinese ? "唔啱，改返" : "Change the draft", exact: true });
+  const change = page.locator(".approval-panel").getByRole("button", { name: chinese ? "改呢一版" : "Edit this draft", exact: true });
   if (await change.count()) await change.click();
   else {
     const why = page.locator("details.owner-workflow-disclosure");

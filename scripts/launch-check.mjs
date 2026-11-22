@@ -98,6 +98,15 @@ export function buildProbes(origin, { claimFlagOn = false, canonicalOrigin = ori
       check: rejection(400, "Missing stripe-signature header", "missing signature rejected; signed delivery and entitlements not tested"),
     },
     {
+      name: "cron dispatch rejection", category: "cron boundary", method: "POST", path: "/api/cron/dispatch", body: {},
+      check: rejection(401, "unauthorized", "unsigned cron request rejected; the scheduled pass, weekly mail and deliveries were not exercised"),
+    },
+    {
+      name: "member mail preference rejection", category: "authentication boundary", method: "PATCH",
+      path: "/api/workspaces/00000000-0000-4000-8000-000000000000/my-mail-preferences", body: {},
+      check: rejection(401, "unauthenticated", "anonymous mail-preference write rejected; the member switch and weekly opt-in were not exercised"),
+    },
+    {
       name: "scan invalid-market rejection", category: "request validation", method: "POST", path: "/api/scan/start",
       body: { business_name: "launch-check", market: "XX", manual_entry: true },
       check: rejection(400, "market must be HK or TW", "invalid market rejected; fixture mode and scan execution not tested"),
@@ -166,7 +175,7 @@ export async function main(argv, { fetchImpl = fetch, log = console.log, timeout
     log(`${result.status.toUpperCase()}  [${probe.category}] ${probe.name}: ${result.detail}`);
   }
   log(failed ? `${failed} public check(s) failed or blocked` : "All public checks passed");
-  log("Authenticated/provider acceptance: not run (Neon Auth delivery/session revocation, OAuth registration/consent/claim, email redemption, signed payments, actual scans and merchant journeys).");
+  log("Authenticated/provider acceptance: not run (Neon Auth delivery/session revocation, OAuth registration/consent/claim, email redemption, signed payments, member mail preferences, the weekly mail pass, actual scans and merchant journeys).");
   return failed ? 1 : 0;
 }
 

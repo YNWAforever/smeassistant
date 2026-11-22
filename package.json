@@ -34,6 +34,8 @@
     "neon:readiness": "tsx scripts/neon/readiness.ts",
     "db:missing-columns-sql": "tsx scripts/neon/missing-columns-sql.ts",
     "report:value": "tsx scripts/report/value.ts",
+    "report:pilot": "tsx scripts/report/pilot.ts",
+    "report:pilot-enroll": "tsx scripts/report/pilot-enroll.ts",
     "test:no-supabase": "node scripts/assert-no-supabase.mjs",
     "test:no-self-service-claim": "node scripts/assert-no-self-service-claim.mjs",
     "e2e:conversation": "playwright test --config playwright.conversation.config.ts",

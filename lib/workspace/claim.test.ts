@@ -88,6 +88,7 @@ function writes(calls: Call[]): Call[] {
 }
 
 interface FakeLocation {
+  slug?: string;
   id: string;
   place_id: string | null;
   is_primary: boolean;
@@ -127,9 +128,10 @@ function happyResponder(state: {
       return { data: rows.find((row) => row.id === byId) ?? null };
     }
     if (call.table === "locations" && call.op === "insert") {
-      const payload = call.payload as { place_id: string | null; is_primary: boolean };
+      const payload = call.payload as { slug: string; place_id: string | null; is_primary: boolean };
       const row: FakeLocation = {
         id: payload.is_primary ? "loc-1" : `loc-${(state.added?.length ?? 0) + 2}`,
+        slug: payload.slug,
         place_id: payload.place_id,
         is_primary: payload.is_primary,
       };
@@ -228,7 +230,7 @@ describe("completeWorkspaceClaim", () => {
       now: () => new Date("2026-09-03T18:30:00Z"),
     });
 
-    expect(result).toEqual({ kind: "completed", workspaceId: "ws-1", workspaceSlug: "kam-man-house-2", locationId: "loc-1" });
+    expect(result).toEqual({ kind: "completed", workspaceId: "ws-1", workspaceSlug: "kam-man-house-2", locationId: "loc-1", locationSlug: "tin-hau" });
 
     const workspaceUpdate = calls.find((call) => call.table === "workspaces" && call.op === "update")!;
     expect(workspaceUpdate.payload).toEqual({

@@ -98,4 +98,32 @@ describe("owner home v2", () => {
     expect(html).toContain("Start with one free scan")
     expect(html).toContain("/en/scan")
   })
+
+  it("keeps one h1 and one next-step card while adding the mobile brand face", () => {
+    const html = renderToStaticMarkup(<HomeView locale="en" workspaceSlug="shop" timezone="Asia/Hong_Kong" locations={[{ slug: "branch", name: "Branch" }]} brief={brief()} role="owner" />)
+    expect(html.match(/<h1/g)).toHaveLength(1)
+    expect(html.match(/class="home-v2-next"/g)).toHaveLength(1)
+    expect(html).toContain("kinnso-assistant.webp")
+  })
+
+  it("shows the waiting draft with its channel and location on the owner review queue", () => {
+    const waiting = {
+      ...action,
+      id: "action-2",
+      templateKey: "social-post",
+      location: { id: "branch-id", slug: "second", name: { en: "Second shop" } },
+      title: { en: "Refine the lunch-set caption", "zh-HK": "改午餐套餐文案", "zh-TW": "改午餐套餐文案" },
+      latestVersion: { id: "version-2", versionNo: 2, approvalState: "draft", deliveryState: "not_started" },
+    } as unknown as ActionOverview
+    const html = renderToStaticMarkup(<HomeView locale="en" workspaceSlug="shop" timezone="Asia/Hong_Kong" locations={[{ slug: "branch", name: "Branch" }]} brief={brief({ openActions: [action, waiting] })} role="owner" />)
+    expect(html).toContain("Refine the lunch-set caption")
+    expect(html).toContain("Instagram · Second shop · v2")
+    expect(html).toContain("Review draft")
+  })
+
+  it("never sends a viewer to create a task from the quiet state", () => {
+    const html = renderToStaticMarkup(<HomeView locale="en" workspaceSlug="shop" timezone="Asia/Hong_Kong" locations={[{ slug: "branch", name: "Branch" }]} brief={brief({ priority: null, snapshot: { id: "snap-1" } as HomeBrief["snapshot"], openActions: [], openActionCount: 0 })} role="viewer" />)
+    expect(html).toContain("/en/owner/shop/actions?location=branch")
+    expect(html).not.toContain("/actions/new")
+  })
 })

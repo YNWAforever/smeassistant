@@ -20,6 +20,7 @@ const MAX_ADDRESS = 500;
 
 export type ParsedBody = {
   claimSlug: string;
+  firstTask?: "review-response";
   workspaceName: string;
   primaryLocation: { name: string; address: string | null };
   market: ClaimMarket;
@@ -92,6 +93,7 @@ export function parseClaimBody(raw: unknown): { ok: true; body: ParsedBody } | {
   return {
     ok: true,
     body: {
+      ...(body.first_task === "review-response" ? { firstTask: "review-response" } : {}),
       claimSlug, workspaceName, primaryLocation: { name: locationName, address }, market, timezone, locale,
       brandVoice, approvedClaims: approvedClaims?.length ? approvedClaims : null,
     },

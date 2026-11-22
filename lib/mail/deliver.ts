@@ -6,7 +6,7 @@ import type { ClaimedRow, MailOutboxRepository } from "@/lib/repositories/mail-o
 
 import { mailAvailability, parseRecipientAllowlist } from "./availability";
 import { BATCH_SIZE, EXPIRY_HOURS, decideRecipient, retryDelayMinutes } from "./decide";
-import { renderScanMail } from "./templates";
+import { renderScanMail, renderWeeklyTaskMail } from "./templates";
 import { createMailTransport, type MailMessage, type MailTransport } from "./transport";
 import { UNSUBSCRIBE_TTL_MS, signUnsubscribeToken } from "./unsubscribe-token";
 import { assertExecutionBudget, currentExecutionBudget, settleWithinReserve, type ExecutionBudget } from "@/lib/jobs/execution-budget";
@@ -49,6 +49,14 @@ interface ScanMailPayload {
   workspacePath: string | null;
 }
 
+/** Mirrors the shape the weekly task enqueue writes; the row itself carries no scan job. */
+interface WeeklyTaskPayload {
+  businessName: string;
+  taskTitle: string;
+  taskPath: string;
+  weekLabel: string;
+}
+
 function payloadOf(row: ClaimedRow): ScanMailPayload {
   const payload = row.payload as Partial<ScanMailPayload> | null;
   return {
@@ -58,8 +66,24 @@ function payloadOf(row: ClaimedRow): ScanMailPayload {
   };
 }
 
+function weeklyPayloadOf(row: ClaimedRow): WeeklyTaskPayload {
+  const payload = row.payload as Partial<WeeklyTaskPayload> | null;
+  return {
+    businessName: typeof payload?.businessName === "string" ? payload.businessName : "",
+    taskTitle: typeof payload?.taskTitle === "string" ? payload.taskTitle : "",
+    taskPath: typeof payload?.taskPath === "string" ? payload.taskPath : "",
+    weekLabel: typeof payload?.weekLabel === "string" ? payload.weekLabel : "",
+  };
+}
+
+/**
+ * A weekly row expires at its own `expires_at` (the end of its week), because
+ * an invitation to do this week's task is worthless next week. Scan mail keeps
+ * the fixed window from its creation time.
+ */
 function isExpired(row: ClaimedRow, now: Date): boolean {
-  return now.getTime() - row.created_at.getTime() > EXPIRY_HOURS * 60 * 60 * 1000;
+  const deadline = row.expires_at ? row.expires_at.getTime() : row.created_at.getTime() + EXPIRY_HOURS * 60 * 60 * 1000;
+  return now.getTime() > deadline;
 }
 
 /**
@@ -121,7 +145,6 @@ async function deliverOne(
   // a misconfigured APP_ORIGIN might carry, so every mailed URL below is
   // built from a bare `scheme://host[:port]` and never doubles a slash.
   const appOrigin = new URL(env.APP_ORIGIN!.trim()).origin;
-  const payload = payloadOf(row);
   // Derived from the row's own created_at, not the current send time: the
   // token (and therefore the whole message -- see dedupeKey below) must stay
   // byte-identical across every attempt at this row, or a provider-side
@@ -133,20 +156,36 @@ async function deliverOne(
       env.MAIL_UNSUBSCRIBE_SECRET!.trim(),
     ),
   );
-  // Every page route is locale-prefixed, and workspacePath (workspaceHref)
-  // is not, so the row's own locale goes in front -- the same locale the
-  // message is rendered in and the unsubscribe page uses.
-  const workspaceUrl = payload.workspacePath
-    ? `${appOrigin}/${row.locale}${payload.workspacePath}`
-    : `${appOrigin}/${row.locale}`;
+  // Every page route is locale-prefixed, and the payload path is not, so the
+  // row's own locale goes in front -- the same locale the message is rendered
+  // in and the unsubscribe page uses.
   const unsubscribeUrl = `${appOrigin}/${row.locale}/unsubscribe?token=${token}`;
 
-  const rendered = renderScanMail(row.kind, row.locale as Locale, {
-    businessName: payload.businessName,
-    regressedCount: payload.regressedCount,
-    workspaceUrl,
-    unsubscribeUrl,
-  });
+  // Phase 21: the weekly task email has its own payload and its own link (the
+  // one action it names). Scan mail keeps the workspace link it always had.
+  let rendered;
+  if (row.kind === "weekly_task") {
+    const weekly = weeklyPayloadOf(row);
+    const taskUrl = weekly.taskPath ? `${appOrigin}/${row.locale}${weekly.taskPath}` : `${appOrigin}/${row.locale}`;
+    rendered = renderWeeklyTaskMail(row.locale as Locale, {
+      businessName: weekly.businessName,
+      taskTitle: weekly.taskTitle,
+      taskUrl,
+      weekLabel: weekly.weekLabel,
+      unsubscribeUrl,
+    });
+  } else {
+    const payload = payloadOf(row);
+    const workspaceUrl = payload.workspacePath
+      ? `${appOrigin}/${row.locale}${payload.workspacePath}`
+      : `${appOrigin}/${row.locale}`;
+    rendered = renderScanMail(row.kind, row.locale as Locale, {
+      businessName: payload.businessName,
+      regressedCount: payload.regressedCount,
+      workspaceUrl,
+      unsubscribeUrl,
+    });
+  }
 
   // Every field here is a pure function of the row (payload, locale, kind,
   // created_at) and env -- nothing here reads `now` -- so two attempts at

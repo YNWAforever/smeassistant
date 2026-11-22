@@ -252,8 +252,8 @@ export const TEMPLATES: ActionTemplate[] = [
     externalFacing: true,
     channel: "instagram",
     outcome: localized("A social post draft with alt text, ready to copy", "一則附替代文字、可直接複製的社交帖文草稿", "一則附替代文字、可直接複製的社群貼文草稿"),
-    title: localized("Fill the Instagram content gap", "處理 Instagram 內容空檔"),
-    summary: localized("A social post draft about what is happening in the shop right now.", "一則以店舖近況為主的社交帖文草稿。", "一則以店內近況為主的社群貼文草稿。"),
+    title: localized("Write an Instagram caption", "寫一段 Instagram 帖文", "寫一則 Instagram 貼文"),
+    summary: localized("Draft a caption for a shop photo or a text update using details you confirm.", "用你確認過嘅資料，幫舖頭張相配文，或者寫段近況。", "用你確認的資料為店內照片配文，或寫一則近況。"),
     workflow: localized("Social post workflow", "社交帖文流程", "社群貼文流程"),
   },
   {
@@ -387,8 +387,8 @@ export const TEMPLATES: ActionTemplate[] = [
     externalFacing: true,
     channel: "website",
     outcome: localized("An English menu translation for you to check dish by dish", "一份供你逐項核對的英文餐牌翻譯", "一份讓你逐項核對的英文菜單翻譯"),
-    title: localized("Review the English menu translation", "審閱英文餐牌翻譯", "審閱英文菜單翻譯"),
-    summary: localized("Confirm the dish facts first, then finish the remaining English labels.", "先確認菜式資料，再完成餘下英文標籤。", "先確認菜色資料，再完成其餘英文標籤。"),
+    title: localized("Translate menu items into English", "將餐牌餸名譯成英文", "把菜名翻成英文"),
+    summary: localized("Review the English names beside your original dish names before adding them to the menu.", "逐款對照中英文餸名，睇啱先放上餐牌。", "逐道核對中英文菜名，確認後就能放進菜單。"),
     workflow: localized("Menu translation workflow", "餐牌翻譯流程", "菜單翻譯流程"),
   },
   {

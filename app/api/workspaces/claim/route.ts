@@ -1,3 +1,5 @@
+import { OPEN_ACTION_STATES } from "@/lib/domain";
+import { workspaceReadRepository } from "@/lib/repositories/workspace-read";
 import { deriveActionsForClaim } from "@/lib/repositories/action-derivation";
 import { snapshotRepository } from "@/lib/repositories/snapshots";
 import { NextResponse } from "next/server";
@@ -7,6 +9,7 @@ import { enforceRateLimit, rateLimitedResponse } from "@/lib/security/rate-limit
 import { completeWorkspaceClaim } from "@/lib/workspace/claim";
 import { buildSnapshot } from "@/lib/workspace/snapshots";
 import { findMatchedIntentAction } from "@/lib/workspace/intent-match";
+import { offerPromotionsEnabled } from "@/lib/workspace/offers-flag";
 import { parseClaimBody } from "./parse-body";
 
 /**
@@ -58,11 +61,23 @@ export async function POST(req: Request) {
         let matchedActionId: string | null = null;
         try {
           const job = await claimCompletionStore.job(parsed.body.claimSlug);
-          matchedActionId = await findMatchedIntentAction(result.workspaceId, result.locationId, job?.input_snapshot?.intent);
+          const intent = job?.input_snapshot?.intent;
+          if (job?.workspace_id === result.workspaceId && job.location_id === result.locationId) {
+            const requested = parsed.body.firstTask ?? intent;
+            if (requested && requested !== "review-response") {
+              matchedActionId = await findMatchedIntentAction(result.workspaceId, result.locationId, requested);
+            } else {
+              const read = workspaceReadRepository();
+              matchedActionId = await read.openReviewActionForClaim(result.workspaceId, result.locationId, job.id, OPEN_ACTION_STATES);
+              if (!matchedActionId && !requested && offerPromotionsEnabled()) {
+                matchedActionId = await read.openConfirmedOfferAction(result.workspaceId, result.locationId, OPEN_ACTION_STATES);
+              }
+            }
+          }
         } catch (error) {
           console.error("[api/workspaces/claim] intent match skipped", error instanceof Error ? error.message : "unknown");
         }
-        return NextResponse.json({ ok: true, workspaceSlug: result.workspaceSlug, locationId: result.locationId, matchedActionId });
+        return NextResponse.json({ ok: true, workspaceSlug: result.workspaceSlug, locationId: result.locationId, locationSlug: result.locationSlug, matchedActionId });
       }
       case "not_found":
         return NextResponse.json({ error: "not_found" }, { status: 404 });

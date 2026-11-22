@@ -1,6 +1,7 @@
 import "server-only";
 import type { Pool, QueryResultRow } from "pg";
 import type { MonthWindow } from "../workspace/month-window";
+import { selectScannedReviews } from "../workspace/evidence-inputs";
 import { getPool } from "../db/client";
 import type { WorkspaceRow, LocationRow, UsageRow, SnapshotRow, LocationCardRow } from "../workspace/queries";
 
@@ -127,6 +128,24 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
           AND EXISTS (SELECT 1 FROM audit_jobs base WHERE base.id=scan_diffs.base_job_id AND base.workspace_id=$2)
           AND EXISTS (SELECT 1 FROM audit_jobs head WHERE head.id=scan_diffs.head_job_id AND head.workspace_id=$2)`, [id, workspaceId, headJobId]);
       return row ?? null;
+    },
+    async openReviewActionForClaim(workspaceId: string, locationId: string, jobId: string, states: readonly ActionState[]): Promise<string | null> {
+      const [row] = await rows<{ id: string; review_data: unknown }>(`SELECT a.id, jsonb_build_object('gbp', jsonb_build_object('reviews', j.raw_data #> '{gbp,reviews}')) AS review_data FROM actions a
+        JOIN audit_jobs j ON j.id=$3 AND j.workspace_id=a.workspace_id AND j.location_id=a.location_id
+        JOIN scan_snapshots s ON s.id=a.source_snapshot_id AND s.workspace_id=a.workspace_id AND s.location_id=a.location_id
+        WHERE a.workspace_id=$1 AND a.location_id=$2 AND s.job_id=$3
+          AND a.template_key='review-response' AND a.action_state=ANY($4::text[])
+        ORDER BY a.updated_at DESC, a.id LIMIT 1`, [workspaceId, locationId, jobId, states]);
+      return row && selectScannedReviews(row.review_data).sampled.length ? row.id : null;
+    },
+    async openConfirmedOfferAction(workspaceId: string, locationId: string, states: readonly ActionState[]): Promise<string | null> {
+      const [row] = await rows<{ id: string }>(`SELECT a.id FROM actions a
+        JOIN offers o ON o.id=a.offer_id AND o.workspace_id=a.workspace_id AND o.location_id=a.location_id
+        WHERE a.workspace_id=$1 AND a.location_id=$2 AND a.action_state=ANY($3::text[])
+          AND a.template_key IN ('offer-instagram-post','offer-google-post') AND o.status='confirmed'
+          AND NOT public.offer_is_expired(o.valid_until, o.workspace_id)
+        ORDER BY o.valid_until, a.priority_score DESC, a.id LIMIT 1`, [workspaceId, locationId, states]);
+      return row?.id ?? null;
     },
     async actions(workspaceId: string, opts: { locationId?: string | null; states?: ActionState[]; ids?: string[] } = {}): Promise<Array<ActionRow & { source_snapshot_id: string | null }>> {
       return rows<ActionRow & { source_snapshot_id: string | null }>(`SELECT ${ACTION_COLUMNS} FROM actions

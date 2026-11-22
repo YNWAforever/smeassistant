@@ -273,7 +273,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon failures read model",
     expect(health.categories).toEqual([{ category: "COLLECTION_FAILED", day: 1, week: 2 }, { category: "SCORING_FAILED", day: 1, week: 1 }]);
     expect(health.mail).toEqual({
       queued: 1,
-      held: { mail_unapproved: 0, kind_disabled: 0, opted_out: 1, no_address: 0, not_allowlisted: 0, not_member: 0 },
+      held: { mail_unapproved: 0, kind_disabled: 0, opted_out: 1, no_address: 0, not_allowlisted: 0, not_member: 0, experiment_control: 0 },
     });
   });
 

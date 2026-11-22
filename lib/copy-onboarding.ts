@@ -46,6 +46,7 @@ export type OnboardingCopy = {
     address: string
     connectionsLater: string
     moreSettings: string
+    scannedLocation: string
     primaryLocation: string
     market: string
     timezone: string
@@ -54,6 +55,7 @@ export type OnboardingCopy = {
     claims: string
     factsNote: string
     finish: string
+    finishReview: string
     saving: string
     back: string
     continue: string
@@ -123,6 +125,7 @@ export const onboardingEn: OnboardingCopy = {
     address: "Address (optional)",
     connectionsLater: "You can add Instagram, connect Google and set your brand voice later.",
     moreSettings: "More settings (optional)",
+    scannedLocation: "Shop on this report",
     primaryLocation: "Primary location",
     market: "Region",
     timezone: "Timezone",
@@ -131,6 +134,7 @@ export const onboardingEn: OnboardingCopy = {
     claims: "Approved facts (one per line)",
     factsNote: "Ingredients, allergens, prices and legal claims are only used once you confirm them.",
     finish: "Finish and see results",
+    finishReview: "Finish and open review task",
     saving: "Saving…",
     back: "Back",
     continue: "Continue",
@@ -208,6 +212,7 @@ export const onboardingZhHK: OnboardingCopy = {
     address: "地址（選填）",
     connectionsLater: "Instagram、Google 連接及品牌語氣，都可以稍後再設定。",
     moreSettings: "更多設定（選填）",
+    scannedLocation: "這份報告的分店",
     primaryLocation: "主要地點",
     market: "地區",
     timezone: "時區",
@@ -216,6 +221,7 @@ export const onboardingZhHK: OnboardingCopy = {
     claims: "已確認的事實（每行一項）",
     factsNote: "材料、致敏原、價格及法律聲明，必須經你確認後才會使用。",
     finish: "完成並查看結果",
+    finishReview: "完成並開啟評論任務",
     saving: "儲存中…",
     back: "返回",
     continue: "繼續",
@@ -293,6 +299,7 @@ export const onboardingZhTW: OnboardingCopy = {
     address: "地址（選填）",
     connectionsLater: "Instagram、Google 連線與品牌語氣，都可以之後再設定。",
     moreSettings: "更多設定（選填）",
+    scannedLocation: "這份報告的分店",
     primaryLocation: "主要據點",
     market: "地區",
     timezone: "時區",
@@ -301,6 +308,7 @@ export const onboardingZhTW: OnboardingCopy = {
     claims: "已確認的事實（每行一項）",
     factsNote: "食材、過敏原、價格與法律聲明，必須經您確認後才會使用。",
     finish: "完成並查看結果",
+    finishReview: "完成並開啟評論任務",
     saving: "儲存中…",
     back: "返回",
     continue: "繼續",

@@ -182,7 +182,7 @@ export async function GET(req: Request) {
     // its own resume step from that persisted ownership, so no `claimed=1`
     // hint is passed: a parameter the owner can lose is not a place to keep
     // flow state.
-    return back(origin, locale, payload.slug, {}, "success");
+    return back(origin, locale, payload.slug, payload.firstTask ? { first: payload.firstTask } : {}, "success");
   } catch (error) {
     console.error("[oauth/google/claim/callback] failed", error);
     return back(origin, locale, payload.slug, { claim: "unavailable" });
