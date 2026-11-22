@@ -15,7 +15,7 @@ import { acquireStudioTurnSession } from "@/lib/studio/turn-session";
 import { runStudioRequest, type StudioRequestLifetime } from "@/lib/studio/request-lifetime";
 import { BudgetExhausted, withExecutionBudget } from "@/lib/jobs/execution-budget";
 import { runLiveAssistant } from "@/lib/assistant/live";
-import { STUDIO_MESSAGE_MAX, type StudioCitationRef, type StudioErrorCode, type StudioStreamEvent } from "@/lib/studio/types";
+import { STUDIO_MAX_SEARCH_BRIEFS, STUDIO_MESSAGE_MAX, type StudioCitationRef, type StudioErrorCode, type StudioStreamEvent } from "@/lib/studio/types";
 import { ipHashFor, recordNeonEvent } from "@/lib/workspace/audit";
 import { ConversationDocumentError, listConversationDocuments } from "@/lib/workspace/conversation-documents";
 import type { SearchBrief } from "@/lib/workspace/search-gap";
@@ -103,7 +103,7 @@ async function handlePost(request: Request, params: Promise<{ conversationId: st
     return studioError("invalid_input");
   }
   const rawBriefIds = body.searchBriefIds;
-  if (rawBriefIds !== undefined && (!Array.isArray(rawBriefIds) || rawBriefIds.length > 3)) return studioError("invalid_input");
+  if (rawBriefIds !== undefined && (!Array.isArray(rawBriefIds) || rawBriefIds.length > STUDIO_MAX_SEARCH_BRIEFS)) return studioError("invalid_input");
   const searchBriefIds = rawBriefIds === undefined
     ? []
     : (rawBriefIds as unknown[]).map((id) => optionalUuid(id));

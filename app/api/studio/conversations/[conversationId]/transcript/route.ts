@@ -59,7 +59,7 @@ export async function GET(
       actorId: auth.user.id,
       conversationId,
     });
-    const messages = rows.map(toStudioMessage);
+    const messages = rows.map((row) => toStudioMessage(row, auth.user.id));
     const markdown = studioTranscriptMarkdown({
       locale,
       conversation: toStudioConversation(conversation),

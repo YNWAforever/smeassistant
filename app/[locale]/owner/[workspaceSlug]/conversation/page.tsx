@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 
 import { StudioView } from "@/components/studio/studio-view";
 import { studioRepository, toStudioConversation, toStudioMessage } from "@/lib/repositories/studio";
@@ -118,7 +118,8 @@ export default async function StudioPage(props: OwnerPageProps) {
   // unknown id is not an error page: the rail still works, so the Studio opens
   // on the most recent conversation instead of a dead end. Archived rows are
   // fetched so a bookmark keeps its history (read-only).
-  const requestedChat = page.query.chat && UUID.test(page.query.chat) ? page.query.chat : null;
+  const freshChat = page.query.new === "1";
+  const requestedChat = !freshChat && page.query.chat && UUID.test(page.query.chat) ? page.query.chat : null;
   let active = requestedChat ? conversations.find((conversation) => conversation.id === requestedChat) ?? null : null;
   if (!active && requestedChat) {
     const row = await repo.getConversation({ workspaceId, actorId, conversationId: requestedChat });
@@ -129,7 +130,17 @@ export default async function StudioPage(props: OwnerPageProps) {
   }
   // An action deep link starts a fresh conversation so its contextual starter is
   // visible; it must not silently continue an unrelated old thread.
-  if (!requestedChat && !requestedAction && !askKey && conversations.length > 0) active = conversations[0];
+  if (!active && !freshChat && !requestedAction && !askKey && conversations.length > 0) {
+    active = conversations[0];
+    if (requestedChat) {
+      const query = new URLSearchParams();
+      for (const [key, value] of Object.entries(page.query)) {
+        if (value !== undefined) query.set(key, value);
+      }
+      query.set("chat", active.id);
+      redirect(`/${locale}/owner/${page.workspaceSlug}/conversation?${query}`);
+    }
+  }
 
   let messages: StudioMessage[] = [];
   let hasMore = false;
@@ -143,7 +154,7 @@ export default async function StudioPage(props: OwnerPageProps) {
       limit: STUDIO_MESSAGE_PAGE + 1,
     });
     hasMore = rows.length > STUDIO_MESSAGE_PAGE;
-    messages = (hasMore ? rows.slice(rows.length - STUDIO_MESSAGE_PAGE) : rows).map(toStudioMessage);
+    messages = (hasMore ? rows.slice(rows.length - STUDIO_MESSAGE_PAGE) : rows).map((row) => toStudioMessage(row, actorId));
   }
 
   // Contextual owner links use an allowlisted `?ask=` key, never free text.

@@ -27,7 +27,7 @@ export function studioTurnStore(repository: StudioRepository = studioRepository(
       const row = await read(() => repository.getConversation(args));
       return row ? toStudioConversation(row) : null;
     },
-    listMessages: async (args) => (await read(() => repository.listMessages(args))).map(toStudioMessage),
+    listMessages: async (args) => (await read(() => repository.listMessages(args))).map((row) => toStudioMessage(row, args.actorId)),
     renameConversation: async (args) => {
       const row = await read(() => repository.renameConversation(args));
       return row ? toStudioConversation(row) : null;
@@ -36,7 +36,7 @@ export function studioTurnStore(repository: StudioRepository = studioRepository(
       const result = await (deadline
         ? withExecutionBudget(args.role === "assistant" ? deadline.finalization : deadline.work, () => repository.appendMessage(args))
         : repository.appendMessage(args));
-      return { message: toStudioMessage(result.message), conversation: toStudioConversation(result.conversation) };
+      return { message: toStudioMessage(result.message, args.actorId), conversation: toStudioConversation(result.conversation) };
     },
   };
 }

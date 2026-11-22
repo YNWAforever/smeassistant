@@ -1,6 +1,7 @@
 "use client"
 
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import { ArrowLeft, Download, FileText, Menu, MoreHorizontal, PanelRight, Plus, Share2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 
@@ -19,6 +20,7 @@ import {
   streamStudioMessage,
 } from "@/lib/studio/client"
 import { studioText } from "@/lib/studio/copy"
+import { STUDIO_MESSAGE_MAX } from "@/lib/studio/types"
 import type {
   StudioCitationRef,
   StudioContextSummary,
@@ -57,9 +59,14 @@ export type StudioViewProps = {
 }
 
 type AiBlocked = "ai_paused" | "ai_unavailable"
-type Recovery = { conversationId: string; afterSeq: number; text: string }
+type Recovery = { conversationId: string; afterSeq: number; text: string; savedUserId: string | null; failureMessage?: string }
+/** Newest pages bridged back to the sequence this reader already had. */
+type IntervalRead =
+  | { kind: "pages"; messages: StudioMessage[]; conversation: StudioConversation; hasMore: boolean }
+  | { kind: "failed"; code: string }
+  | { kind: "stale" }
 type RetryIntent =
-  | { kind: "send"; text: string }
+  | { kind: "send" }
   | { kind: "select"; conversationId: string }
   | { kind: "history" }
   | { kind: "archive"; conversationId: string }
@@ -114,6 +121,7 @@ export function StudioView({
   contextSummary,
   chips,
 }: StudioViewProps) {
+  const router = useRouter()
   const t = studioText(locale)
   const canSaveVersions = role === "owner" || role === "manager"
 
@@ -148,6 +156,10 @@ export function StudioView({
   const moreSummaryRef = useRef<HTMLElement>(null)
   // Every navigation or new turn owns its asynchronous results. A stopped
   // request may still settle after the owner starts another discussion.
+  const archivedConversationIds = useRef(new Set<string>())
+  const pendingGapRef = useRef<{ conversationId: string; afterSeq: number } | null>(null)
+  const listRequest = useRef(0)
+  const [listFailed, setListFailed] = useState(false)
   const operationRef = useRef(0)
 
   function beginOperation() {
@@ -167,6 +179,7 @@ export function StudioView({
   }
 
   useEffect(() => () => {
+    listRequest.current += 1
     operationRef.current += 1
     abortRef.current?.abort()
   }, [])
@@ -199,61 +212,137 @@ export function StudioView({
     const url = new URL(window.location.href)
     if (next.location !== undefined) url.searchParams.set("location", next.location)
     if (next.chat !== undefined) {
-      if (next.chat) url.searchParams.set("chat", next.chat)
-      else url.searchParams.delete("chat")
+      if (next.chat) {
+        url.searchParams.set("chat", next.chat)
+        url.searchParams.delete("new")
+      } else {
+        url.searchParams.delete("chat")
+        url.searchParams.set("new", "1")
+        url.searchParams.delete("ask")
+        url.searchParams.delete("action")
+      }
     }
-    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}`)
+    // Let the App Router synchronize the new query with its navigation state.
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`)
+  }
+
+  async function readConversationInterval(conversationId: string, afterSeq: number, operation: number): Promise<IntervalRead> {
+    let detail = await readStudioConversation(workspaceId, conversationId)
+    if (operation !== operationRef.current) return { kind: "stale" }
+    const pages: StudioMessage[][] = []
+    // Other editors may have added more than a page since this reader's last
+    // message. Bridge that interval before merging, otherwise Load earlier
+    // would skip the gap entirely.
+    let beforeSeq = Infinity
+    while (detail.ok) {
+      const { messages: page, hasMore: more } = detail.data
+      pages.push(page)
+      const first = page[0]
+      if (!more || (first && first.seq <= afterSeq + 1)) break
+      if (!first || first.seq >= beforeSeq) return { kind: "failed", code: "unavailable" }
+      beforeSeq = first.seq
+      detail = await readStudioConversation(workspaceId, conversationId, { beforeSeq: first.seq })
+      if (operation !== operationRef.current) return { kind: "stale" }
+    }
+    if (!detail.ok) return { kind: "failed", code: detail.code }
+    return {
+      kind: "pages",
+      messages: pages.reverse().flat(),
+      conversation: detail.data.conversation,
+      hasMore: detail.data.hasMore,
+    }
+  }
+
+  function mergeInterval(interval: Extract<IntervalRead, { kind: "pages" }>): void {
+    // Keep the pages the reader loaded earlier. A newer server copy of the
+    // same message wins, including an acknowledgement received over the stream.
+    setMessages((current) => {
+      const rows = new Map(current.map((message) => [message.id, message]))
+      for (const message of interval.messages) rows.set(message.id, message)
+      return [...rows.values()].sort((a, b) => a.seq - b.seq)
+    })
+    if (!interval.hasMore) setHasMore(false)
+    setConversations(current => archivedConversationIds.current.has(interval.conversation.id) ? current : mergeConversation(current, interval.conversation))
   }
 
   async function reconcile(recovery: Recovery, operation: number) {
     setRecovering(true)
-    const detail = await readStudioConversation(workspaceId, recovery.conversationId)
-    if (operation !== operationRef.current) return
+    const interval = await readConversationInterval(recovery.conversationId, recovery.afterSeq, operation)
+    if (interval.kind === "stale") return
     setRecovering(false)
     restoreTurnFocus()
     setRetryIntent({ kind: "recover", ...recovery })
-    if (!detail.ok) {
-      setDraftText((current) => current || recovery.text)
-      setError({ code: detail.code, message: studioErrorText(t, detail.code), retryable: true, retryLabel: t.message.checkResponse })
+    if (interval.kind === "failed") {
+      if (!recovery.savedUserId) setDraftText((current) => current || recovery.text)
+      setError({
+        code: interval.code,
+        // A saved turn whose history bridge failed is still waiting for its
+        // intervening pages, not a failed request that changed nothing.
+        message: recovery.failureMessage ?? studioErrorText(t, interval.code),
+        retryable: true,
+        retryLabel: t.message.checkResponse,
+      })
       return
     }
-    setMessages(detail.data.messages)
-    setHasMore(detail.data.hasMore)
-    setConversations((current) => mergeConversation(current, detail.data.conversation))
-    const user = detail.data.messages.find((message) => message.role === "user" && message.content === recovery.text && message.seq > recovery.afterSeq)
-    const assistantArrived = user && detail.data.messages.some((message) => message.role === "assistant" && message.seq > user.seq)
-    if (user) setDraftText((current) => current === recovery.text ? "" : current)
-    if (assistantArrived) {
+    const latest = interval.messages
+    mergeInterval(interval)
+    // This bridge started at or before the earliest recorded hole, so the gap
+    // is now filled; recovery via check-response therefore also closes it.
+    const pendingGap = pendingGapRef.current
+    if (pendingGap && pendingGap.conversationId === recovery.conversationId && recovery.afterSeq <= pendingGap.afterSeq) {
+      pendingGapRef.current = null
+    }
+    // Only an acknowledgement id can prove this turn was saved. Text alone is
+    // ambiguous: another tab on this account, or a teammate, may have posted the
+    // exact same question, so an unacknowledged match must never claim success.
+    const index = recovery.savedUserId
+      ? latest.findIndex((message) => message.role === "user" && message.id === recovery.savedUserId)
+      : -1
+    const user = latest[index]
+    if (user) {
+      setRetryIntent({ ...recovery, kind: "recover", savedUserId: user.id })
+      setDraftText((current) => current === recovery.text ? "" : current)
+    }
+    if (user && latest[index + 1]?.role === "assistant") {
       setError(null)
       setRetryIntent(null)
       return
     }
     // A missing acknowledgement is not proof of rollback. Read history again
     // on recovery; never automatically append a second copy of this question.
-    if (!user) setDraftText((current) => current || recovery.text)
-    setError({ code: "stream", message: t.message.responsePending, retryable: true, retryLabel: t.message.checkResponse })
+    const ambiguous = !recovery.savedUserId && latest.some((message) => message.role === "user" && message.content === recovery.text && message.seq > recovery.afterSeq)
+    if (!user && !recovery.savedUserId) setDraftText((current) => current || recovery.text)
+    setError({
+      code: "stream",
+      message: ambiguous ? t.message.ambiguousRecovery : t.message.responsePending,
+      retryable: true,
+      retryLabel: t.message.checkResponse,
+    })
   }
 
   async function send(text: string) {
     const content = text.trim()
-    if (!content || streaming || sending || recovering || loadingConversation) return
+    if (!content || content.length > STUDIO_MESSAGE_MAX || composerDisabled) return
+    setAiBlocked(null)
     const operation = beginOperation()
     setError(null)
     setRetryIntent(null)
     setSending(true)
 
     let conversationId = activeId
+    let turnLocationId = activeConversation ? activeConversation.locationId : locationId
     if (!conversationId) {
       const created = await createStudioConversation(workspaceId, locationId)
       if (operation !== operationRef.current) return
       if (!created.ok) {
         setSending(false)
         setDraftText(content)
-        setRetryIntent({ kind: "send", text: content })
+        setRetryIntent({ kind: "send" })
         setError({ code: created.code, message: studioErrorText(t, created.code), retryable: isRetryableStudioFailure(created.code) })
         return
       }
       conversationId = created.data.id
+      turnLocationId = created.data.locationId
       setConversations((current) => mergeConversation(current, created.data))
       setActiveId(created.data.id)
       setMessages([])
@@ -264,15 +353,6 @@ export function StudioView({
     const baseSeq = messages.reduce((max, message) => Math.max(max, message.seq), 0)
     const optimistic = createLocalUserMessage(conversationId, content, baseSeq + 1)
     setOptimisticUser(optimistic)
-    setConversations((current) =>
-      current.map((conversation) =>
-        conversation.id === conversationId && conversation.title.trim().length === 0
-          ? { ...conversation, title: conversationTitleFromMessage(content), lastMessageAt: optimistic.createdAt }
-          : conversation.id === conversationId
-            ? { ...conversation, lastMessageAt: optimistic.createdAt }
-            : conversation,
-      ),
-    )
     setPending({ stage: "reading", text: "" })
     setStreaming(true)
     setSending(false)
@@ -280,7 +360,7 @@ export function StudioView({
 
     const controller = new AbortController()
     abortRef.current = controller
-    let deliveredUser = false
+    let savedUserId: string | null = null
 
     const documentVersionIds = evidence.filter((ref) => ref.source === "document").map((ref) => ref.documentVersionId)
     const searchBriefIds = evidence.filter((ref) => ref.source === "search_brief").map((ref) => ref.searchBriefId)
@@ -289,7 +369,7 @@ export function StudioView({
       conversationId,
       {
         text: content,
-        ...(locationId ? { locationId } : {}),
+        ...(turnLocationId ? { locationId: turnLocationId } : {}),
         ...(documentVersionIds.length ? { documentVersionIds } : {}),
         ...(searchBriefIds.length ? { searchBriefIds } : {}),
       },
@@ -303,7 +383,20 @@ export function StudioView({
             return
           }
           if (event.type === "user") {
-            deliveredUser = true
+            const saved = event.message
+            savedUserId = saved.id
+            // Mark the interval synchronously as soon as the acknowledgement
+            // proves a gap. A superseding send can then never orphan the hole,
+            // even if its own stream resolves before this turn's history read.
+            if (saved.seq > baseSeq + 1) {
+              const pending = pendingGapRef.current
+              if (!pending || pending.conversationId !== conversationId || baseSeq < pending.afterSeq) {
+                pendingGapRef.current = { conversationId, afterSeq: baseSeq }
+              }
+            }
+            setConversations((current) => current.map((row) => row.id === saved.conversationId
+              ? { ...row, title: row.title.trim() ? row.title : conversationTitleFromMessage(saved.content), lastMessageAt: saved.createdAt }
+              : row))
             setOptimisticUser(null)
             setMessages((current) => mergeMessage(current, event.message))
             return
@@ -315,7 +408,7 @@ export function StudioView({
           if (event.type === "message") {
             setPending(null)
             setMessages((current) => mergeMessage(current, event.message))
-            setConversations((current) => mergeConversation(current, event.conversation))
+            setConversations(current => archivedConversationIds.current.has(event.conversation.id) ? current : mergeConversation(current, event.conversation))
           }
         },
       },
@@ -331,6 +424,13 @@ export function StudioView({
 
     if (result.ok) {
       setRetryIntent(null)
+      // A gap was already marked synchronously from the user event. Reuse
+      // recovery (with this turn's acknowledged id) to bridge it; a failed read
+      // surfaces the normal check-response banner instead of being forgotten.
+      const gap = pendingGapRef.current
+      if (gap && gap.conversationId === conversationId) {
+        await reconcile({ conversationId, afterSeq: gap.afterSeq, text: content, savedUserId, failureMessage: t.message.historyLoadFailed }, operation)
+      }
       return
     }
 
@@ -344,16 +444,17 @@ export function StudioView({
       return
     }
 
-    if (deliveredUser || result.code === "aborted" || result.code === "network" || result.code === "stream" || result.status >= 500) {
+    const providerRefused = result.code === "ai_paused" || result.code === "ai_unavailable"
+    if (savedUserId || result.code === "aborted" || result.code === "network" || result.code === "stream" || (result.status >= 500 && !providerRefused)) {
       setOptimisticUser(null)
-      await reconcile({ conversationId, afterSeq: baseSeq, text: content }, operation)
+      await reconcile({ conversationId, afterSeq: baseSeq, text: content, savedUserId }, operation)
       return
     }
 
     // A definite pre-write refusal can be retried as a new submission.
     setOptimisticUser(null)
     setDraftText(content)
-    setRetryIntent({ kind: "send", text: content })
+    setRetryIntent({ kind: "send" })
     if (result.code === "ai_paused" || result.code === "ai_unavailable") setAiBlocked(result.code)
     setError({ code: result.code, message: studioErrorText(t, result.code), retryable: isRetryableStudioFailure(result.code) })
   }
@@ -367,8 +468,10 @@ export function StudioView({
     restoreTurnFocus()
   }
 
+  const invalidRetryDraft = retryIntent?.kind === "send" && (!draftText.trim() || draftText.length > STUDIO_MESSAGE_MAX)
+
   function retry() {
-    if (recovering || streaming || sending || loadingConversation || loadingEarlier) return
+    if (recovering || streaming || sending || loadingConversation || loadingEarlier || invalidRetryDraft) return
     const intent = retryIntent
     if (!intent) return
     setError(null)
@@ -377,10 +480,7 @@ export function StudioView({
     if (intent.kind === "select") void selectConversation(intent.conversationId)
     if (intent.kind === "history") void loadEarlier()
     if (intent.kind === "archive") void archiveConversation(intent.conversationId)
-    if (intent.kind === "send") {
-      if (aiBlocked) setAiBlocked(null)
-      void send(intent.text)
-    }
+    if (intent.kind === "send") void send(draftText)
   }
 
   async function selectConversation(conversationId: string) {
@@ -397,12 +497,18 @@ export function StudioView({
     const result = await readStudioConversation(workspaceId, conversationId)
     if (operation !== operationRef.current) return
     setLoadingConversation(false)
+    if (archivedConversationIds.current.has(conversationId)) return
     if (!result.ok) {
       restoreTurnFocus()
       setRetryIntent({ kind: "select", conversationId })
       setError({ code: result.code, message: studioErrorText(t, result.code), retryable: isRetryableStudioFailure(result.code) })
       return
     }
+    setAiBlocked(null)
+    setShareOpen(false)
+    setEvidence([])
+    setNewChatKey(key => key + 1)
+    pendingGapRef.current = null
     setActiveId(result.data.conversation.id)
     setMessages(result.data.messages)
     setHasMore(result.data.hasMore)
@@ -428,14 +534,39 @@ export function StudioView({
     setError(null)
     setRetryIntent(null)
     setDraftText("")
+    setAiBlocked(null)
+    setShareOpen(false)
+    setEvidence([])
+    pendingGapRef.current = null
     syncUrl({ chat: null })
     setRailOpen(false)
     setFocusKey((key) => key + 1)
   }
 
+  async function loadList(scopedId: string | null) {
+    const request = ++listRequest.current
+    setListFailed(false)
+    const result = await listStudioConversations(workspaceId, scopedId)
+    if (request !== listRequest.current) return
+    if (!result.ok) {
+      setListFailed(true)
+      return
+    }
+    setConversations(current => {
+      const known = new Set(current.map(row => row.id))
+      return [...current, ...result.data.filter(row => !known.has(row.id) && !archivedConversationIds.current.has(row.id))]
+    })
+  }
+
   function changeLocation(slug: string) {
     if (streaming || sending) return
-    const operation = beginOperation()
+    beginOperation()
+    pendingGapRef.current = null
+    setAiBlocked(null)
+    setShareOpen(false)
+    setEvidence([])
+    setConversations([])
+    setContextOpen(false)
     setLocationSlug(slug)
     setActiveId(null)
     setMessages([])
@@ -448,28 +579,30 @@ export function StudioView({
     syncUrl({ location: slug, chat: null })
     setRailOpen(false)
     const scopedId = locations.find((location) => location.slug === slug)?.id ?? null
-    void listStudioConversations(workspaceId, scopedId).then((result) => {
-      if (operation === operationRef.current && result.ok) setConversations(result.data)
-    })
+    void loadList(scopedId)
+    router.refresh()
   }
 
   async function archiveConversation(conversationId: string) {
     if (streaming || sending) return
     const operation = operationRef.current
     const result = await archiveStudioConversation(workspaceId, conversationId)
-    if (operation !== operationRef.current) return
     if (!result.ok) {
+      if (operation !== operationRef.current) return
       setRetryIntent({ kind: "archive", conversationId })
       setError({ code: result.code, message: studioErrorText(t, result.code), retryable: isRetryableStudioFailure(result.code) })
       return
     }
-    setConversations((current) => mergeConversation(current, result.data))
+    archivedConversationIds.current.add(conversationId)
+    setConversations((current) => current.map(row => row.id === conversationId ? result.data : row))
   }
 
   async function renameConversation(conversationId: string, title: string): Promise<boolean> {
+    const request = listRequest.current
     const result = await renameStudioConversation(workspaceId, conversationId, title)
+    if (request !== listRequest.current || archivedConversationIds.current.has(conversationId)) return true
     if (!result.ok) return false
-    setConversations((current) => mergeConversation(current, result.data))
+    setConversations(current => current.map(row => row.id === conversationId ? { ...row, title: result.data.title } : row))
     return true
   }
 
@@ -504,8 +637,9 @@ export function StudioView({
     <div className="studio-root" data-rail={railOpen ? "open" : "closed"} data-context-drawer={contextOpen ? "open" : "closed"}>
       <div className="studio-layout">
         <StudioConversationRail
+          key={locationSlug}
           locale={locale}
-          conversations={conversations}
+          conversations={conversations.filter(row => row.status !== "archived" || row.id === activeId)}
           activeId={activeId}
           disabled={streaming || sending}
           open={railOpen}
@@ -538,13 +672,14 @@ export function StudioView({
                     {locations.map((location) => (
                       <option key={location.id} value={location.slug}>{location.name}</option>
                     ))}
-                    {locationSlug === "all" && <option value="all">{workspaceName}</option>}
+                    <option value="all">{workspaceName}</option>
                   </select>
                 </label>
               )}
               <button
                 type="button"
                 className="studio-icon-button studio-context-toggle"
+                disabled={initialLocationSlug !== locationSlug}
                 onClick={toggleContext}
                 aria-label={contextOpen ? t.header.hideContext : t.header.context}
                 aria-expanded={contextOpen}
@@ -586,6 +721,7 @@ export function StudioView({
               </details>
             </div>
           </header>
+          {listFailed && <div role="alert">{studioErrorText(t, "unavailable")} <button type="button" onClick={() => void loadList(locationId)}>{t.message.retry}</button></div>}
           {exportError && <p className="studio-role-note" role="alert">{t.transcript.failed}</p>}
           <LegacyNotesBanner
             locale={locale}
@@ -625,8 +761,8 @@ export function StudioView({
                 <StudioEmptyState
                   locale={locale}
                   workspaceName={workspaceName}
-                  chips={chips}
-                  disabled={streaming || sending}
+                  chips={initialLocationSlug === locationSlug ? chips : []}
+                  disabled={composerDisabled}
                   onStarter={(message) => void send(message)}
                 />
               }
@@ -636,9 +772,10 @@ export function StudioView({
           {role === "viewer" && <p className="studio-role-note">{t.notices.viewer}</p>}
           {conversationReadOnly && <p className="studio-role-note">{t.notices.viewerShared}</p>}
           <StudioEvidencePicker
+            key={JSON.stringify([workspaceId, locationSlug, newChatKey])}
             locale={locale}
             workspaceId={workspaceId}
-            locationId={locationId}
+            locationId={activeConversation ? activeConversation.locationId : locationId}
             selected={evidence}
             onChange={setEvidence}
             disabled={composerDisabled}
@@ -659,7 +796,7 @@ export function StudioView({
           />
         </section>
 
-        <StudioContextPanel locale={locale} summary={contextSummary} open={contextOpen} onClose={closeContext} focusOnOpen={contextOpen} newActionHref={canSaveVersions && locationSlug !== "all" ? `/${locale}/owner/${workspaceSlug}/actions/new?location=${encodeURIComponent(locationSlug)}` : undefined} actionHrefBase={`/${locale}/owner/${workspaceSlug}/actions`} actionLocation={locationSlug} />
+        {initialLocationSlug === locationSlug && <StudioContextPanel locale={locale} summary={contextSummary} open={contextOpen} onClose={closeContext} focusOnOpen={contextOpen} newActionHref={canSaveVersions && locationSlug !== "all" ? `/${locale}/owner/${workspaceSlug}/actions/new?location=${encodeURIComponent(locationSlug)}` : undefined} actionHrefBase={`/${locale}/owner/${workspaceSlug}/actions`} actionLocation={locationSlug} />}
       </div>
       {shareOpen && activeConversation && (
         <StudioShareDialog locale={locale} workspaceId={workspaceId} conversationId={activeConversation.id} onClose={() => setShareOpen(false)} returnFocusRef={moreSummaryRef} />

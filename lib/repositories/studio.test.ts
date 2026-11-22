@@ -271,7 +271,7 @@ describe("studioRepository.listMessages", () => {
 
   it("passes beforeSeq exclusively and clamps the limit", async () => {
     const db = executor((_sql, values) => {
-      expect(values).toEqual([WORKSPACE, CONVERSATION, ACTOR, 10, 200]);
+      expect(values).toEqual([WORKSPACE, CONVERSATION, ACTOR, 10, 201]);
       return { rows: [] };
     });
     await studioRepository(db).listMessages({

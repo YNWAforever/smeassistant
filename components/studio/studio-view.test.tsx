@@ -550,14 +550,16 @@ describe("StudioView recovery operations", () => {
     expect(fetchMock.mock.calls.every(([, init]) => (init as RequestInit).method === "GET")).toBe(true)
   })
 
-  it("reconciles a lost user acknowledgement without posting the question twice", async () => {
+  it("keeps an unacknowledged turn ambiguous and never posts it twice", async () => {
     let posts = 0
+    let reads = 0
     installFetch((url, init) => {
       if (init.method === "POST" && url.includes("/messages")) {
         posts += 1
         return Promise.reject(new TypeError("Connection lost after commit"))
       }
       if (init.method === "GET" && url.startsWith(`/api/studio/conversations/${conversationA.id}`)) {
+        reads += 1
         return jsonResponse({ conversation: conversationA, messages: [userMessage(1, "Saved question"), assistantMessage(2, "Already persisted answer.")], hasMore: false })
       }
       return jsonResponse({ error: "unavailable" }, 500)
@@ -565,10 +567,206 @@ describe("StudioView recovery operations", () => {
     render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id })} />)
     fireEvent.change(composer(), { target: { value: "Saved question" } })
     fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
-    await screen.findByText("Already persisted answer.")
+    const alert = await screen.findByRole("alert")
+    // The text is in history, but without an acknowledgement id this might be a
+    // different tab's identical turn: keep the draft and do not claim success.
+    expect(alert).toHaveTextContent(t.message.ambiguousRecovery)
+    expect(composer()).toHaveValue("Saved question")
+    expect(screen.getByText("Already persisted answer.")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: t.message.checkResponse }))
+    await waitFor(() => expect(reads).toBe(2))
     expect(posts).toBe(1)
-    expect(screen.queryByRole("button", { name: t.message.retry })).not.toBeInTheDocument()
-    expect(composer().value).toBe("")
+    expect(alert).toHaveTextContent(t.message.ambiguousRecovery)
+    expect(composer()).toHaveValue("Saved question")
+  })
+
+  it("does not accept a teammate's same-text turn as a lost acknowledgement", async () => {
+    let posts = 0
+    const teammateTurn = userMessage(2, "Which supplier should I call?")
+    const teammateAnswer = assistantMessage(3, "The teammate's answer.")
+    installFetch((url, init) => {
+      if (init.method === "POST" && url.includes("/messages")) {
+        posts += 1
+        return Promise.reject(new TypeError("Connection lost before acknowledgement"))
+      }
+      if (init.method === "GET" && url.startsWith(`/api/studio/conversations/${conversationA.id}`)) {
+        return jsonResponse({ conversation: conversationA, messages: [teammateTurn, teammateAnswer], hasMore: false })
+      }
+      return jsonResponse({ error: "unavailable" }, 500)
+    })
+    render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id })} />)
+    fireEvent.change(composer(), { target: { value: teammateTurn.content } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    const alert = await screen.findByRole("alert")
+    // Same text, different author: recovery must neither claim success nor
+    // clear the owner's text based on the teammate's persisted turn.
+    expect(alert).toHaveTextContent(t.message.ambiguousRecovery)
+    expect(alert).not.toHaveTextContent(t.message.responsePending)
+    expect(composer()).toHaveValue(teammateTurn.content)
+    expect(screen.getByRole("button", { name: t.message.checkResponse })).toBeInTheDocument()
+    expect(screen.getByText(teammateAnswer.content)).toBeInTheDocument()
+    expect(posts).toBe(1)
+  })
+
+  it("bridges intervening teammate turns after a normally successful stream", async () => {
+    const existing = assistantMessage(1, "Previously loaded answer")
+    const question = userMessage(4, "Gap question")
+    const answer = assistantMessage(5, "Gap answer")
+    const interveningQuestion = userMessage(2, "Teammate question")
+    const interveningAnswer = assistantMessage(3, "Teammate answer")
+    let reads = 0
+    installFetch((url, init) => {
+      if (init.method === "POST" && url.includes("/messages")) {
+        return sseResponse([
+          { type: "user", message: question },
+          { type: "message", message: answer, conversation: conversationA },
+          { type: "done" },
+        ])
+      }
+      if (init.method === "GET" && url.includes(`/api/studio/conversations/${conversationA.id}`)) {
+        reads += 1
+        if (url.includes("beforeSeq=4")) return jsonResponse({ conversation: conversationA, messages: [interveningQuestion, interveningAnswer], hasMore: false })
+        return jsonResponse({ conversation: conversationA, messages: [question, answer], hasMore: true })
+      }
+      return jsonResponse({ error: "unavailable" }, 500)
+    })
+    render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id, initialMessages: [existing] })} />)
+    fireEvent.change(composer(), { target: { value: question.content } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    await screen.findByText(interveningAnswer.content)
+    expect(screen.getByText(interveningQuestion.content)).toBeInTheDocument()
+    expect(screen.getByText(answer.content)).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: t.message.checkResponse })).toBeNull()
+    expect(screen.queryByRole("button", { name: t.thread.loadEarlier })).toBeNull()
+    expect(composer()).toHaveValue("")
+    expect(reads).toBe(2)
+  })
+
+  it("treats a same-account turn from another tab as ambiguous, not as an acknowledgement", async () => {
+    let posts = 0
+    const otherTabTurn = userMessage(2, "Which supplier should I call?")
+    installFetch((url, init) => {
+      if (init.method === "POST" && url.includes("/messages")) {
+        posts += 1
+        return Promise.reject(new TypeError("Connection lost before acknowledgement"))
+      }
+      if (init.method === "GET" && url.startsWith(`/api/studio/conversations/${conversationA.id}`)) {
+        return jsonResponse({ conversation: conversationA, messages: [otherTabTurn, assistantMessage(3, "Answer from the other tab.")], hasMore: false })
+      }
+      return jsonResponse({ error: "unavailable" }, 500)
+    })
+    render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id })} />)
+    fireEvent.change(composer(), { target: { value: otherTabTurn.content } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent(t.message.ambiguousRecovery)
+    expect(composer()).toHaveValue(otherTabTurn.content)
+    expect(screen.getByRole("button", { name: t.message.checkResponse })).toBeInTheDocument()
+    expect(posts).toBe(1)
+    // Checking again must not fall back to posting a duplicate.
+    fireEvent.click(screen.getByRole("button", { name: t.message.checkResponse }))
+    await screen.findByText("Answer from the other tab.")
+    expect(posts).toBe(1)
+    expect(composer()).toHaveValue(otherTabTurn.content)
+  })
+
+  it("retries a failed intervening-history read on the next successful send", async () => {
+    const existing = assistantMessage(1, "Previously loaded answer")
+    const firstQuestion = userMessage(4, "First question")
+    const firstAnswer = assistantMessage(5, "First answer")
+    const secondQuestion = userMessage(7, "Second question")
+    const secondAnswer = assistantMessage(8, "Second answer")
+    const missingQuestion = userMessage(2, "Missing teammate question")
+    const missingAnswer = assistantMessage(3, "Missing teammate answer")
+    let reads = 0
+    installFetch((url, init) => {
+      if (init.method === "POST" && url.includes("/messages")) {
+        const body = JSON.parse(String(init.body ?? "{}")) as { text?: string }
+        return body.text === secondQuestion.content
+          ? sseResponse([
+              { type: "user", message: secondQuestion },
+              { type: "message", message: secondAnswer, conversation: conversationA },
+              { type: "done" },
+            ])
+          : sseResponse([
+              { type: "user", message: firstQuestion },
+              { type: "message", message: firstAnswer, conversation: conversationA },
+              { type: "done" },
+            ])
+      }
+      if (init.method === "GET" && url.startsWith(`/api/studio/conversations/${conversationA.id}`)) {
+        reads += 1
+        // The first turn's bridge fails silently and must not be forgotten.
+        if (reads === 1) return jsonResponse({ error: "unavailable" }, 503)
+        return jsonResponse({
+          conversation: conversationA,
+          messages: [missingQuestion, missingAnswer, firstQuestion, firstAnswer, secondQuestion, secondAnswer],
+          hasMore: false,
+        })
+      }
+      return jsonResponse({ error: "unavailable" }, 500)
+    })
+    render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id, initialMessages: [existing] })} />)
+    fireEvent.change(composer(), { target: { value: firstQuestion.content } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    await screen.findByText(firstAnswer.content)
+    // The gap read failed, so the existing recovery/check-response banner is
+    // shown immediately instead of silently dropping the hole.
+    expect(await screen.findByRole("alert")).toHaveTextContent(t.message.historyLoadFailed)
+    expect(screen.getByRole("button", { name: t.message.checkResponse })).toBeInTheDocument()
+    expect(screen.queryByText(missingAnswer.content)).not.toBeInTheDocument()
+
+    // A new send supersedes that pending read but must still fill the earliest
+    // hole; mark-before-await means it cannot be orphaned.
+    fireEvent.change(composer(), { target: { value: secondQuestion.content } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    await screen.findByText(missingAnswer.content)
+    expect(screen.getByText(secondAnswer.content)).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: t.thread.loadEarlier })).toBeNull()
+    expect(screen.queryByRole("button", { name: t.message.checkResponse })).toBeNull()
+    expect(reads).toBe(2)
+  })
+
+  it("keeps the draft when an aborted identical-text send matches another tab's turn", async () => {
+    const otherQuestion = userMessage(1, "Which task should I open?")
+    const otherAnswer = assistantMessage(2, "Open the first task.")
+    const ownQuestion = userMessage(3, "Show me the evidence.")
+    const ownAnswer = assistantMessage(4, "Evidence is attached.")
+    const identical = "Which task should I open?"
+    let posts = 0
+    installFetch((url, init) => {
+      if (init.method === "POST" && url.includes("/messages")) {
+        posts += 1
+        const body = JSON.parse(String(init.body ?? "{}")) as { text?: string }
+        if (body.text === identical) return Promise.reject(new TypeError("Connection lost after commit"))
+        return sseResponse([
+          { type: "user", message: ownQuestion },
+          { type: "message", message: ownAnswer, conversation: conversationA },
+          { type: "done" },
+        ])
+      }
+      if (init.method === "GET" && url.startsWith(`/api/studio/conversations/${conversationA.id}`)) {
+        return jsonResponse({
+          conversation: conversationA,
+          // The other tab already persisted the identical question and a reply;
+          // our aborted send produced no acknowledgement.
+          messages: [otherQuestion, otherAnswer, ownQuestion, ownAnswer, userMessage(5, identical), assistantMessage(6, "Other tab answer.")],
+          hasMore: false,
+        })
+      }
+      return jsonResponse({ error: "unavailable" }, 500)
+    })
+    render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id, initialMessages: [otherQuestion, otherAnswer] })} />)
+    fireEvent.change(composer(), { target: { value: ownQuestion.content } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    await screen.findByText(ownAnswer.content)
+
+    fireEvent.change(composer(), { target: { value: identical } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent(t.message.ambiguousRecovery)
+    expect(composer()).toHaveValue(identical)
+    expect(posts).toBe(2)
   })
 
   it("preserves a newer draft when checking an unacknowledged turn", async () => {
@@ -625,6 +823,60 @@ describe("StudioView recovery operations", () => {
 })
 
 describe("StudioView interrupted-stream navigation", () => {
+  it.each([{ status: "archived" }, { accessRole: "viewer" }] as const)("disables all starters for a read-only empty thread (%o)", overrides => {
+    installFetch(() => jsonResponse({ conversations: [] }))
+    render(<StudioView {...baseProps({ conversations: [{ ...conversationA, ...overrides }], activeConversationId: conversationA.id })} />)
+    expect(composer()).toBeDisabled()
+    for (const starter of screen.getByRole("list", { name: t.empty.eyebrow }).querySelectorAll("button")) {
+      expect(starter).toBeDisabled()
+      fireEvent.click(starter)
+    }
+    expect(fetchMock.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(0)
+  })
+
+  it("keeps an acknowledged question out of the send box and checks its own reply", async () => {
+    const first = userMessage(1, "Which supplier should I call?")
+    const other = userMessage(2, "When do we close?")
+    const answer = assistantMessage(3, "We close at six.")
+    let reads = 0
+    installFetch((url, init) => {
+      if (url.includes("/messages")) return sseResponse([{ type: "user", message: first }])
+      if (init.method === "GET" && url.startsWith(`/api/studio/conversations/${conversationA.id}`)) {
+        if (++reads === 1) return jsonResponse({ error: "unavailable" }, 503)
+        return jsonResponse({ conversation: conversationA, messages: [first, other, answer], hasMore: false })
+      }
+      return jsonResponse({ conversations: [] })
+    })
+    render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id })} />)
+    fireEvent.change(composer(), { target: { value: first.content } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    const check = await screen.findByRole("button", { name: t.message.checkResponse })
+    expect(composer()).toHaveValue("")
+    expect(screen.getByRole("button", { name: t.composer.send })).toBeDisabled()
+    fireEvent.click(check)
+    await screen.findByText(answer.content)
+    expect(screen.getByRole("alert")).toHaveTextContent(t.message.responsePending)
+  })
+
+  it("reads the intervening history when other turns fill the latest page", async () => {
+    const existing = assistantMessage(1, "Previously loaded answer")
+    const question = userMessage(2, "Which price list should I use?")
+    const answer = assistantMessage(3, "Use the current price list.")
+    const newer = Array.from({ length: 50 }, (_, i) => assistantMessage(i + 4, `Later message ${i}`))
+    installFetch(url => {
+      if (url.includes("/messages")) return sseResponse([{ type: "user", message: question }])
+      if (url.includes("beforeSeq=4")) return jsonResponse({ conversation: conversationA, messages: [existing, question, answer], hasMore: false })
+      return jsonResponse({ conversation: conversationA, messages: newer, hasMore: true })
+    })
+    render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id, initialMessages: [existing] })} />)
+    fireEvent.change(composer(), { target: { value: question.content } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    await screen.findByText(answer.content)
+    expect(screen.getByText(newer[49].content)).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: t.message.checkResponse })).toBeNull()
+    expect(screen.queryByRole("button", { name: t.thread.loadEarlier })).toBeNull()
+  })
+
   it("does not replace a selected discussion with late recovery from a stopped stream", async () => {
     const stream = controlledSse()
     let finishRecovery!: (response: Response) => void
@@ -729,4 +981,92 @@ describe("StudioView ??accessibility", () => {
     expect(composer()).toHaveAttribute("aria-describedby", "studio-composer-hint")
     expect(screen.getByRole("navigation", { name: t.rail.listLabel })).toBeInTheDocument()
   })
+})
+
+it.each(["editor", "viewer"] as const)("shows the shared chat without creator controls for a %s", accessRole => {
+  render(<StudioView {...baseProps({ conversations: [{ ...conversationB, accessRole, shared: true }] })} />)
+  expect(screen.getByRole("button", { name: conversationB.title })).toBeEnabled()
+  expect(screen.queryByRole("button", { name: `${t.rail.rename}: ${conversationB.title}` })).toBeNull()
+  expect(screen.queryByRole("button", { name: `${t.rail.archive}: ${conversationB.title}` })).toBeNull()
+})
+
+it("retains workspace-wide scope on the Tasks link and distinguishes participants", () => {
+  const initialMessages = [
+    { ...userMessage(1, "My question"), isOwn: true },
+    { ...userMessage(2, "A colleague's question"), isOwn: false },
+    assistantMessage(3, "View the tasks", [{ kind: "next_step", step: { kind: "open_actions" } }]),
+  ]
+  render(<StudioView {...baseProps({ activeConversationId: conversationA.id, conversations: [conversationA], locationSlug: "all", initialMessages })} />)
+  expect(screen.getByRole("article", { name: "You" })).toHaveTextContent("My question")
+  expect(screen.getByRole("article", { name: "Team member" })).toHaveTextContent("A colleague's question")
+  expect(screen.getByRole("link", { name: t.message.openAction })).toHaveAttribute("href", `/en/owner/${WORKSPACE_SLUG}/actions?location=all`)
+})
+
+it.each(["active", "archived"] as const)("ignores a pending %s detail after its conversation was archived", async status => {
+  let release!: (response: Response) => void
+  const pending = new Promise<Response>(resolve => { release = resolve })
+  installFetch((url, init) => {
+    if (url.includes(conversationB.id)) return init.method === "PATCH"
+      ? jsonResponse({ conversation: { ...conversationB, status: "archived" } }) : pending
+    return jsonResponse({ conversations: [] })
+  })
+  render(<StudioView {...baseProps({ activeConversationId: conversationA.id, conversations: [conversationA, conversationB] })} />)
+  fireEvent.click(screen.getByRole("button", { name: conversationB.title }))
+  fireEvent.click(screen.getByRole("button", { name: `${t.rail.archive}: ${conversationB.title}` }))
+  await waitFor(() => expect(screen.queryByRole("button", { name: conversationB.title })).toBeNull())
+  await act(async () => release(jsonResponse({ conversation: { ...conversationB, status }, messages: [userMessage(1, "Stale message", conversationB)], hasMore: false })))
+  expect(screen.queryByText("Stale message")).toBeNull()
+  expect(within(screen.getByRole("navigation", { name: t.rail.listLabel })).getByRole("button", { name: conversationA.title })).toHaveAttribute("aria-current", "page")
+  expect(composer()).toBeEnabled()
+})
+
+
+it.each(["new", "select", "location"] as const)("clears attached evidence on %s", async navigation => {
+  const current = { ...conversationA, locationId: "loc-1" }
+  const next = { ...conversationB, locationId: "loc-1" }
+  installFetch(url => {
+    if (url.includes("/documents?")) return jsonResponse({ versions: [{ id: "menu", title: "Old menu", truncated: false }] })
+    if (url.includes("/search?")) return jsonResponse({ records: [] })
+    if (url.includes(next.id)) return jsonResponse({ conversation: next, messages: [], hasMore: false })
+    return jsonResponse({ conversations: [] })
+  })
+  render(<StudioView {...baseProps({ locationSlug: "yik-yam", conversations: [current, next], activeConversationId: current.id })} />)
+  fireEvent.click(screen.getByRole("button", { name: t.evidence.title }))
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Old menu" }))
+  expect(screen.getByRole("button", { name: `${t.evidence.remove}: Old menu` })).toBeInTheDocument()
+  if (navigation === "new") fireEvent.click(screen.getAllByRole("button", { name: t.header.newChat })[0])
+  if (navigation === "select") fireEvent.click(screen.getByRole("button", { name: next.title }))
+  if (navigation === "location") fireEvent.change(screen.getByRole("combobox", { name: t.context.location }), { target: { value: "all" } })
+  await waitFor(() => expect(screen.queryByRole("button", { name: `${t.evidence.remove}: Old menu` })).toBeNull())
+})
+
+it("clears old rail rows and retries a failed location list even after starting a new chat", async () => {
+  let reads = 0
+  installFetch(() => ++reads === 1 ? jsonResponse({ error: "unavailable" }, 503) : jsonResponse({ conversations: [conversationB] }))
+  render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id })} />)
+  fireEvent.change(screen.getByRole("combobox", { name: t.context.location }), { target: { value: "yik-yam" } })
+  expect(screen.queryByRole("navigation", { name: t.rail.listLabel })).toBeNull()
+  const retry = await screen.findByRole("button", { name: t.message.retry })
+  fireEvent.click(screen.getAllByRole("button", { name: t.header.newChat })[0])
+  fireEvent.click(retry)
+  const rail = await screen.findByRole("navigation", { name: t.rail.listLabel })
+  expect(within(rail).getByRole("button", { name: conversationB.title })).toBeInTheDocument()
+  expect(within(rail).queryByRole("button", { name: conversationA.title })).toBeNull()
+  expect(reads).toBe(2)
+})
+
+it("keeps a delayed rename out of the newly selected location", async () => {
+  let finishRename!: (response: Response) => void
+  const rename = new Promise<Response>(resolve => { finishRename = resolve })
+  installFetch((_url, init) => init.method === "PATCH" ? rename : jsonResponse({ conversations: [conversationB] }))
+  render(<StudioView {...baseProps({ conversations: [conversationA] })} />)
+  fireEvent.click(screen.getByRole("button", { name: `${t.rail.rename}: ${conversationA.title}` }))
+  fireEvent.change(screen.getByRole("textbox", { name: t.rail.rename }), { target: { value: "Renamed earlier chat" } })
+  fireEvent.click(screen.getByRole("button", { name: t.rail.rename }))
+  fireEvent.change(screen.getByRole("combobox", { name: t.context.location }), { target: { value: "yik-yam" } })
+  await screen.findByRole("button", { name: conversationB.title })
+  await act(async () => finishRename(jsonResponse({ conversation: { ...conversationA, title: "Renamed earlier chat" } })))
+  const rail = screen.getByRole("navigation", { name: t.rail.listLabel })
+  expect(within(rail).queryByRole("button", { name: "Renamed earlier chat" })).toBeNull()
+  expect(within(rail).getByRole("button", { name: conversationB.title })).toBeInTheDocument()
 })

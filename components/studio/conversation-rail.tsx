@@ -177,7 +177,7 @@ export function StudioConversationRail({
                 {group.items.map((conversation) => {
                   const active = conversation.id === activeId
                   const title = studioConversationLabel(t, conversation.title)
-                  if (editing?.id === conversation.id) {
+                  if (conversation.accessRole === "owner" && editing?.id === conversation.id) {
                     return (
                       <li key={conversation.id} className="studio-rail-item is-editing">
                         <form
@@ -226,7 +226,7 @@ export function StudioConversationRail({
                         <MessagesSquare aria-hidden="true" />
                         <span>{title}</span>
                       </button>
-                      <span className="studio-rail-item-actions">
+                      {conversation.accessRole === "owner" && <span className="studio-rail-item-actions">
                         <button
                           type="button"
                           className="studio-icon-button"
@@ -250,7 +250,7 @@ export function StudioConversationRail({
                         >
                           <Archive aria-hidden="true" />
                         </button>
-                      </span>
+                      </span>}
                     </li>
                   )
                 })}

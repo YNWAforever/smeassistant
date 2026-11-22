@@ -92,7 +92,14 @@ function ScopedConversation({ locale, timezone, workspaceSlug, workspaceName, lo
   const [bulkImportDone, setBulkImportDone] = useState(false);
   // Server-first workbench: persistent discussions are primary; browser-only
   // notes stay available behind an explicit reveal (and via ?thread= links).
+  const [importedPersistent, setImportedPersistent] = useState<NonNullable<ConversationViewProps["studioConversations"]>>([]);
   const [legacyOpen, setLegacyOpen] = useState(Boolean(initialThreadId));
+  const serverConversations = studioConversations ?? [];
+  const serverIds = new Set(serverConversations.map(row => row.id));
+  const optimisticOnly = importedPersistent.filter(row => !serverIds.has(row.id));
+  // Retire acknowledged imports so a later archive or page change cannot restore their old links.
+  if (optimisticOnly.length < importedPersistent.length) setImportedPersistent(optimisticOnly);
+  const persistentConversations = [...optimisticOnly, ...serverConversations];
   const showLocal = !studioEnabled || legacyOpen;
   const [category, setCategory] = useState<ConversationCategory>("all");
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -101,6 +108,7 @@ function ScopedConversation({ locale, timezone, workspaceSlug, workspaceName, lo
   const [lastThreadParam, setLastThreadParam] = useState(initialThreadId);
   if (lastThreadParam !== initialThreadId) {
     setLastThreadParam(initialThreadId);
+    if (initialThreadId) setLegacyOpen(true);
     if (selectedId !== initialThreadId) { setSelectedId(initialThreadId); setComposer(""); setSaved(false); }
   }
   const selected = local.threads.find(thread => thread.id === selectedId);
@@ -200,6 +208,7 @@ function ScopedConversation({ locale, timezone, workspaceSlug, workspaceName, lo
       const saved = saveConversationImports(window.localStorage, scope, entries);
       if (saved) setImports(saved);
     } catch { /* mapping is best-effort */ }
+    setImportedPersistent(current => [...result.data.conversations, ...current.filter(row => !result.data.conversations.some(imported => imported.id === row.id))]);
     setBulkImportDone(true);
   }
   function citeDocument(id: string) {
@@ -285,7 +294,7 @@ function ScopedConversation({ locale, timezone, workspaceSlug, workspaceName, lo
           </div></div>
           {bulkImportError && <p role="alert">{d.importAllFailed}</p>}
           {bulkImportDone && <p role="status">{d.importAllDone}</p>}
-          {studioConversations?.length ? <ul>{studioConversations.map(conversation => <li key={conversation.id}><MessagesSquare aria-hidden="true" /><Link href={`${base}/conversation?chat=${encodeURIComponent(conversation.id)}&${locationQuery}`}><span>{conversation.title || studioText(locale).rail.untitled}</span><small><time dateTime={conversation.lastMessageAt}>{formatDateTime(conversation.lastMessageAt, locale, timezone)}</time></small></Link><ArrowRight aria-hidden="true" /></li>)}</ul> : <p className="conversation-empty">{d.persistentEmpty}</p>}
+          {persistentConversations.length ? <ul>{persistentConversations.map(conversation => <li key={conversation.id}><MessagesSquare aria-hidden="true" /><Link href={`${base}/conversation?chat=${encodeURIComponent(conversation.id)}&${locationQuery}`}><span>{conversation.title || studioText(locale).rail.untitled}</span><small><time dateTime={conversation.lastMessageAt}>{formatDateTime(conversation.lastMessageAt, locale, timezone)}</time></small></Link><ArrowRight aria-hidden="true" /></li>)}</ul> : <p className="conversation-empty">{d.persistentEmpty}</p>}
         </section>}
         {studioEnabled && !legacyOpen ? (
           <section id="conversation-recent" className="conversation-threads conversation-legacy" aria-label={d.legacyNotes}>

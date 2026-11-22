@@ -6,7 +6,7 @@ import type { StudioMessage } from "./types";
 const CONVERSATION = { id: "c1", title: "Review replies first", createdAt: "2026-11-09T00:00:00Z", lastMessageAt: "2026-11-09T00:05:00Z" };
 
 function message(overrides: Partial<StudioMessage>): StudioMessage {
-  return { id: "m1", conversationId: "c1", seq: 1, role: "user", content: "", parts: [], intent: null, createdAt: "2026-11-09T00:00:00Z", ...overrides };
+  return { id: "m1", conversationId: "c1", seq: 1, role: "user", isOwn: true, content: "", parts: [], intent: null, createdAt: "2026-11-09T00:00:00Z", ...overrides };
 }
 
 describe("studioTranscriptMarkdown", () => {
@@ -16,6 +16,7 @@ describe("studioTranscriptMarkdown", () => {
       conversation: CONVERSATION,
       messages: [
         message({ content: "What should I do first?" }),
+        message({ id: "colleague", isOwn: false, content: "I will review it." }),
         message({
           id: "m2",
           seq: 2,
@@ -31,7 +32,8 @@ describe("studioTranscriptMarkdown", () => {
     });
     expect(markdown).toContain("# Review replies first");
     expect(markdown).toContain("Drafts stay drafts");
-    expect(markdown).toContain("## You");
+    expect(markdown).toContain("## You\n\nWhat should I do first?");
+    expect(markdown).toContain("## Team member\n\nI will review it.");
     expect(markdown).toContain("## Kinnso");
     expect(markdown).toContain("What should I do first?");
     expect(markdown).toContain("Start with the unanswered reviews.");

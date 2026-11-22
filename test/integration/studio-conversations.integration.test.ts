@@ -282,6 +282,13 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Conversation Studio persis
     });
     expect(appended.message).toMatchObject({ conversation_id: conversation.id, role: "user", content: "Continuing the shared plan." });
 
+    expect(toStudioConversation(appended.conversation)).toMatchObject({ id: conversation.id, title: "Continuing the shared plan.", accessRole: "editor" });
+    expect(appended.conversation.last_message_at > conversation.last_message_at).toBe(true);
+    expect(toStudioMessage(appended.message, teammateId).isOwn).toBe(true);
+    expect(toStudioMessage(appended.message, actorId).isOwn).toBe(false);
+    const reply = await repo.appendMessage({ workspaceId, actorId: teammateId, conversationId: conversation.id, role: "assistant", content: "Here is the plan.", parts: [] });
+    expect(toStudioConversation(reply.conversation)).toMatchObject({ id: conversation.id, accessRole: "editor", lastMessageAt: reply.conversation.last_message_at });
+
     // Re-share as viewer: readable, not writable.
     await repo.addConversationMember({ workspaceId, actorId, conversationId: conversation.id, userId: teammateId, role: "viewer" });
     await expect(repo.appendMessage({

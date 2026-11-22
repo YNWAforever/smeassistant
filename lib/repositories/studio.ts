@@ -13,6 +13,7 @@ import { withTransaction } from "../db/transaction";
 import {
   STUDIO_CONVERSATION_PAGE,
   STUDIO_MESSAGE_MAX,
+  STUDIO_MAX_PAGE_SIZE,
   STUDIO_MESSAGE_PAGE,
   STUDIO_TITLE_MAX,
   type StudioArtifactPart,
@@ -259,7 +260,6 @@ export type StudioAppendMessageResult = {
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_CONVERSATION_LIMIT = 100;
-const MAX_MESSAGE_LIMIT = 200;
 
 const ISO_UTC = (column: string): string =>
   `to_char(${column} AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
@@ -553,11 +553,12 @@ export function toStudioConversation(row: StudioConversationRow): StudioConversa
 }
 
 /** Map a persisted message row to the wire contract, validating its parts. */
-export function toStudioMessage(row: StudioMessageRow): StudioMessage {
+export function toStudioMessage(row: StudioMessageRow, readerId?: string): StudioMessage {
   return {
     id: row.id,
     conversationId: row.conversation_id,
     seq: row.seq,
+    ...(row.role === "user" && readerId ? { isOwn: row.author_id === readerId } : {}),
     role: row.role === "assistant" ? "assistant" : "user",
     content: row.content,
     parts: parseStudioParts(row.parts),
@@ -892,7 +893,7 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
      */
     listMessages(input: StudioListMessagesInput): Promise<StudioMessageRow[]> {
       if (!isUuid(input.conversationId)) return Promise.resolve([]);
-      const limit = boundedLimit(input.limit, STUDIO_MESSAGE_PAGE, MAX_MESSAGE_LIMIT);
+      const limit = boundedLimit(input.limit, STUDIO_MESSAGE_PAGE, STUDIO_MAX_PAGE_SIZE + 1);
       const beforeSeq =
         typeof input.beforeSeq === "number" && Number.isInteger(input.beforeSeq) && input.beforeSeq > 0
           ? input.beforeSeq
@@ -980,6 +981,7 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
               ],
             )
           ).rows[0];
+          // The locked row identifies the creator even when an editor authored this turn.
           const updated = (
             await tx.query<StudioConversationRow>(
               `UPDATE studio_conversations
@@ -987,7 +989,7 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
                    title=CASE WHEN title='' AND $4::text<>'' THEN $4::text ELSE title END
                WHERE id=$1 AND workspace_id=$2 AND created_by=$3
                RETURNING ${conversationColumns()}`,
-              [input.conversationId, input.workspaceId, input.actorId, title],
+              [input.conversationId, input.workspaceId, conversation.created_by, title],
             )
           ).rows[0];
           return { message, conversation: { ...updated, access_role: conversation.access_role } };

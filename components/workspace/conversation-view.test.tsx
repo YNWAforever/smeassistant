@@ -218,3 +218,26 @@ it("flushes all pending local thread changes when a later write succeeds", async
   expect(await screen.findByRole("button", { name: "Pending first thread" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Persisted second thread" })).toBeInTheDocument();
 });
+
+it("reveals the target note when a same-scope navigation adds a thread", async () => {
+  const time = "2026-11-09T00:00:00Z";
+  writeConversationThreads(localStorage, props.scope, [{ id: "t1", title: "Target", notes: ["Target note"], actionIds: [], createdAt: time, updatedAt: time }]);
+  const view = render(<ConversationView {...props} studioEnabled />);
+  expect(screen.queryByText("Target note")).toBeNull();
+  view.rerender(<ConversationView {...props} studioEnabled initialThreadId="t1" />);
+  expect(await screen.findByText("Target note", { selector: ".conversation-note" })).toBeVisible();
+});
+
+it("retires an imported chat after the server has acknowledged it", async () => {
+  const time = "2026-11-09T00:00:00Z";
+  const chat = { id: "cccccccc-1111-4111-8111-111111111111", title: "Imported chat", status: "active", locationId: null, createdAt: time, updatedAt: time, lastMessageAt: time, accessRole: "owner", shared: false };
+  writeConversationThreads(localStorage, props.scope, [{ id: "t1", title: chat.title, notes: ["Note"], actionIds: [], createdAt: time, updatedAt: time }]);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ conversations: [chat], messageCount: 1 }, { status: 201 })));
+  const view = render(<ConversationView {...props} studioEnabled studioConversations={[]} />);
+  fireEvent.click(await screen.findByRole("button", { name: /Import all to Kinnso/ }));
+  expect(await screen.findByRole("link", { name: /Imported chat/ })).toBeVisible();
+  view.rerender(<ConversationView {...props} studioEnabled studioConversations={[{ ...chat, title: "Renamed chat" }]} />);
+  expect(screen.getByRole("link", { name: /Renamed chat/ })).toBeVisible();
+  view.rerender(<ConversationView {...props} studioEnabled studioConversations={[]} />);
+  expect(screen.queryByRole("link", { name: /Imported chat|Renamed chat/ })).toBeNull();
+});
