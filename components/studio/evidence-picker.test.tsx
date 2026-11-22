@@ -89,7 +89,7 @@ describe("StudioEvidencePicker", () => {
     fireEvent.click(screen.getByRole("button", { name: /Evidence/ }));
     expect(await screen.findByText("Shop facts.pdf")).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "Shop facts.pdf" })).toBeDisabled();
-    await waitFor(() => expect(screen.getByText("Up to 5 items")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Up to 5 items, including up to 3 search briefs/)).toBeInTheDocument());
   });
 
   it("cannot open until a single location is selected", () => {
@@ -137,4 +137,17 @@ describe("StudioEvidencePicker", () => {
     expect(screen.queryByRole("button", { name: "Upload document" })).toBeNull();
     expect(screen.queryByLabelText("Upload document")).toBeNull();
   });
+});
+
+it("stops at three search briefs while allowing a document and removal", async () => {
+  const selected = ["one", "two", "three"].map(id => ({ source: "search_brief" as const, searchBriefId: id, title: id, truncated: false }));
+  const onChange = vi.fn();
+  const view = render(<StudioEvidencePicker locale="en" workspaceId="workspace-1" locationId={LOCATION} selected={selected} onChange={onChange} />);
+  fireEvent.click(screen.getByRole("button", { name: /Evidence/ }));
+  expect(await screen.findByRole("checkbox", { name: "Review queries" })).toBeDisabled();
+  expect(screen.getByRole("checkbox", { name: "Shop facts.pdf" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Remove: one" }));
+  expect(onChange).toHaveBeenCalledWith(selected.slice(1));
+  view.rerender(<StudioEvidencePicker locale="en" workspaceId="workspace-1" locationId={LOCATION} selected={selected.slice(1)} onChange={onChange} />);
+  expect(screen.getByRole("checkbox", { name: "Review queries" })).toBeEnabled();
 });

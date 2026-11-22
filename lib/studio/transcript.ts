@@ -1,5 +1,5 @@
 import type { PrototypeLocale } from "@/lib/copy";
-import { studioText } from "./copy";
+import { studioMessageAuthor, studioText } from "./copy";
 import type { StudioConversation, StudioMessage } from "./types";
 
 /**
@@ -24,7 +24,7 @@ export function studioTranscriptMarkdown(input: {
     "",
   ];
   for (const message of input.messages) {
-    const who = message.role === "user" ? t.message.you : t.message.assistant;
+    const who = studioMessageAuthor(t, message);
     lines.push(`## ${who}`, "");
     if (message.content.trim()) lines.push(message.content.trim(), "");
     for (const part of message.parts) {

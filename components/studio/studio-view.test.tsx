@@ -730,3 +730,40 @@ describe("StudioView ??accessibility", () => {
     expect(screen.getByRole("navigation", { name: t.rail.listLabel })).toBeInTheDocument()
   })
 })
+
+it.each(["editor", "viewer"] as const)("shows the shared chat without creator controls for a %s", accessRole => {
+  render(<StudioView {...baseProps({ conversations: [{ ...conversationB, accessRole, shared: true }] })} />)
+  expect(screen.getByRole("button", { name: conversationB.title })).toBeEnabled()
+  expect(screen.queryByRole("button", { name: `${t.rail.rename}: ${conversationB.title}` })).toBeNull()
+  expect(screen.queryByRole("button", { name: `${t.rail.archive}: ${conversationB.title}` })).toBeNull()
+})
+
+it("retains workspace-wide scope on the Tasks link and distinguishes participants", () => {
+  const initialMessages = [
+    { ...userMessage(1, "My question"), isOwn: true },
+    { ...userMessage(2, "A colleague's question"), isOwn: false },
+    assistantMessage(3, "View the tasks", [{ kind: "next_step", step: { kind: "open_actions" } }]),
+  ]
+  render(<StudioView {...baseProps({ activeConversationId: conversationA.id, conversations: [conversationA], locationSlug: "all", initialMessages })} />)
+  expect(screen.getByRole("article", { name: "You" })).toHaveTextContent("My question")
+  expect(screen.getByRole("article", { name: "Team member" })).toHaveTextContent("A colleague's question")
+  expect(screen.getByRole("link", { name: t.message.openAction })).toHaveAttribute("href", `/en/owner/${WORKSPACE_SLUG}/actions?location=all`)
+})
+
+it("ignores a pending selection when its conversation was archived", async () => {
+  let release!: (response: Response) => void
+  const pending = new Promise<Response>(resolve => { release = resolve })
+  installFetch((url, init) => {
+    if (url.includes(conversationB.id)) return init.method === "PATCH"
+      ? jsonResponse({ conversation: { ...conversationB, status: "archived" } }) : pending
+    return jsonResponse({ conversations: [] })
+  })
+  render(<StudioView {...baseProps({ activeConversationId: conversationA.id, conversations: [conversationA, conversationB] })} />)
+  fireEvent.click(screen.getByRole("button", { name: conversationB.title }))
+  fireEvent.click(screen.getByRole("button", { name: `${t.rail.archive}: ${conversationB.title}` }))
+  await waitFor(() => expect(screen.queryByRole("button", { name: conversationB.title })).toBeNull())
+  await act(async () => release(jsonResponse({ conversation: conversationB, messages: [userMessage(1, "Stale message", conversationB)], hasMore: false })))
+  expect(screen.queryByText("Stale message")).toBeNull()
+  expect(within(screen.getByRole("navigation", { name: t.rail.listLabel })).getByRole("button", { name: conversationA.title })).toHaveAttribute("aria-current", "page")
+  expect(composer()).toBeEnabled()
+})

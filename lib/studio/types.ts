@@ -29,6 +29,8 @@ export const STUDIO_TITLE_MAX = 80
 export const STUDIO_CONVERSATION_PAGE = 40
 /** How many messages a conversation read returns by default. */
 export const STUDIO_MESSAGE_PAGE = 50
+export const STUDIO_MAX_PAGE_SIZE = 200
+export const STUDIO_MAX_SEARCH_BRIEFS = 3
 /** History the model sees, newest last. */
 export const STUDIO_HISTORY_TURNS = 20
 /** Maximum evidence chips a single assistant message carries. */
@@ -143,6 +145,8 @@ export type StudioMessage = {
   conversationId: string
   seq: number
   role: StudioMessageRole
+  /** Relative to the reader of this history or stream. */
+  isOwn?: boolean
   content: string
   parts: StudioMessagePart[]
   /** The assistant intent behind this message, when it was not a plain answer. */

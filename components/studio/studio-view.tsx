@@ -148,6 +148,7 @@ export function StudioView({
   const moreSummaryRef = useRef<HTMLElement>(null)
   // Every navigation or new turn owns its asynchronous results. A stopped
   // request may still settle after the owner starts another discussion.
+  const archivedConversationIds = useRef(new Set<string>())
   const operationRef = useRef(0)
 
   function beginOperation() {
@@ -202,7 +203,8 @@ export function StudioView({
       if (next.chat) url.searchParams.set("chat", next.chat)
       else url.searchParams.delete("chat")
     }
-    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}`)
+    // Let the App Router synchronize the new query with its navigation state.
+    window.history.replaceState(null, "", `${url.pathname}${url.search}`)
   }
 
   async function reconcile(recovery: Recovery, operation: number) {
@@ -397,6 +399,7 @@ export function StudioView({
     const result = await readStudioConversation(workspaceId, conversationId)
     if (operation !== operationRef.current) return
     setLoadingConversation(false)
+    if (archivedConversationIds.current.has(conversationId) && (!result.ok || result.data.conversation.status !== "archived")) return
     if (!result.ok) {
       restoreTurnFocus()
       setRetryIntent({ kind: "select", conversationId })
@@ -449,7 +452,7 @@ export function StudioView({
     setRailOpen(false)
     const scopedId = locations.find((location) => location.slug === slug)?.id ?? null
     void listStudioConversations(workspaceId, scopedId).then((result) => {
-      if (operation === operationRef.current && result.ok) setConversations(result.data)
+      if (operation === operationRef.current && result.ok) setConversations(result.data.filter(row => !archivedConversationIds.current.has(row.id)))
     })
   }
 
@@ -457,13 +460,14 @@ export function StudioView({
     if (streaming || sending) return
     const operation = operationRef.current
     const result = await archiveStudioConversation(workspaceId, conversationId)
-    if (operation !== operationRef.current) return
     if (!result.ok) {
+      if (operation !== operationRef.current) return
       setRetryIntent({ kind: "archive", conversationId })
       setError({ code: result.code, message: studioErrorText(t, result.code), retryable: isRetryableStudioFailure(result.code) })
       return
     }
-    setConversations((current) => mergeConversation(current, result.data))
+    archivedConversationIds.current.add(conversationId)
+    setConversations((current) => current.map(row => row.id === conversationId ? result.data : row))
   }
 
   async function renameConversation(conversationId: string, title: string): Promise<boolean> {
@@ -505,7 +509,7 @@ export function StudioView({
       <div className="studio-layout">
         <StudioConversationRail
           locale={locale}
-          conversations={conversations}
+          conversations={conversations.filter(row => row.status !== "archived" || row.id === activeId)}
           activeId={activeId}
           disabled={streaming || sending}
           open={railOpen}

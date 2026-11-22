@@ -84,6 +84,7 @@ export type StudioCopy = {
   }
   status: { reading: string; thinking: string; drafting: string; finishing: string }
   message: {
+    participant: string
     you: string
     assistant: string
     copy: string
@@ -200,7 +201,7 @@ const en: StudioCopy = {
     loading: "Loading evidence…",
     failed: "Could not load evidence.",
     remove: "Remove",
-    limit: "Up to 5 items",
+    limit: "Up to 5 items, including up to 3 search briefs",
     documents: "Documents",
     briefs: "Search briefs",
     upload: "Upload document",
@@ -287,6 +288,7 @@ const en: StudioCopy = {
     finishing: "Saving the answer…",
   },
   message: {
+    participant: "Team member",
     you: "You",
     assistant: "Kinnso",
     copy: "Copy text",
@@ -378,7 +380,7 @@ const zhHK: StudioCopy = {
     loading: "載入證據中…",
     failed: "未能載入證據。",
     remove: "移除",
-    limit: "最多 5 項",
+    limit: "最多 5 項，其中搜尋摘要最多 3 項",
     documents: "文件",
     briefs: "搜尋簡報",
     upload: "上載文件",
@@ -465,6 +467,7 @@ const zhHK: StudioCopy = {
     finishing: "正在儲存回答…",
   },
   message: {
+    participant: "團隊成員",
     you: "你",
     assistant: "Kinnso",
     copy: "複製文字",
@@ -556,7 +559,7 @@ const zhTW: StudioCopy = {
     loading: "載入證據中…",
     failed: "未能載入證據。",
     remove: "移除",
-    limit: "最多 5 項",
+    limit: "最多 5 項，其中搜尋摘要最多 3 項",
     documents: "文件",
     briefs: "搜尋簡報",
     upload: "上傳文件",
@@ -643,6 +646,7 @@ const zhTW: StudioCopy = {
     finishing: "正在儲存回答…",
   },
   message: {
+    participant: "團隊成員",
     you: "你",
     assistant: "Kinnso",
     copy: "複製文字",
@@ -712,6 +716,11 @@ export const studioCopy: Readonly<Record<PrototypeLocale, StudioCopy>> = Object.
   "zh-HK": zhHK,
   "zh-TW": zhTW,
 })
+
+export function studioMessageAuthor(copy: StudioCopy, message: { role: "assistant" | "user"; isOwn?: boolean }): string {
+  if (message.role === "assistant") return copy.message.assistant
+  return message.isOwn ? copy.message.you : copy.message.participant
+}
 
 /** The single copy lookup used by every Studio module. */
 export function studioText(locale: PrototypeLocale): StudioCopy {

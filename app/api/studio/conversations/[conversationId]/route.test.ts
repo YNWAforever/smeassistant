@@ -127,6 +127,16 @@ describe("GET /api/studio/conversations/[id]", () => {
     });
   });
 
+  it.each([200, 201])("reads the sentinel at the maximum page size with %i messages", async count => {
+    const rows = Array.from({ length: count }, (_, i) => message(i + 1));
+    mocks.listMessages.mockImplementation(async ({ limit }) => rows.slice(-limit));
+    const response = await detail(`workspaceId=${WORKSPACE_ID}&limit=200`);
+    const body = await response.json();
+    expect(body.messages).toHaveLength(200);
+    expect(body.messages[0].seq).toBe(count - 199);
+    expect(body.hasMore).toBe(count === 201);
+  });
+
   it("reports hasMore and keeps the newest page when the window is exceeded", async () => {
     mocks.listMessages.mockResolvedValue([message(1), message(2), message(3)]);
     const res = await detail(`workspaceId=${WORKSPACE_ID}&limit=2&beforeSeq=9`);

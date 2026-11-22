@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react"
 
 import type { PrototypeLocale } from "@/lib/copy"
 import { nextStepHref } from "@/lib/assistant/next-step"
-import { studioText } from "@/lib/studio/copy"
+import { studioMessageAuthor, studioText } from "@/lib/studio/copy"
 import type { StudioArtifactPart, StudioCitationPart, StudioEvidencePart, StudioMessage, StudioMessagePart, StudioNextStepPart, StudioTextPart } from "@/lib/studio/types"
 import type { EvidenceReference } from "@/lib/pocket-assistant/contracts"
 
@@ -80,6 +80,7 @@ export function StudioMessageBubble({
   pending?: boolean
 }) {
   const t = studioText(locale)
+  const author = studioMessageAuthor(t, message)
   const isUser = message.role === "user"
   const basePath = `/${locale}/owner/${workspaceSlug}`
 
@@ -113,7 +114,7 @@ export function StudioMessageBubble({
     }
     const step = nextStepPart(part)
     if (step) {
-      const href = nextStepHref(basePath, step.step, locationSlug === "all" ? undefined : locationSlug)
+      const href = nextStepHref(basePath, step.step, locationSlug)
       if (href) {
         const label = step.step.kind === "review_version" ? t.message.reviewVersion : t.message.openAction
         nextSteps.push(
@@ -136,10 +137,10 @@ export function StudioMessageBubble({
       className={`studio-message ${isUser ? "studio-message-user" : "studio-message-assistant"}`}
       data-message-id={message.id}
       data-pending={pending ? "true" : undefined}
-      aria-label={isUser ? t.message.you : t.message.assistant}
+      aria-label={author}
     >
       <header className="studio-message-head">
-        <span className="studio-message-role">{isUser ? t.message.you : t.message.assistant}</span>
+        <span className="studio-message-role">{author}</span>
         {!isUser && plainText.trim().length > 0 && <CopyButton locale={locale} text={plainText} />}
       </header>
       <div className="studio-message-parts">

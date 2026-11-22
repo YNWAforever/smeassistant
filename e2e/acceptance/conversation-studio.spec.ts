@@ -608,6 +608,33 @@ test.describe("Conversation Studio", () => {
     expect(new URL(page.url()).searchParams.get("chat")).toMatch(/^[a-f0-9-]{36}$/);
   });
 
+  test("shared editor receives the completed answer without reloading", async ({ page, merchant, environment }) => {
+    await signIn(page, environment, merchant, "owner");
+    const created = await page.request.post("/api/studio/conversations", {
+      data: { workspaceId: merchant.workspaceId, locationId: merchant.otherLocationId },
+    });
+    expect(created.status()).toBe(201);
+    const { conversation } = await created.json();
+    const editorId = sql(environment.db, `update workspace_members set user_id=(select id from app_users where email='${merchant.emails.manager}'), accepted_at=now() where workspace_id='${merchant.workspaceId}' and email='${merchant.emails.manager}' returning user_id;`);
+    const shared = await page.request.post(`/api/studio/conversations/${conversation.id}/members`, {
+      data: { workspaceId: merchant.workspaceId, userId: editorId, role: "editor" },
+    });
+    expect(shared.status()).toBe(201);
+    expect((await page.request.post("/api/auth/sign-out")).status()).toBe(200);
+    await signIn(page, environment, merchant, "manager");
+    await page.goto(`/en/owner/${merchant.slug}/conversation?location=other&chat=${conversation.id}`);
+    await waitForHydration(page);
+    await setModelScript(environment);
+    const copy = studioText("en");
+    await page.getByLabel(copy.composer.label).fill("What should we review?");
+    await page.getByRole("button", { name: copy.composer.send, exact: true }).click();
+    await expect(page.locator('.studio-message-assistant:not([data-pending="true"])')).toContainText(ANSWER, { timeout: 90_000 });
+    await expect(page.getByRole("article", { name: copy.message.you, exact: true })).toContainText("What should we review?");
+    const history = await page.request.get(`/api/studio/conversations/${conversation.id}?workspaceId=${merchant.workspaceId}`);
+    expect(history.status()).toBe(200);
+    expect((await history.json()).messages).toEqual(expect.arrayContaining([expect.objectContaining({ role: "assistant", content: ANSWER })]));
+  });
+
   test("shares a conversation with an accepted teammate and enforces viewer read-only", async ({ page, merchant, environment }) => {
     await setModelScript(environment);
     await signIn(page, environment, merchant, "owner");

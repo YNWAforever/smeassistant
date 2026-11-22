@@ -143,7 +143,7 @@ export default async function StudioPage(props: OwnerPageProps) {
       limit: STUDIO_MESSAGE_PAGE + 1,
     });
     hasMore = rows.length > STUDIO_MESSAGE_PAGE;
-    messages = (hasMore ? rows.slice(rows.length - STUDIO_MESSAGE_PAGE) : rows).map(toStudioMessage);
+    messages = (hasMore ? rows.slice(rows.length - STUDIO_MESSAGE_PAGE) : rows).map((row) => toStudioMessage(row, actorId));
   }
 
   // Contextual owner links use an allowlisted `?ask=` key, never free text.

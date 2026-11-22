@@ -6,7 +6,7 @@ import { useEffect, useId, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import type { PrototypeLocale } from "@/lib/copy"
 import { studioText } from "@/lib/studio/copy"
-import type { StudioCitationRef } from "@/lib/studio/types"
+import { STUDIO_MAX_SEARCH_BRIEFS, type StudioCitationRef } from "@/lib/studio/types"
 
 type DocumentWire = { id: string; title: string; truncated: boolean }
 type BriefWire = {
@@ -61,6 +61,7 @@ export function StudioEvidencePicker({
   const fileInput = useRef<HTMLInputElement>(null)
   const panelId = useId()
   const atLimit = selected.length >= 5
+  const briefLimit = selected.filter(ref => ref.source === "search_brief").length >= STUDIO_MAX_SEARCH_BRIEFS
 
   const loading = open && locationId !== null && loadedLocation !== locationId && failedLocation !== locationId
   const failed = locationId !== null && failedLocation === locationId
@@ -107,7 +108,7 @@ export function StudioEvidencePicker({
       onChange(selected.filter((item) => refKey(item) !== key))
       return
     }
-    if (atLimit) return
+    if (atLimit || (ref.source === "search_brief" && briefLimit)) return
     onChange([...selected, ref])
   }
 
@@ -260,7 +261,7 @@ export function StudioEvidencePicker({
                   return (
                     <li key={brief.id}>
                       <label>
-                        <input type="checkbox" checked={isSelected(ref)} onChange={() => toggle(ref)} disabled={disabled || (atLimit && !isSelected(ref))} />
+                        <input type="checkbox" checked={isSelected(ref)} onChange={() => toggle(ref)} disabled={disabled || ((atLimit || briefLimit) && !isSelected(ref))} />
                         <span>{brief.title}</span>
                       </label>
                     </li>

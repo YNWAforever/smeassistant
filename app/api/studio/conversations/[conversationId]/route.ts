@@ -2,7 +2,7 @@ import { authorizeWorkspaceRequest } from "@/lib/auth";
 import { studioRepository, toStudioConversation, toStudioMessage } from "@/lib/repositories/studio";
 import { authorizationOrUnavailable } from "@/lib/security/authorization-boundary";
 import { conversationStudioEnabled } from "@/lib/studio/flag";
-import { STUDIO_MESSAGE_PAGE, STUDIO_TITLE_MAX, studioConversationStatuses, type StudioConversationStatus } from "@/lib/studio/types";
+import { STUDIO_MAX_PAGE_SIZE, STUDIO_MESSAGE_PAGE, STUDIO_TITLE_MAX, studioConversationStatuses, type StudioConversationStatus } from "@/lib/studio/types";
 import {
   authFailure,
   optionalPositiveInt,
@@ -22,8 +22,6 @@ import {
  */
 export const dynamic = "force-dynamic";
 
-const MAX_MESSAGE_LIMIT = 200;
-
 function logFailure(category: string): void {
   console.error("[api/studio/conversation] failed", { category });
 }
@@ -42,7 +40,7 @@ export async function GET(
   const workspaceId = optionalUuid(url.searchParams.get("workspaceId"));
   const beforeSeq = optionalPositiveInt(url.searchParams.get("beforeSeq"));
   const limit = optionalPositiveInt(url.searchParams.get("limit"));
-  if (!workspaceId || beforeSeq === null || limit === null || (limit !== undefined && limit > MAX_MESSAGE_LIMIT)) {
+  if (!workspaceId || beforeSeq === null || limit === null || (limit !== undefined && limit > STUDIO_MAX_PAGE_SIZE)) {
     return studioError("invalid_input");
   }
 
@@ -60,14 +58,14 @@ export async function GET(
       workspaceId: auth.membership.workspaceId,
       actorId: auth.membership.userId,
       conversationId,
-      limit: Math.min(pageSize + 1, MAX_MESSAGE_LIMIT),
+      limit: pageSize + 1,
       ...(beforeSeq !== undefined ? { beforeSeq } : {}),
     });
     const hasMore = rows.length > pageSize;
     const page = hasMore ? rows.slice(rows.length - pageSize) : rows;
     return studioJson({
       conversation: toStudioConversation(conversation),
-      messages: page.map(toStudioMessage),
+      messages: page.map((row) => toStudioMessage(row, auth.membership.userId)),
       hasMore,
     });
   } catch {
