@@ -1,4 +1,4 @@
-import { authorizeWorkspaceRequest } from "@/lib/auth";
+import { authorizeWorkspaceRequest, inLocationScope } from "@/lib/auth";
 import { studioRepository, toStudioConversation, toStudioMessage } from "@/lib/repositories/studio";
 import { authorizationOrUnavailable } from "@/lib/security/authorization-boundary";
 import { conversationStudioEnabled } from "@/lib/studio/flag";
@@ -51,7 +51,7 @@ export async function GET(
   try {
     const repository = studioRepository();
     const conversation = await repository.getConversation({ workspaceId: auth.membership.workspaceId, actorId: auth.membership.userId, conversationId });
-    if (!conversation) return studioError("not_found");
+    if (!conversation || !inLocationScope(auth.membership, conversation.location_id)) return studioError("not_found");
     const pageSize = limit ?? STUDIO_MESSAGE_PAGE;
     // One row past the page is how `hasMore` is decided without a second COUNT.
     const rows = await repository.listMessages({
@@ -120,7 +120,7 @@ export async function PATCH(
   try {
     const repository = studioRepository();
     const existing = await repository.getConversation(scope);
-    if (!existing) return studioError("not_found");
+    if (!existing || !inLocationScope(auth.membership, existing.location_id)) return studioError("not_found");
     let conversation = existing;
     if (status === "archived") {
       const archived = await repository.archiveConversation(scope);

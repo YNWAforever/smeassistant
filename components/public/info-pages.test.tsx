@@ -42,6 +42,13 @@ describe("MethodologyPage", () => {
 })
 
 describe("TrustPage", () => {
+  it.each(["en", "zh-HK", "zh-TW"] as const)("interpolates the displayed policy version in %s", locale => {
+    const page = root(<TrustPage locale={locale} consentPolicyVersion="published-override" />)
+    const link = page.querySelector(`a[href="/${locale}/legal/privacy"]`)
+    expect(link?.textContent).toContain("published-override")
+    expect(link?.textContent).not.toContain("2026-07-28")
+    expect(link?.textContent).not.toContain("{version}")
+  })
   it("shows the approval boundary with a lock before Approved", () => {
     const page = root(<TrustPage locale="en" />)
     const approved = [...page.querySelectorAll(".k-step")].find((step) => step.textContent?.includes("Approved"))

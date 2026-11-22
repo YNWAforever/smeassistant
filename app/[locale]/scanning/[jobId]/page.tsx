@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 
 import { ScanningPage } from "@/components/scanning-page";
 import { copy, normaliseLocale } from "@/lib/copy";
+import { resolveMarketParam } from "@/lib/funnel/pricing";
 
 /**
  * A scan in flight is a private, transient URL keyed by an unguessable job id.
@@ -19,7 +20,9 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
   };
 }
 
-export default async function Scanning({ params }: { params: Promise<{ locale: string; jobId: string }> }) {
+export default async function Scanning({ params, searchParams }: { params: Promise<{ locale: string; jobId: string }>; searchParams: Promise<{ market?: string | string[] }> }) {
   const { locale, jobId } = await params;
-  return <ScanningPage locale={normaliseLocale(locale)} jobId={jobId} />;
+  const query = await searchParams;
+  const market = resolveMarketParam(typeof query.market === "string" ? query.market : null, locale);
+  return <ScanningPage key={jobId} locale={normaliseLocale(locale)} jobId={jobId} market={market} />;
 }

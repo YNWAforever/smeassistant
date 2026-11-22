@@ -1,20 +1,56 @@
 import "server-only";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
+import type Stripe from "stripe";
 import { getPool } from "../db/client";
 import { withTransaction } from "../db/transaction";
 import { workspaceReadRepository } from "./workspace-read";
 import type { WorkspaceBillingRow } from "../owner/billing-authorization";
 import { deliveryAllowanceForTier, type WorkspaceTier } from "../workspace/entitlement";
 
-/** Explicit billing capabilities. Stripe calls stay outside database transactions. */
-export function billingRepository(pool?: Pool) {
-  const db = () => pool ?? getPool();
-  return {
+export interface BillingCheckout {
+  workspace_id: string;
+  attempt_id: string;
+  checkout_params: Stripe.Checkout.SessionCreateParams;
+  stripe_session_id: string | null;
+}
+export class BillingBusyError extends Error {}
+
+/** Intent reservation commits before contacting Stripe. Lock callbacks reuse one
+ * transaction client, never a second pool connection. Stripe work is bounded by
+ * the caller's deadline; pg_try_advisory_xact_lock never queues competitors. */
+export function billingRepository(pool?: Pool, client?: PoolClient) {
+  const db = () => client ?? pool ?? getPool();
+  const transaction = <T>(run: (connection: PoolClient) => Promise<T>) =>
+    client ? run(client) : withTransaction(run, pool ?? getPool());
+  const repository = {
+    async reserveCheckout(workspaceId: string, params: Stripe.Checkout.SessionCreateParams): Promise<BillingCheckout> {
+      const result = await db().query<BillingCheckout>(
+        `INSERT INTO workspace_billing_checkouts(workspace_id,checkout_params) VALUES($1,$2)
+         ON CONFLICT(workspace_id) DO UPDATE SET workspace_id=EXCLUDED.workspace_id
+         RETURNING workspace_id,attempt_id,checkout_params,stripe_session_id`, [workspaceId, params],
+      );
+      return result.rows[0];
+    },
+    async checkout(workspaceId: string): Promise<BillingCheckout | null> {
+      return (await db().query<BillingCheckout>(
+        "SELECT workspace_id,attempt_id,checkout_params,stripe_session_id FROM workspace_billing_checkouts WHERE workspace_id=$1", [workspaceId],
+      )).rows[0] ?? null;
+    },
+    async saveCheckout(workspaceId: string, attemptId: string, sessionId: string): Promise<void> {
+      const result = await db().query(
+        `UPDATE workspace_billing_checkouts SET stripe_session_id=$3 WHERE workspace_id=$1 AND attempt_id=$2
+         AND (stripe_session_id IS NULL OR stripe_session_id=$3) RETURNING workspace_id`, [workspaceId, attemptId, sessionId],
+      );
+      if (!result.rows.length) throw new Error("checkout_attempt_conflict");
+    },
+    async clearReconciledCheckout(workspaceId: string, attemptId: string): Promise<void> {
+      await db().query("DELETE FROM workspace_billing_checkouts WHERE workspace_id=$1 AND attempt_id=$2", [workspaceId, attemptId]);
+    },
     async workspace(id: string): Promise<WorkspaceBillingRow | null> {
       return (
         (
           await db().query<WorkspaceBillingRow>(
-            "SELECT id,slug,market,tier,stripe_customer_id FROM workspaces WHERE id=$1",
+            "SELECT id,slug,market,tier,stripe_customer_id,stripe_subscription_id FROM workspaces WHERE id=$1",
             [id],
           )
         ).rows[0] ?? null
@@ -37,8 +73,9 @@ export function billingRepository(pool?: Pool) {
       workspaceId: string,
       tier: WorkspaceTier,
       stripeEventId: string,
+      subscriptionId?: string | null,
     ): Promise<void> {
-      await withTransaction(async (client) => {
+      await transaction(async (client) => {
         const workspace = (
           await client.query(
             "SELECT tier FROM workspaces WHERE id=$1 FOR UPDATE",
@@ -46,6 +83,9 @@ export function billingRepository(pool?: Pool) {
           )
         ).rows[0];
         if (!workspace) throw new Error("billing_workspace_not_found");
+        if (subscriptionId !== undefined) {
+          await client.query("UPDATE workspaces SET stripe_subscription_id=$2 WHERE id=$1", [workspaceId, subscriptionId]);
+        }
         if (workspace.tier === tier) return;
         const event = await client.query(
           `INSERT INTO workspace_tier_events(workspace_id,tier,source,stripe_event_id)
@@ -92,7 +132,7 @@ export function billingRepository(pool?: Pool) {
               AND u.period = to_char(now() at time zone coalesce(w.timezone, 'Asia/Hong_Kong'), 'YYYY-MM')`,
           [workspaceId, deliveryAllowanceForTier(tier)],
         );
-      }, db());
+      });
     },
     async saveCustomer(workspaceId: string, customerId: string): Promise<void> {
       const result = await db().query(
@@ -123,6 +163,19 @@ export function billingRepository(pool?: Pool) {
         period,
         allowance,
       );
+    },
+  };
+  return {
+    ...repository,
+    async withBillingLock<T>(workspaceId: string, run: (locked: typeof repository) => Promise<T>): Promise<T> {
+      return transaction(async (connection) => {
+        await connection.query("SET LOCAL statement_timeout = '5s'; SET LOCAL idle_in_transaction_session_timeout = '30s'");
+        const lock = await connection.query<{ locked: boolean }>(
+          "SELECT pg_try_advisory_xact_lock(1112099916, hashtext($1)) AS locked", [workspaceId],
+        );
+        if (!lock.rows[0]?.locked) throw new BillingBusyError("billing_busy");
+        return run(billingRepository(pool, connection));
+      });
     },
   };
 }

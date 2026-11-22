@@ -27,6 +27,8 @@ export const additionalIndexes = [
   { tablename: "studio_conversations", indexname: "studio_conversations_owner_recent_idx", indexdef: "CREATE INDEX studio_conversations_owner_recent_idx ON public.studio_conversations USING btree (workspace_id, created_by, last_message_at DESC, id DESC)" },
   { tablename: "studio_conversation_members", indexname: "studio_conversation_members_user_idx", indexdef: "CREATE INDEX studio_conversation_members_user_idx ON public.studio_conversation_members USING btree (workspace_id, user_id, created_at DESC)" },
   { tablename: "studio_messages", indexname: "studio_messages_conversation_seq_idx", indexdef: "CREATE INDEX studio_messages_conversation_seq_idx ON public.studio_messages USING btree (conversation_id, seq)" },
+  { tablename: "workspaces", indexname: "workspaces_stripe_subscription_idx", indexdef: "CREATE UNIQUE INDEX workspaces_stripe_subscription_idx ON public.workspaces USING btree (stripe_subscription_id) WHERE (stripe_subscription_id IS NOT NULL)" },
+  { tablename: "instagram_insights", indexname: "instagram_insights_connection_idx", indexdef: "CREATE INDEX instagram_insights_connection_idx ON public.instagram_insights USING btree (workspace_id, connection_id, observed_at DESC, id DESC)" },
   { tablename: "instagram_insights", indexname: "instagram_insights_latest_idx", indexdef: "CREATE INDEX instagram_insights_latest_idx ON public.instagram_insights USING btree (workspace_id, observed_at DESC, id DESC)" },
 ];
 // Tables added by 0021/0022 (Conversation Studio). They have no independently
@@ -34,11 +36,8 @@ export const additionalIndexes = [
 // deepEqual and asserts their exact catalog below; each carries one
 // server_application policy, so the policy count is offset by three.
 export const additionalTables = ["studio_conversations", "studio_messages", "studio_conversation_members"] as const;
-// Tables added after the legacy capture that carry one server_application policy
-// but no exact column/constraint mirror here (0023 added a function only; 0024
-// added instagram_insights). They are excluded from the legacy deepEqual, their
-// RLS presence is asserted, and the policy count is offset by one per table.
-export const insightTables = ["instagram_insights"] as const;
+// Tables added after the legacy capture, each with a server_application policy.
+export const postStudioTables = ["instagram_insights", "workspace_billing_checkouts"] as const;
 export type ExpectedColumn = { table_name: string; column_name: string; data_type: string; udt_name: string; is_nullable: string; column_default: string | null };
 export type ExpectedConstraint = { table_name: string; name: string; type: string; definition: string };
 export type ExpectedIndex = { tablename: string; indexname: string; indexdef: string };
@@ -46,6 +45,23 @@ const column = (table_name: string, column_name: string, data_type: string, udt_
   ({ table_name, column_name, data_type, udt_name, is_nullable, column_default });
 const constraint = (table_name: string, name: string, type: string, definition: string): ExpectedConstraint =>
   ({ table_name, name, type, definition });
+export const billingColumns: ExpectedColumn[] = [
+  column('workspace_billing_checkouts','workspace_id','uuid','uuid','NO',null),
+  column('workspace_billing_checkouts','attempt_id','uuid','uuid','NO','gen_random_uuid()'),
+  column('workspace_billing_checkouts','checkout_params','jsonb','jsonb','NO',null),
+  column('workspace_billing_checkouts','stripe_session_id','text','text','YES',null),
+  column('workspace_billing_checkouts','created_at','timestamp with time zone','timestamptz','NO','now()'),
+  column('workspaces','stripe_subscription_id','text','text','YES',null),
+];
+export const billingConstraints: ExpectedConstraint[] = [
+  constraint('workspace_billing_checkouts','workspace_billing_checkouts_attempt_id_key','u','UNIQUE (attempt_id)'),
+  constraint('workspace_billing_checkouts','workspace_billing_checkouts_checkout_params_check','c',"CHECK ((jsonb_typeof(checkout_params) = 'object'::text))"),
+  constraint('workspace_billing_checkouts','workspace_billing_checkouts_pkey','p','PRIMARY KEY (workspace_id)'),
+  constraint('workspace_billing_checkouts','workspace_billing_checkouts_stripe_session_id_key','u','UNIQUE (stripe_session_id)'),
+  constraint('workspace_billing_checkouts','workspace_billing_checkouts_workspace_id_fkey','f','FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE'),
+];
+export const insightConnectionColumn = column('instagram_insights','connection_id','uuid','uuid','YES',null);
+export const insightConnectionFk = constraint('instagram_insights','instagram_insights_connection_id_fkey','f','FOREIGN KEY (connection_id) REFERENCES oauth_connections(id) ON DELETE CASCADE');
 export const studioColumns: ExpectedColumn[] = [
   column('studio_conversation_members','conversation_id','uuid','uuid','NO',null),
   column('studio_conversation_members','workspace_id','uuid','uuid','NO',null),
@@ -89,7 +105,7 @@ export const studioConstraints: ExpectedConstraint[] = [
   constraint('studio_conversations','studio_conversations_location_id_fkey','f','FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE SET NULL'),
   constraint('studio_conversations','studio_conversations_pkey','p','PRIMARY KEY (id)'),
   constraint('studio_conversations','studio_conversations_status_check','c',"CHECK ((status = ANY (ARRAY['active'::text, 'archived'::text])))"),
-  constraint('studio_conversations','studio_conversations_title_check','c','CHECK ((char_length(title) <= 80))'),
+  constraint('studio_conversations','studio_conversations_title_check','c','CHECK ((char_length(title) <= 140))'),
   constraint('studio_conversations','studio_conversations_workspace_id_fkey','f','FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE'),
   constraint('studio_messages','studio_messages_author_id_fkey','f','FOREIGN KEY (author_id) REFERENCES app_users(id) ON DELETE SET NULL'),
   constraint('studio_messages','studio_messages_conversation_id_fkey','f','FOREIGN KEY (conversation_id) REFERENCES studio_conversations(id) ON DELETE CASCADE'),
@@ -174,16 +190,16 @@ export async function verifyCatalog(pool: Pool) {
   for (const [name, query] of Object.entries(catalogQueries)) actual[name] = (await pool.query(query)).rows;
   const identity = new Set(["app_users", "auth_identities"]);
   const business = (rows: Row[]) => rows.filter(row => !identity.has(String(row.table_name ?? row.tablename ?? row.name)));
-  const legacyBusiness = (rows: Row[]) => business(rows).filter(row => !["brand_revisions","conversation_document_versions","conversation_research_accounts","conversation_research_ledger","conversation_search_briefs","studio_conversations","studio_messages","studio_conversation_members","instagram_insights"].includes(String(row.table_name ?? row.tablename ?? row.name)));
+  const legacyBusiness = (rows: Row[]) => business(rows).filter(row => !["brand_revisions","conversation_document_versions","conversation_research_accounts","conversation_research_ledger","conversation_search_briefs","studio_conversations","studio_messages","studio_conversation_members",...postStudioTables].includes(String(row.table_name ?? row.tablename ?? row.name)));
   assert.deepEqual(legacyBusiness(actual.tables), legacy.tables, "retained business tables and RLS");
   assert.deepEqual(actual.tables.find(row=>row.name==='brand_revisions'),{name:'brand_revisions',rls:true},'immutable brand table and RLS');
   // Dropped legacy columns leave ordinal gaps; compare surviving order, not physical attnum.
   const columns = (rows: Row[]) => rows.map(row => Object.fromEntries(Object.entries(row).filter(([key]) => key !== "ordinal_position")));
-  assert.deepEqual(columns(legacyBusiness(actual.columns).filter(row=>!(row.table_name==='brand_profiles' && row.column_name==='current_revision_id'))), columns(legacy.columns), "all business columns/types/nullability/defaults");
+  assert.deepEqual(columns(legacyBusiness(actual.columns).filter(row=>!(row.table_name==='brand_profiles' && row.column_name==='current_revision_id') && !(row.table_name==='workspaces' && row.column_name==='stripe_subscription_id'))), columns(legacy.columns), "all business columns/types/nullability/defaults");
   assert.deepEqual(actual.tables.find(row=>row.name==='conversation_document_versions'),{name:'conversation_document_versions',rls:true},'document versions table and RLS');
   for(const name of ['conversation_research_accounts','conversation_research_ledger','conversation_search_briefs']) assert.deepEqual(actual.tables.find(row=>row.name===name),{name,rls:true},`${name} table and RLS`);
   for (const name of additionalTables) assert.deepEqual(actual.tables.find(row => row.name === name), {name, rls:true}, `${name} table and RLS`);
-  for (const name of insightTables) assert.deepEqual(actual.tables.find(row => row.name === name), {name, rls:true}, `${name} table and RLS`);
+  for (const name of postStudioTables) assert.deepEqual(actual.tables.find(row => row.name === name), {name, rls:true}, `${name} table and RLS`);
   const documentGrants=await pool.query("SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee='sme_app_runtime' AND table_schema='public' AND table_name='conversation_document_versions' ORDER BY privilege_type");
   assert.deepEqual(documentGrants.rows,[{privilege_type:'INSERT'},{privilege_type:'SELECT'}],'runtime document versions remain append-only');
   const gscConstraint=actual.constraints.find(row=>row.name==='oauth_connections_provider_check');
@@ -192,10 +208,14 @@ export async function verifyCatalog(pool: Pool) {
   const column=(table_name:string,column_name:string,data_type:string,udt_name:string,is_nullable:string,column_default:string|null)=>({table_name,column_name,data_type,udt_name,is_nullable,column_default});
   assert.deepEqual(revisionColumns,[column('brand_profiles','current_revision_id','uuid','uuid','YES',null),column('brand_revisions','id','uuid','uuid','NO','gen_random_uuid()'),column('brand_revisions','workspace_id','uuid','uuid','NO',null),column('brand_revisions','profile','jsonb','jsonb','NO',null),column('brand_revisions','actor_id','uuid','uuid','YES',null),column('brand_revisions','created_at','timestamp with time zone','timestamptz','NO','now()'),column('brand_revisions','source','text','text','NO',null)],'exact revision columns');
   assert.deepEqual(columns(actual.columns.filter(row => isStudioTable(row.table_name))), studioColumns, "exact studio columns/types/nullability/defaults");
+  assert.deepEqual(columns(actual.columns.filter(row => row.table_name === 'workspace_billing_checkouts' || (row.table_name === 'workspaces' && row.column_name === 'stripe_subscription_id'))), billingColumns, 'billing checkout schema');
+  assert.deepEqual(columns(actual.columns.filter(row => row.table_name === 'instagram_insights' && row.column_name === 'connection_id')), [insightConnectionColumn], 'insight generation column');
+  assert.deepEqual(actual.constraints.find(row => row.name === insightConnectionFk.name), insightConnectionFk, 'insight generation deletion');
   const notNullConstraints = await validateNotNullCatalog(pool, actual.constraints.filter(row => row.type === "n").length);
   const comparableConstraints = business(actual.constraints).filter(row => row.type !== "n");
   assert.deepEqual(legacyBusiness(comparableConstraints).filter(row=>row.name!=='brand_profiles_current_revision_fkey' && row.name!=='oauth_connections_provider_check'), legacy.constraints.filter(row=>row.name!=="oauth_connections_provider_check").map(row => ({...row, definition:String(row.definition).replaceAll("auth.users", "app_users")})), "constraints and deletion semantics");
   assert.deepEqual(comparableConstraints.filter(row=>isStudioTable(row.table_name)),studioConstraints,'exact studio constraints and non-destructive deletion semantics');
+  assert.deepEqual(comparableConstraints.filter(row => row.table_name === 'workspace_billing_checkouts'), billingConstraints, 'billing checkout consistency and deletion');
   const constraint=(table_name:string,name:string,type:string,definition:string)=>({table_name,name,type,definition});
   assert.deepEqual(comparableConstraints.filter(row=>row.table_name==='brand_revisions' || row.name==='brand_profiles_current_revision_fkey'),[
    constraint('brand_profiles','brand_profiles_current_revision_fkey','f','FOREIGN KEY (workspace_id, current_revision_id) REFERENCES brand_revisions(workspace_id, id)'),
@@ -222,7 +242,7 @@ export async function verifyCatalog(pool: Pool) {
   for (const name of changedFunctions) assert.ok(actual.functions.some(row => row.name === name), `changed function ${name} present`);
   assert.deepEqual(actual.enums, legacy.enums, "enum catalog");
   const policy = (await pool.query("SELECT tablename,roles::text[] AS roles,cmd,qual,with_check FROM pg_policies WHERE schemaname='public' ORDER BY tablename")).rows;
-  assert.equal(policy.length, legacy.tables.length + 19);
+  assert.equal(policy.length, legacy.tables.length + 18 + postStudioTables.length);
   for (const row of policy.filter(row=>row.tablename!=='brand_revisions' && row.tablename!=='conversation_document_versions' && row.tablename!=='conversation_research_accounts' && row.tablename!=='conversation_research_ledger' && row.tablename!=='conversation_search_briefs' && row.tablename!=='instagram_insights' && !isStudioTable(row.tablename))) assert.deepEqual({...row, tablename:undefined}, {tablename:undefined,roles:["sme_app_runtime"],cmd:"ALL",qual:"true",with_check:"true"});
   assert.deepEqual(policy.filter(row=>row.tablename==='brand_revisions').sort((a,b)=>String(a.cmd).localeCompare(String(b.cmd))),[
    {tablename:'brand_revisions',roles:['sme_app_runtime'],cmd:'INSERT',qual:null,with_check:'true'},

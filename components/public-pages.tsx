@@ -8,7 +8,7 @@ import { allowanceText, type PublicBilling } from "@/lib/commercial/presentation
 import { zhDeep } from "@/lib/zh-tw"
 import { copy, type PrototypeLocale } from "@/lib/copy"
 import { fill } from "@/lib/copy-ui"
-import { formatMarketPrice, marketPricing } from "@/lib/funnel/pricing"
+import { formatMarketPrice, marketPricing, withMarket } from "@/lib/funnel/pricing"
 import { t } from "@/lib/i18n"
 import { interpolate } from "@/lib/share"
 import { getMarketConfig, type Market } from "@sme-scanner/region"
@@ -34,13 +34,13 @@ export function PricingPage({ locale, market, billing }: { locale: PrototypeLoca
   const pl = pc.plans
   // zh-TW reads the plan cards in Taiwan wording, including the prices and allowance lines joined in.
   const plans = zhDeep(locale, [
-    { key: "free", label: pl.free.label, title: copy[locale].site.pricing.freeTitle, price: pl.free.price, cadence: "", description: pl.free.description, meta: pl.free.meta, features: [...pl.free.features, liteAllowance], cta: pl.free.cta, href: `/${locale}/scan`, featured: false },
-    { key: "growth", label: pl.growth.label, title: pl.growth.title, price: growthPrice, cadence: fill(pl.growth.cadence, { perMonth: f.perMonth }), description: pl.growth.description, meta: pl.growth.meta, features: [paidAllowance, ...pl.growth.features], cta: pl.growth.cta, href: `/${locale}/owner/sign-in?plan=growth`, featured: true },
-    { key: "multi", label: pl.multi.label, title: pl.multi.title, price: f.contactPricing, cadence: "", description: pl.multi.description, meta: pl.multi.meta, features: pl.multi.features, cta: pl.multi.cta, href: `/${locale}/owner/sign-in?plan=multi`, featured: false },
-    { key: "managed", label: pl.managed.label, title: pl.managed.title, price: f.contactPricing, cadence: "", description: pl.managed.description, meta: pl.managed.meta, features: pl.managed.features, cta: pl.managed.cta, href: `/${locale}/trust`, featured: false },
+    { key: "free", label: pl.free.label, title: copy[locale].site.pricing.freeTitle, price: pl.free.price, cadence: "", description: pl.free.description, meta: pl.free.meta, features: [...pl.free.features, liteAllowance], cta: pl.free.cta, href: withMarket(`/${locale}/scan`, market), featured: false },
+    { key: "growth", label: pl.growth.label, title: pl.growth.title, price: growthPrice, cadence: fill(pl.growth.cadence, { perMonth: f.perMonth }), description: pl.growth.description, meta: pl.growth.meta, features: [paidAllowance, ...pl.growth.features], cta: pl.growth.cta, href: withMarket(`/${locale}/owner/sign-in?plan=growth`, market), featured: true },
+    { key: "multi", label: pl.multi.label, title: pl.multi.title, price: f.contactPricing, cadence: "", description: pl.multi.description, meta: pl.multi.meta, features: pl.multi.features, cta: pl.multi.cta, href: withMarket(`/${locale}/owner/sign-in?plan=multi`, market), featured: false },
+    { key: "managed", label: pl.managed.label, title: pl.managed.title, price: f.contactPricing, cadence: "", description: pl.managed.description, meta: pl.managed.meta, features: pl.managed.features, cta: pl.managed.cta, href: withMarket(`/${locale}/trust`, market), featured: false },
   ])
   return (
-    <PublicPageFrame locale={locale}>
+    <PublicPageFrame locale={locale} market={market}>
       <main className="content-page pricing-page">
         <header className="content-page-intro"><Badge variant="outline">{p.badge}</Badge><h1>{pc.title}</h1><p>{pc.lead}</p><p>{interpolate(p.marketNote, { currency: pricing.currency, market: locale === "en" ? getMarketConfig(market).geoLabelEn : getMarketConfig(market).geoLabelZh })}</p></header>
         <div className="pricing-grid">

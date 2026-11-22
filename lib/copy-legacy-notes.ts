@@ -14,6 +14,9 @@ export type LegacyNotesCopy = {
     dismiss: string
     imported: string
     failed: string
+    mappingFailed: string
+    limitedStorage: string
+    retrySave: string
   }
 }
 
@@ -27,6 +30,9 @@ const en: LegacyNotesCopy = {
     dismiss: "Not now",
     imported: "{count} notes are now in Kinnso.",
     failed: "Could not bring the notes over. Try again from Old notes.",
+    mappingFailed: "Your notes reached Kinnso, but this browser could not remember the link. Keep this tab open and try again.",
+    limitedStorage: "Your notes are in Kinnso, but this browser could only remember the link for this tab. Keep the tab open, or save it permanently.",
+    retrySave: "Save link permanently",
   },
 }
 
@@ -40,6 +46,9 @@ const zhHK: LegacyNotesCopy = {
     dismiss: "遲啲先",
     imported: "已經有 {count} 則筆記喺 Kinnso。",
     failed: "搬唔到筆記。請去「舊筆記」再試。",
+    mappingFailed: "筆記已經到咗 Kinnso，但呢個瀏覽器記唔到個連結。請保持呢個分頁打開再試。",
+    limitedStorage: "筆記已經喺 Kinnso，但呢個瀏覽器只係記得呢個分頁嘅連結。請保持分頁打開，或者永久儲存。",
+    retrySave: "永久儲存連結",
   },
 }
 
@@ -53,6 +62,9 @@ const zhTW: LegacyNotesCopy = {
     dismiss: "稍後",
     imported: "已經有 {count} 則筆記在 Kinnso。",
     failed: "無法搬移筆記。請到「舊筆記」再試。",
+    mappingFailed: "筆記已經到了 Kinnso，但這個瀏覽器記不到連結。請保持這個分頁打開再試。",
+    limitedStorage: "筆記已經在 Kinnso，但這個瀏覽器只記得這個分頁的連結。請保持分頁打開，或永久儲存。",
+    retrySave: "永久儲存連結",
   },
 }
 

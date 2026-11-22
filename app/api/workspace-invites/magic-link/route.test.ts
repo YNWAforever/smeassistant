@@ -39,6 +39,13 @@ afterEach(() => {
 });
 
 describe("POST /api/workspace-invites/magic-link", () => {
+  it.each([null, [], false])("rejects a non-object body before contacting the provider (%j)", async (body) => {
+    const res = await post(body);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "invalid_json" });
+    expect(signInWithOtp).not.toHaveBeenCalled();
+  });
+
   it("logs the provider's status and code, never the address, when the provider rejects (F-21)", async () => {
     from.mockReturnValue(pendingRow(true));
     signInWithOtp.mockResolvedValue({

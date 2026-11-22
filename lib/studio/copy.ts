@@ -13,6 +13,8 @@ export type StudioCopy = {
   transcript: { export: string; exporting: string; failed: string; empty: string }
   nav: { label: string; aria: string }
   rail: {
+    loadFailed: string
+    noMatches: string
     title: string
     newChat: string
     search: string
@@ -104,10 +106,13 @@ export type StudioCopy = {
     retry: string
     checkResponse: string
     responsePending: string
+    /** Recovery found same-text user turns it cannot attribute to this owner. */
     ambiguousRecovery: string
+    /** The saved reply is visible but the intervening history bridge failed. */
     historyLoadFailed: string
   }
   context: {
+    unavailable: string
     title: string
     location: string
     latestScan: string
@@ -135,6 +140,11 @@ export type StudioCopy = {
     ai_unavailable: string
     archived: string
     conversation_busy: string
+    // Action-version refusals the owner can resolve on the task page.
+    offer_changed: string
+    offer_expired: string
+    version_conflict: string
+    assistant_draft_not_found: string
     unavailable: string
     network: string
     stream: string
@@ -152,6 +162,8 @@ export type StudioCopy = {
     remove: string
     loading: string
     failed: string
+    /** A failed initial read or post-mutation reload; unlike `failed`, this is retryable in place. */
+    loadFailed: string
     empty: string
     close: string
     owner: string
@@ -191,6 +203,7 @@ const en: StudioCopy = {
     remove: "Remove",
     loading: "Loading…",
     failed: "Could not update sharing.",
+    loadFailed: "Could not load sharing settings.",
     empty: "Not shared yet.",
     close: "Close",
     owner: "Owner",
@@ -216,6 +229,8 @@ const en: StudioCopy = {
 
   nav: { label: "Kinnso", aria: "Kinnso conversation" },
   rail: {
+    loadFailed: "Could not load conversations for this location.",
+    noMatches: "No matching conversations.",
     title: "Conversations",
     newChat: "New conversation",
     search: "Search conversations",
@@ -314,6 +329,7 @@ const en: StudioCopy = {
     historyLoadFailed: "The answer is saved, but the earlier messages between turns could not be loaded. Choose Check response to try again.",
   },
   context: {
+    unavailable: "Workspace context could not be loaded. Refresh to try again.",
     title: "Workspace context",
     location: "Location",
     latestScan: "Latest scan",
@@ -341,6 +357,10 @@ const en: StudioCopy = {
     ai_unavailable: "The AI provider is unavailable right now. Your conversation is unchanged.",
     archived: "This conversation is archived. Start a new one to continue.",
     conversation_busy: "An answer is already being written for this conversation.",
+    offer_changed: "This offer changed after the draft was written. Reload the task, review the current confirmed offer, then save again.",
+    offer_expired: "This offer has ended. Review the task before saving this draft.",
+    version_conflict: "A newer draft now exists for this task. Reload the task before saving this version.",
+    assistant_draft_not_found: "This draft is no longer available. Ask again for a new draft.",
     unavailable: "Something went wrong. Nothing was changed.",
     network: "You appear to be offline. Check the connection and try again.",
     stream: "The answer stopped before it finished. Try again.",
@@ -372,6 +392,7 @@ const zhHK: StudioCopy = {
     remove: "移除",
     loading: "載入中…",
     failed: "未能更新分享。",
+    loadFailed: "未能載入分享設定。",
     empty: "未分享。",
     close: "關閉",
     owner: "建立者",
@@ -397,6 +418,8 @@ const zhHK: StudioCopy = {
 
   nav: { label: "Kinnso", aria: "Kinnso 對話" },
   rail: {
+    loadFailed: "暫時載入唔到呢個地點嘅對話。",
+    noMatches: "搵唔到符合嘅對話。",
     title: "對話",
     newChat: "新對話",
     search: "搜尋對話",
@@ -495,6 +518,7 @@ const zhHK: StudioCopy = {
     historyLoadFailed: "答案已經儲存，但中間嘅訊息暫時載入唔到。請揀「查看回答」再試。",
   },
   context: {
+    unavailable: "暫時載入唔到工作空間資料，請重新整理再試。",
     title: "工作台資料",
     location: "分店",
     latestScan: "最新掃描",
@@ -522,6 +546,10 @@ const zhHK: StudioCopy = {
     ai_unavailable: "AI 供應商暫時無法使用，對話內容沒有改變。",
     archived: "這個對話已封存，請開始新對話。",
     conversation_busy: "這個對話正在產生回答，請稍等。",
+    offer_changed: "草稿寫好之後，優惠已經改過。請重新載入任務，睇返最新已確認優惠再儲存。",
+    offer_expired: "呢個優惠已經完結。儲存草稿前請先審核任務。",
+    version_conflict: "呢個任務已經有更新嘅草稿。儲存呢個版本前請重新載入任務。",
+    assistant_draft_not_found: "呢份草稿已經冇得再儲存。請重新要求一份新草稿。",
     unavailable: "出了點問題，沒有改動任何內容。",
     network: "似乎離線了，請檢查網絡後再試。",
     stream: "回答中途中斷，請再試一次。",
@@ -553,6 +581,7 @@ const zhTW: StudioCopy = {
     remove: "移除",
     loading: "載入中…",
     failed: "未能更新分享。",
+    loadFailed: "未能載入分享設定。",
     empty: "未分享。",
     close: "關閉",
     owner: "建立者",
@@ -578,6 +607,8 @@ const zhTW: StudioCopy = {
 
   nav: { label: "Kinnso", aria: "Kinnso 對話" },
   rail: {
+    loadFailed: "暫時無法載入這個地點的對話。",
+    noMatches: "找不到相符的對話。",
     title: "對話",
     newChat: "新對話",
     search: "搜尋對話",
@@ -676,6 +707,7 @@ const zhTW: StudioCopy = {
     historyLoadFailed: "答案已儲存，但中間的訊息暫時無法載入。請選擇「查看回答」再試。",
   },
   context: {
+    unavailable: "暫時無法載入工作區資料，請重新整理後再試。",
     title: "工作區資料",
     location: "分店",
     latestScan: "最新掃描",
@@ -703,6 +735,10 @@ const zhTW: StudioCopy = {
     ai_unavailable: "AI 供應商暫時無法使用，對話內容沒有改變。",
     archived: "這個對話已封存，請開始新對話。",
     conversation_busy: "這個對話正在產生回答，請稍等。",
+    offer_changed: "草稿寫好之後，優惠已經變更。請重新載入任務，查看最新已確認優惠後再儲存。",
+    offer_expired: "這個優惠已經結束。儲存草稿前請先審核任務。",
+    version_conflict: "這個任務已有更新的草稿。儲存這個版本前請重新載入任務。",
+    assistant_draft_not_found: "這份草稿已無法再儲存。請重新要求一份新草稿。",
     unavailable: "出了點問題，沒有改動任何內容。",
     network: "似乎離線了，請檢查網路後再試。",
     stream: "回答中途中斷，請再試一次。",

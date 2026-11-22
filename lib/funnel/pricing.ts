@@ -19,3 +19,10 @@ export function formatMarketPrice(pricing: MarketPricing): string {
   const amount = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(pricing.amount);
   return pricing.currency === "TWD" ? `NT$${amount}` : `HK$${amount}`;
 }
+
+/** Preserve queries and fragments when carrying the explicit market. */
+export function withMarket(href: string, market: Market): string {
+  const url = new URL(href, "https://kinnso.invalid");
+  url.searchParams.set("market", market);
+  return `${url.pathname}${url.search}${url.hash}`;
+}

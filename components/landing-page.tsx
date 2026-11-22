@@ -17,9 +17,10 @@ import type { PrototypeLocale } from "@/lib/copy"
  */
 export function LandingPage({ locale, market, billing, heroPhrases }: { locale: PrototypeLocale; market: Market; billing: PublicBilling; heroPhrases?: string[] }) {
   return (
-    <PublicPageFrame locale={locale}>
+    <LandingMarketProvider key={`${locale}:${market}`} initial={market}>
+    <PublicPageFrame locale={locale} market={market}>
       <main className="pl-landing">
-        <LandingMarketProvider initial={market}>
+
           <LandingHero locale={locale} market={market} headline={heroPhrases} />
           <HowItWorks locale={locale} />
           <WhatWeCheck locale={locale} />
@@ -27,8 +28,9 @@ export function LandingPage({ locale, market, billing, heroPhrases }: { locale: 
           <PricingTeaser locale={locale} market={market} billing={billing} />
           <LandingFaq locale={locale} />
           <TrustStrip locale={locale} />
-        </LandingMarketProvider>
+
       </main>
     </PublicPageFrame>
+    </LandingMarketProvider>
   )
 }

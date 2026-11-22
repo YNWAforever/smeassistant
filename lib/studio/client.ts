@@ -1,6 +1,7 @@
 import type { PrototypeLocale } from "@/lib/copy"
 
 import {
+  STUDIO_TITLE_GENERATED_MAX,
   studioErrorCodes,
   studioMessageRoles,
   studioStreamStages,
@@ -125,15 +126,26 @@ async function request<T>(url: string, options: RequestOptions = {}): Promise<St
 // Conversations
 // ---------------------------------------------------------------------------
 
-/** `locationId` null/undefined lists every conversation the caller owns in the workspace. */
+/**
+ * `locationId` null/undefined lists every conversation the caller owns in the
+ * workspace. A non-blank `query` is a server-backed title search over the full
+ * history (not just the newest page); it is trimmed and capped by the route.
+ */
 export async function listStudioConversations(
   workspaceId: string,
   locationId?: string | null,
+  query?: string | null,
+  signal?: AbortSignal,
 ): Promise<StudioClientResult<StudioConversation[]>> {
-  const url = `/api/studio/conversations${queryString({ workspaceId, locationId })}`
-  const result = await request<StudioConversationListResponse>(url)
+  const trimmed = typeof query === "string" ? query.trim() : "";
+  const url = `/api/studio/conversations${queryString({ workspaceId, locationId, q: trimmed.length > 0 ? trimmed : undefined })}`
+  const result = await request<StudioConversationListResponse>(url, signal ? { signal } : {})
   if (!result.ok) return result
-  return { ok: true, data: Array.isArray(result.data.conversations) ? result.data.conversations.filter(isStudioConversation) : [] }
+  const rows = result.data.conversations
+  if (!Array.isArray(rows) || !rows.every(isStudioConversation)) {
+    return { ok: false, status: 200, code: "unavailable", error: "invalid_response" }
+  }
+  return { ok: true, data: rows }
 }
 
 export async function createStudioConversation(
@@ -153,17 +165,26 @@ export async function createStudioConversation(
  * Convergence bridge: promote a browser-local workbench thread into a
  * persistent Studio conversation. The local copy is untouched; the server
  * imports the notes as the conversation's opening user turns.
+ *
+ * The browser store allows up to 20 cited document versions per thread, so the
+ * bridge forwards the full set; the import route validates and re-reads each
+ * version in scope and the persisted citation keeps them all.
  */
+const IMPORT_DOCUMENT_LIMIT = 20
+
 export async function importStudioConversation(
   workspaceId: string,
-  input: { locationId?: string | null; title: string; notes: string[]; documentVersionIds?: string[] },
+  input: { locationId?: string | null; title: string; notes: string[]; documentVersionIds?: string[]; localThreadId?: string },
 ): Promise<StudioClientResult<StudioConversation>> {
   const body = {
     workspaceId,
     ...(input.locationId ? { locationId: input.locationId } : {}),
     title: input.title,
     notes: input.notes,
-    ...(input.documentVersionIds?.length ? { documentVersionIds: input.documentVersionIds.slice(0, 5) } : {}),
+    ...(input.documentVersionIds?.length ? { documentVersionIds: input.documentVersionIds.slice(0, IMPORT_DOCUMENT_LIMIT) } : {}),
+    // The stable browser thread id makes the import idempotent server-side, so
+    // a retry or a second tab resolves to the same conversation.
+    ...(input.localThreadId ? { localThreadId: input.localThreadId } : {}),
   }
   const result = await request<{ conversation?: unknown }>("/api/studio/conversations/import", { method: "POST", body })
   if (!result.ok) return result
@@ -181,7 +202,7 @@ export async function importStudioConversationsBulk(
   workspaceId: string,
   input: {
     locationId?: string | null
-    threads: Array<{ title: string; notes: string[]; documentVersionIds?: string[] }>
+    threads: Array<{ title: string; notes: string[]; documentVersionIds?: string[]; localThreadId?: string }>
   },
 ): Promise<StudioClientResult<{ conversations: StudioConversation[]; messageCount: number }>> {
   const body = {
@@ -190,7 +211,8 @@ export async function importStudioConversationsBulk(
     threads: input.threads.map((thread) => ({
       title: thread.title,
       notes: thread.notes,
-      ...(thread.documentVersionIds?.length ? { documentVersionIds: thread.documentVersionIds.slice(0, 5) } : {}),
+      ...(thread.documentVersionIds?.length ? { documentVersionIds: thread.documentVersionIds.slice(0, IMPORT_DOCUMENT_LIMIT) } : {}),
+      ...(thread.localThreadId ? { localThreadId: thread.localThreadId } : {}),
     })),
   }
   const result = await request<{ conversations?: unknown; messageCount?: unknown }>("/api/studio/conversations/import-bulk", { method: "POST", body })
@@ -603,9 +625,11 @@ export function createLocalUserMessage(conversationId: string, content: string, 
 /**
  * A conversation title derived from the first user message, matching what the
  * repository stores when the title is still empty. Used only for the optimistic
- * rail row; the server-derived title wins on the next event.
+ * rail row; the server-derived title wins on the next event. Auto-generated
+ * titles keep the short bound; the wider STUDIO_TITLE_MAX is for owner-typed or
+ * imported titles.
  */
-export function conversationTitleFromMessage(text: string, limit = 80): string {
+export function conversationTitleFromMessage(text: string, limit = STUDIO_TITLE_GENERATED_MAX): string {
   const firstLine = text.trim().split(/\r?\n/).find((line) => line.trim().length > 0)?.trim() ?? ""
   if (!firstLine) return ""
   const characters = Array.from(firstLine)

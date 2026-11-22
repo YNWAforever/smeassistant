@@ -96,14 +96,21 @@ export async function GET(req: Request) {
       return back(origin, locale, workspaceSlug, "storage_failed");
     }
 
-    // A new authorization may name a different account: drop any observations
-    // from the previous credential so the Results page never mixes two
-    // accounts' numbers. Best-effort; the connection is already active.
+    // A new authorization may name a different account: delete observations
+    // that belong to revoked/expired connection generations. The just-installed
+    // generation is active and is never touched, so a concurrent or repeated
+    // reconnect cannot delete the replacement account's fresh rows; reads are
+    // fenced on the active generation anyway, so a failed cleanup only leaves
+    // invisible rows for the next reconnect to retry. Best-effort: the
+    // connection is already active.
     let insightsReset = 0;
+    let insightsCleanup: "deleted" | "none" | "failed" = "none";
     try {
-      insightsReset = await instagramInsightsRepository().deleteWorkspace(workspace.id);
+      insightsReset = await instagramInsightsRepository().deleteStale(workspace.id);
+      insightsCleanup = insightsReset > 0 ? "deleted" : "none";
     } catch {
-      console.error("Instagram insights reset failed", { category: "instagram_insights_reset_failed" });
+      insightsCleanup = "failed";
+      console.error("Instagram insights stale cleanup failed", { category: "instagram_insights_reset_failed" });
     }
 
     // Best-effort audit trail (guardrail 10). The connection is already active;
@@ -116,7 +123,7 @@ export async function GET(req: Request) {
         event: "integration.updated",
         entity_type: "oauth_connection",
         entity_id: connectionId,
-        payload: { locale, provider: "instagram", status: "connected", insights_reset: insightsReset },
+        payload: { locale, provider: "instagram", status: "connected", insights_reset: insightsReset, insights_cleanup: insightsCleanup },
       });
     } catch {
       console.error("Instagram OAuth audit event not recorded");

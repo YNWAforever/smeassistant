@@ -7,6 +7,7 @@ export interface WorkspaceBillingRow {
   market: string | null;
   tier: string | null;
   stripe_customer_id: string | null;
+  stripe_subscription_id?: string | null;
 }
 
 /**

@@ -50,6 +50,7 @@ export default async function WorkspaceHome(props: OwnerPageProps) {
         followUps={<HomeFollowUps locale={page.locale} workspaceSlug={page.workspaceSlug} workspaceId={page.ctx.workspace.id} location={page.locationSlug} brief={brief} role={page.membership.role} />}
         problems={problems && (
           <NeedsAttentionCard
+            market={page.ctx.workspace.market}
             locale={page.locale}
             workspaceSlug={page.workspaceSlug}
             workspaceId={page.ctx.workspace.id}

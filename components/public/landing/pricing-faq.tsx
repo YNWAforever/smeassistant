@@ -42,7 +42,7 @@ export function PricingTeaser({ locale, market: fallback, billing }: { locale: P
           {!billing.open && <p className="pl-note">{contactHref ? <a href={contactHref} className="pl-link">{notOpen}</a> : notOpen}</p>}
         </article>
       </div>
-      <Link href={`/${locale}/pricing`} className="pl-link inline-flex items-center gap-1">{t.all}<ArrowRight aria-hidden="true" className="size-4" /></Link>
+      <Link href={`/${locale}/pricing?market=${market}`} className="pl-link inline-flex items-center gap-1">{t.all}<ArrowRight aria-hidden="true" className="size-4" /></Link>
     </section>
   )
 }

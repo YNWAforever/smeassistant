@@ -1,5 +1,7 @@
 "use client"
 
+import type { Market } from "@sme-scanner/region"
+import { resolveMarketParam, withMarket } from "@/lib/funnel/pricing"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useCallback, useEffect, useRef, useState } from "react"
@@ -69,7 +71,7 @@ function pollStorage(): PollRecordStorage | null {
   }
 }
 
-export function ScanningPage({ locale, jobId }: { locale: PrototypeLocale; jobId: string }) {
+export function ScanningPage({ locale, jobId, market = resolveMarketParam(null, locale) }: { locale: PrototypeLocale; jobId: string; market?: Market }) {
   const c = copy[locale].funnel.scanning
   const router = useRouter()
   const [status, setStatus] = useState<ScanStatusResponse>({
@@ -279,7 +281,7 @@ export function ScanningPage({ locale, jobId }: { locale: PrototypeLocale; jobId
   const phases = view === "stalled" || view === "dead_lettered" ? stallCollectorPhases(base) : view === "failed" ? stopCollectorPhases(base) : base
 
   return (
-    <PublicPageFrame locale={locale}>
+    <PublicPageFrame locale={locale} market={market}>
       <main className="scanning-page">
         <div className="scan-status-hero" data-state={view}>
           <Badge variant="outline">
@@ -359,7 +361,7 @@ export function ScanningPage({ locale, jobId }: { locale: PrototypeLocale; jobId
               </Button>
               {stalled === "missing" ? (
                 <Button variant="outline" asChild>
-                  <Link href={`/${locale}/scan`}>
+                  <Link href={withMarket(`/${locale}/scan`, market)}>
                     {c.retry} <ArrowRight />
                   </Link>
                 </Button>
@@ -372,7 +374,7 @@ export function ScanningPage({ locale, jobId }: { locale: PrototypeLocale; jobId
           </div>
         )}
 
-        {view === "dead_lettered" && <ScanStuckCard locale={locale} reference={scanReference(jobId)} />}
+        {view === "dead_lettered" && <ScanStuckCard locale={locale} reference={scanReference(jobId)} market={market} />}
 
         {view === "failed" && (
           <div className="partial-result-card">
@@ -383,7 +385,7 @@ export function ScanningPage({ locale, jobId }: { locale: PrototypeLocale; jobId
               {status.failureCorrelationId && <small>{interpolate(c.failedReference, { reference: status.failureCorrelationId })}</small>}
             </div>
             <Button asChild>
-              <Link href={`/${locale}/scan`}>
+              <Link href={withMarket(`/${locale}/scan`, market)}>
                 {c.retry} <ArrowRight />
               </Link>
             </Button>

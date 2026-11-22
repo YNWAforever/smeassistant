@@ -6,6 +6,7 @@ import type { AssistantNextStep, EvidenceReference } from "@/lib/pocket-assistan
 import type { StudioBriefing } from "./context";
 import type { StudioBriefingResult } from "./context";
 import type {
+  StudioCitationRef,
   StudioConversation,
   StudioMessage,
   StudioStreamEvent,
@@ -95,7 +96,7 @@ interface CallLog {
   appends: StudioAppendMessageInput[];
   order: string[];
   /** Filled only by tests that assert the first-turn title rename. */
-  renames?: Array<{ title: string }>;
+  renames?: Array<{ title: string; expectedTitle?: string }>;
 }
 
 function makeStore(log: CallLog, overrides: Partial<StudioTurnStore> = {}): StudioTurnStore {
@@ -104,7 +105,7 @@ function makeStore(log: CallLog, overrides: Partial<StudioTurnStore> = {}): Stud
     getConversation: async () => conversation,
     listMessages: async () => [],
     renameConversation: async (args) => {
-      log.renames?.push({ title: args.title });
+      log.renames?.push({ title: args.title, ...(args.expectedTitle !== undefined ? { expectedTitle: args.expectedTitle } : {}) });
       return { ...conversation, title: args.title };
     },
     appendMessage: async (args) => {
@@ -271,7 +272,18 @@ describe("first-turn conversation title (v1.1)", () => {
       llm: makeLlm(log, { classification: { intent: "answer", title: "Review replies first" } }),
     }));
     expect(result.ok).toBe(true);
-    expect(log.renames).toEqual([{ title: "Review replies first" }]);
+    expect(log.renames).toEqual([{ title: "Review replies first", expectedTitle: "What should I do first?" }]);
+  });
+
+  it("never replaces a title the conversation already had, even one equal to the generated title", async () => {
+    const log: CallLog = { events: [], appends: [], order: [], renames: [] };
+    const titled = { ...conversation, title: "What should I do first?" };
+    const result = await runStudioTurn(baseInput(log, {
+      db: makeStore(log, { getConversation: async () => titled }),
+      llm: makeLlm(log, { classification: { intent: "answer", title: "A different model title" } }),
+    }));
+    expect(result.ok).toBe(true);
+    expect(log.renames).toEqual([]);
   });
 
   it("ignores a title after the first turn", async () => {
@@ -396,6 +408,75 @@ describe("runStudioTurn", () => {
       usage: { inputTokens: 100, outputTokens: 40, costUsd: 0.000123 },
     });
     expect(log.appends[1].parts[0]).toEqual({ kind: "text", text: "Hello owner" });
+  });
+
+  it("loads the current turn's attached evidence before older thread citations when the budget is full", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const oldRefs: StudioCitationRef[] = Array.from({ length: 8 }, (_, index) => ({
+      source: "document" as const,
+      documentVersionId: `old-doc-${index}`,
+      title: `Old ${index}`,
+      truncated: false,
+    }));
+    const currentRef: StudioCitationRef = {
+      source: "document",
+      documentVersionId: "current-doc",
+      title: "Current",
+      truncated: false,
+    };
+    const history: StudioMessage[] = [{
+      id: "m1",
+      conversationId: CONVERSATION_ID,
+      seq: 1,
+      role: "assistant",
+      content: "Earlier answer",
+      parts: [{ kind: "citation", refs: oldRefs }],
+      intent: null,
+      createdAt: "2026-11-07T00:00:00Z",
+    }];
+    let loaded: StudioCitationRef[] = [];
+    const store = makeStore(log, {
+      listMessages: async () => history,
+    });
+    await runStudioTurn(baseInput(log, {
+      db: store,
+      evidenceRefs: [currentRef],
+      loadEvidence: async (refs) => {
+        loaded = refs;
+        return [];
+      },
+    }));
+    expect(loaded[0]).toEqual(currentRef);
+    expect(loaded).toHaveLength(8);
+    expect(loaded.map((ref) => ref.source === "document" ? ref.documentVersionId : ref.searchBriefId)).not.toContain("old-doc-7");
+  });
+
+  it("puts every current-turn document in the final answer prompt even when five are long", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const currentRefs: StudioCitationRef[] = Array.from({ length: 5 }, (_, index) => ({
+      source: "document" as const,
+      documentVersionId: `current-doc-${index}`,
+      title: `Current doc ${index}`,
+      truncated: false,
+    }));
+    const contexts = currentRefs.map((ref, index) => ref.source === "document" ? {
+      source: "document" as const,
+      id: ref.documentVersionId,
+      title: ref.title,
+      text: `DOC_${index} ${"x".repeat(4_000)}`,
+      truncated: false,
+    } : null).filter((item) => item !== null);
+    let seen: Array<{ role: string; content: string }> = [];
+    const llm = makeLlm(log);
+    llm.answer = async (messages: Array<{ role: string; content: string }>, onDelta?: (delta: string) => void) => {
+      seen = messages;
+      onDelta?.("ok");
+      return { ok: true, streamed: true, result: { text: "ok", usage: { inputTokens: 1, outputTokens: 1 } } };
+    };
+    const store = makeStore(log);
+    await runStudioTurn(baseInput(log, { db: store, llm, evidenceRefs: currentRefs, loadEvidence: async () => contexts }));
+    const system = seen[0]?.content ?? "";
+    for (let index = 0; index < 5; index += 1) expect(system).toContain(`Current doc ${index}`);
   });
 
   it("stores the classification's allowlisted evidence and next step, dropping ids outside the briefing", async () => {

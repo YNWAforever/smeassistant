@@ -102,6 +102,14 @@ describe("GET /api/studio/conversations", () => {
     expect(await res.json()).toEqual({ error: "unavailable" });
   });
 
+  it("limits the all-locations rail to conversations in the manager's current scope", async () => {
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", []));
+    mocks.listConversations.mockResolvedValue([row, { ...row, id: "shared", location_id: null }]);
+    const res = await list(`workspaceId=${WORKSPACE_ID}`);
+    expect(res.status).toBe(200);
+    expect((await res.json()).conversations.map((entry: { id: string }) => entry.id)).toEqual(["shared"]);
+  });
+
   it("refuses a location outside a scoped manager's scope before reading rows", async () => {
     mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", ["33333333-3333-4333-8333-333333333333"]));
     const res = await list(`workspaceId=${WORKSPACE_ID}&locationId=${LOCATION_ID}`);
@@ -121,8 +129,34 @@ describe("GET /api/studio/conversations", () => {
       workspaceId: WORKSPACE_ID,
       actorId: auth("owner").membership.userId,
       locationId: LOCATION_ID,
+      locationIds: null,
+      query: null,
       limit: 40,
     });
+  });
+
+  it("passes a trimmed title search and keeps the manager's permitted ids before LIMIT", async () => {
+    const scope = ["33333333-3333-4333-8333-333333333333"];
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", scope));
+    const res = await list(`workspaceId=${WORKSPACE_ID}&q=${encodeURIComponent("  budget  ")}`);
+    expect(res.status).toBe(200);
+    expect(mocks.listConversations).toHaveBeenCalledWith({
+      workspaceId: WORKSPACE_ID,
+      actorId: auth("manager", scope).membership.userId,
+      locationId: null,
+      locationIds: scope,
+      query: "budget",
+      limit: 40,
+    });
+  });
+
+  it("rejects an over-long search before auth and treats blank q as absent", async () => {
+    const long = await list(`workspaceId=${WORKSPACE_ID}&q=${"x".repeat(141)}`);
+    expect(long.status).toBe(400);
+    expect(await long.json()).toEqual({ error: "invalid_input" });
+    expect(mocks.authorizeWorkspaceRequest).not.toHaveBeenCalled();
+    await list(`workspaceId=${WORKSPACE_ID}&q=${encodeURIComponent("   ")}`);
+    expect(mocks.listConversations).toHaveBeenCalledWith(expect.objectContaining({ query: null }));
   });
 
   it("treats an empty locationId as absent", async () => {
@@ -158,7 +192,7 @@ describe("POST /api/studio/conversations", () => {
     ["bad workspace", { workspaceId: "nope" }],
     ["bad location", { workspaceId: WORKSPACE_ID, locationId: "nope" }],
     ["bad title type", { workspaceId: WORKSPACE_ID, title: 5 }],
-    ["title too long", { workspaceId: WORKSPACE_ID, title: "x".repeat(81) }],
+    ["title too long", { workspaceId: WORKSPACE_ID, title: "x".repeat(141) }],
   ])("rejects %s with 400 before auth", async (_label, body) => {
     const request = new Request("https://app.test/api/studio/conversations", { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) });
     const { POST } = await import("./route");
@@ -166,6 +200,16 @@ describe("POST /api/studio/conversations", () => {
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: "invalid_input" });
     expect(mocks.authorizeWorkspaceRequest).not.toHaveBeenCalled();
+  });
+
+  it("accepts a 140-character search query and a 140-character create title", async () => {
+    const needle = "q".repeat(140);
+    const res = await list(`workspaceId=${WORKSPACE_ID}&q=${needle}`);
+    expect(res.status).toBe(200);
+    expect(mocks.listConversations).toHaveBeenCalledWith(expect.objectContaining({ query: needle }));
+    const created = await create({ workspaceId: WORKSPACE_ID, title: needle });
+    expect(created.status).toBe(201);
+    expect(mocks.createConversation).toHaveBeenCalledWith(expect.objectContaining({ title: needle }));
   });
 
   it("creates a conversation and returns 201 with the wire envelope", async () => {

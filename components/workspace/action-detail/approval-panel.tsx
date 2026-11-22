@@ -36,6 +36,13 @@ export function StepPrimary({ ed }: { ed: ActionEditor }) {
     : <Button disabled={!ed.canGenerate || ed.showInputForm} onClick={() => void ed.generate()}>{ed.selectedVersion ? ed.ac.editor.regenerate : ed.ac.editor.generate}</Button>
 }
 
+function DownloadVersionButton({ ed }: { ed: ActionEditor }) {
+  return <Button variant="outline" disabled={!ed.canDeliver} onClick={() => void ed.deliver("export")}>
+    {ed.busy === "export" ? <LoaderCircle /> : <Download />}
+    {ed.exported ? ed.ac.delivery.exportAgain : ed.ac.delivery.exportApproved}
+  </Button>
+}
+
 export function ApprovalPanel({ ed }: { ed: ActionEditor }) {
   const { ac, canApprove, dirty, selectedVersion, setEditingVersionId, publishPanel, instagramPublishPanel, locale, allowanceBlocked, base } = ed
   const step = editorStep(ed)
@@ -56,12 +63,13 @@ export function ApprovalPanel({ ed }: { ed: ActionEditor }) {
           : ac.delivery.noConnector}</p>
       {allowanceBlocked && <div role="alert"><strong>{ac.delivery.allowanceTitle}</strong><p>{ac.delivery.allowanceBody}</p><Link href={`${base}/settings/plan`}>{ac.delivery.billing}</Link></div>}
       <StepPrimary ed={ed} />
+      {ed.offer && <DownloadVersionButton ed={ed} />}
       <PublishControls ed={ed} />
     </>}
   </SectionCard></div>
 }
 
-/** File output and the less common refusal remain available behind Why. */
+/** The version record, change requests and download for other tasks live in the workflow details. */
 export function VersionDetails({ ed }: { ed: ActionEditor }) {
   const { ac } = ed
   return <>
@@ -72,7 +80,7 @@ export function VersionDetails({ ed }: { ed: ActionEditor }) {
     {editorStep(ed) !== 2 && ed.selectedVersion && ed.publishPanel?.deliveries.some((row) => row.versionId === ed.selectedVersion!.id) && <PublishControls ed={ed} />}
     {ed.selectedVersion && !ed.isApprovedCurrent && <div className="field-stack"><Label htmlFor="reviewer-comment">{ac.approval.comment}</Label><Textarea id="reviewer-comment" value={ed.comment} onChange={(event) => ed.setComment(event.target.value)} disabled={!ed.canApprove} rows={3} /></div>}
     {ed.selectedVersion && !ed.isApprovedCurrent && <details><summary>{ac.approval.requestChanges}</summary><Button disabled={!ed.canApprove || ed.dirty || ed.approval === "changes_requested"} onClick={() => void ed.setDecision("changes_requested")}>{ed.locale === "zh-HK" ? "記低呢版要改" : "Record requested changes"}</Button><details><summary>{ac.approval.reject}</summary><AlertDialog><AlertDialogTrigger asChild><Button variant="ghost" disabled={!ed.canApprove || ed.dirty || ed.approval === "rejected"}>{ac.approval.reject}</Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{ac.approval.rejectTitle}</AlertDialogTitle><AlertDialogDescription>{ac.approval.rejectBody}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{ac.approval.cancel}</AlertDialogCancel><AlertDialogAction onClick={() => void ed.setDecision("rejected")}>{ac.approval.rejectVersion}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog></details></details>}
-    {ed.isApprovedCurrent && <Button variant="outline" disabled={!ed.canDeliver} onClick={() => void ed.deliver("export")}>{ed.busy === "export" ? <LoaderCircle /> : <Download />} {ed.exported ? ac.delivery.exportAgain : ac.delivery.exportApproved}</Button>}
+    {ed.isApprovedCurrent && (!ed.offer || ed.checklistSteps || editorStep(ed) !== 2) && <DownloadVersionButton ed={ed} />}
   </>
 }
 

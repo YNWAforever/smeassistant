@@ -13,6 +13,19 @@ import { LEGAL_POLICY_VERSION } from "../legal/policy";
  */
 export const CONSENT_POLICY_VERSION = LEGAL_POLICY_VERSION;
 
+/** Unlock must echo the version actually displayed; no compatibility default. */
+export function parseUnlockConsentPolicyVersion(submitted: unknown, current: string = CONSENT_POLICY_VERSION):
+  | { ok: true; policyVersion: string }
+  | { ok: false; error: "consent_policy_version_required" | "consent_policy_stale"; status: 400 | 409 } {
+  if (typeof submitted !== "string" || !submitted.trim()) {
+    return { ok: false, error: "consent_policy_version_required", status: 400 };
+  }
+  if (submitted !== current) {
+    return { ok: false, error: "consent_policy_stale", status: 409 };
+  }
+  return { ok: true, policyVersion: current };
+}
+
 /**
  * Resolves the version to stamp, given the raw REPORT_CONSENT_POLICY_VERSION value.
  *

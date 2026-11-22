@@ -164,7 +164,7 @@ export type FunnelCopy = {
     consentTitle: string
     consentBody: string
     privacyNote: string
-    errors: { business: string; place: string; industry: string; district: string; website: string; consent: string; consentStale: string; submit: string; network: string }
+    errors: { business: string; place: string; industry: string; district: string; website: string; consent: string; consentStale: string; legacyRescan: string; submit: string; network: string }
     back: string
     continue: string
     start: string

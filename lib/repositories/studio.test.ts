@@ -21,6 +21,7 @@ import {
   STUDIO_CONVERSATION_NOT_FOUND,
   StudioConversationArchivedError,
   StudioConversationNotFoundError,
+  deriveStudioImportConversationId,
   toStudioConversation,
   toStudioMessage,
   studioRepository,
@@ -91,7 +92,10 @@ describe("studioRepository.listConversations", () => {
       // A null location filter means the whole workspace; a location also admits
       // workspace-wide conversations, exactly like owner actions do.
       expect(sql).toContain("($3::uuid IS NULL OR c.location_id=$3 OR c.location_id IS NULL)");
-      expect(values).toEqual([WORKSPACE, ACTOR, null, 40]);
+      // No search or manager-scope filter means both bound values are null.
+      expect(sql).toContain("($5::text IS NULL OR strpos(lower(c.title), lower($5)) > 0)");
+      expect(sql).toContain("($6::uuid[] IS NULL OR c.location_id IS NULL OR c.location_id = ANY($6::uuid[]))");
+      expect(values).toEqual([WORKSPACE, ACTOR, null, 40, null, null]);
       return { rows: [conversationRow()] };
     });
     const rows = await studioRepository(db).listConversations({ workspaceId: WORKSPACE, actorId: ACTOR });
@@ -101,7 +105,7 @@ describe("studioRepository.listConversations", () => {
 
   it("passes an explicit location and clamps the limit to the rail window", async () => {
     const db = executor((_sql, values) => {
-      expect(values).toEqual([WORKSPACE, ACTOR, LOCATION, 100]);
+      expect(values).toEqual([WORKSPACE, ACTOR, LOCATION, 100, null, null]);
       return { rows: [] };
     });
     await studioRepository(db).listConversations({
@@ -110,6 +114,49 @@ describe("studioRepository.listConversations", () => {
       locationId: LOCATION,
       limit: 500,
     });
+    expect(db.query).toHaveBeenCalledTimes(1);
+  });
+
+  it("searches titles as a literal case-insensitive substring with a bounded needle", async () => {
+    const first = executor((_sql, values) => {
+      expect(values[4]).toBe("B".repeat(140));
+      return { rows: [] };
+    });
+    await studioRepository(first).listConversations({
+      workspaceId: WORKSPACE,
+      actorId: ACTOR,
+      query: `  ${"B".repeat(160)}  `,
+    });
+    expect(first.query).toHaveBeenCalledTimes(1);
+    const second = executor((_sql, values) => {
+      expect(values[4]).toBeNull();
+      return { rows: [] };
+    });
+    await studioRepository(second).listConversations({ workspaceId: WORKSPACE, actorId: ACTOR, query: "   " });
+    expect(second.query).toHaveBeenCalledTimes(1);
+  });
+
+  it("applies a scoped manager's permitted ids before LIMIT", async () => {
+    const db = executor((sql, values) => {
+      expect(sql).toContain("c.location_id = ANY($6::uuid[])");
+      expect(values[5]).toEqual([LOCATION]);
+      return { rows: [] };
+    });
+    await studioRepository(db).listConversations({
+      workspaceId: WORKSPACE,
+      actorId: ACTOR,
+      locationIds: [LOCATION],
+      query: "budget",
+    });
+    expect(db.query).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an empty permit list as workspace-wide rows only", async () => {
+    const db = executor((_sql, values) => {
+      expect(values[5]).toEqual([]);
+      return { rows: [] };
+    });
+    await studioRepository(db).listConversations({ workspaceId: WORKSPACE, actorId: ACTOR, locationIds: [] });
     expect(db.query).toHaveBeenCalledTimes(1);
   });
 
@@ -212,7 +259,8 @@ describe("studioRepository.renameConversation / archiveConversation", () => {
     const db = executor((sql, values) => {
       if (sql.startsWith("UPDATE studio_conversations SET title")) {
         expect(sql).toContain("WHERE id=$1 AND workspace_id=$2 AND created_by=$3");
-        expect(values).toEqual([CONVERSATION, WORKSPACE, ACTOR, "Launch week"]);
+        expect(sql).toContain("AND ($5::text IS NULL OR title=$5)");
+        expect(values).toEqual([CONVERSATION, WORKSPACE, ACTOR, "Launch week", null]);
         return { rows: [conversationRow({ title: "Launch week" })] };
       }
       throw new Error(`unexpected query: ${sql}`);
@@ -221,6 +269,24 @@ describe("studioRepository.renameConversation / archiveConversation", () => {
     await expect(
       repo.renameConversation({ workspaceId: WORKSPACE, actorId: ACTOR, conversationId: CONVERSATION, title: "Launch week" }),
     ).resolves.toMatchObject({ title: "Launch week" });
+  });
+
+  it("only applies a conditional rename while the expected title still matches", async () => {
+    const db = executor((sql, values) => {
+      expect(sql).toContain("AND ($5::text IS NULL OR title=$5)");
+      expect(values).toEqual([CONVERSATION, WORKSPACE, ACTOR, "Classifier title", "First message"]);
+      return { rows: [] };
+    });
+    const repo = studioRepository(db);
+    await expect(
+      repo.renameConversation({
+        workspaceId: WORKSPACE,
+        actorId: ACTOR,
+        conversationId: CONVERSATION,
+        title: "Classifier title",
+        expectedTitle: "First message",
+      }),
+    ).resolves.toBeNull();
   });
 
   it("returns null instead of throwing for a missing/foreign conversation", async () => {
@@ -470,11 +536,20 @@ describe("studioRepository.importConversation (convergence bridge)", () => {
     const calls = transactionQuery.mock.calls;
     expect(String(calls[0][0])).toContain("INSERT INTO studio_conversations");
     expect(calls[0][1]).toEqual([WORKSPACE, LOCATION, ACTOR, "Local idea"]);
+    // One batched INSERT for every note instead of one round trip per note.
     expect(String(calls[1][0])).toContain("INSERT INTO studio_messages");
-    expect(calls[1][1].slice(0, 5)).toEqual([CONVERSATION, WORKSPACE, 1, ACTOR, "First note"]);
-    expect(JSON.parse(calls[1][1][5])).toEqual([{ kind: "text", text: "First note" }]);
-    expect(calls[2][1].slice(0, 5)).toEqual([CONVERSATION, WORKSPACE, 2, ACTOR, "Second note"]);
-    expect(String(calls[3][0])).toContain("UPDATE studio_conversations");
+    expect(String(calls[1][0])).toContain("unnest(");
+    expect(String(calls[1][0])).toContain("ORDER BY note.seq");
+    expect(calls[1][1]).toEqual([
+      CONVERSATION,
+      WORKSPACE,
+      ACTOR,
+      [1, 2],
+      ["First note", "Second note"],
+      [JSON.stringify([{ kind: "text", text: "First note" }]), JSON.stringify([{ kind: "text", text: "Second note" }])],
+    ]);
+    expect(String(calls[2][0])).toContain("UPDATE studio_conversations");
+    expect(calls).toHaveLength(3);
   });
 
   it("rejects an empty import without opening a transaction", async () => {
@@ -493,7 +568,6 @@ describe("studioRepository.importConversation (convergence bridge)", () => {
     transactionQuery
       .mockResolvedValueOnce({ rows: [first] })
       .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [first] })
       .mockResolvedValueOnce({ rows: [second] })
       .mockResolvedValueOnce({ rows: [] })
@@ -511,7 +585,9 @@ describe("studioRepository.importConversation (convergence bridge)", () => {
 
     expect(result.messageCount).toBe(3);
     expect(result.conversations.map((conversation) => conversation.id)).toEqual([CONVERSATION, MESSAGE]);
-    expect(transactionQuery).toHaveBeenCalledTimes(7);
+    // Two threads: conversation + batched note INSERT + update each; no per-note round trip.
+    expect(transactionQuery).toHaveBeenCalledTimes(6);
+    expect(transactionQuery.mock.calls.filter(([sql]) => String(sql).includes("INSERT INTO studio_messages"))).toHaveLength(2);
   });
 
   it("rejects an empty or oversized bulk import before opening a transaction", async () => {
@@ -524,6 +600,197 @@ describe("studioRepository.importConversation (convergence bridge)", () => {
       workspaceId: WORKSPACE,
       actorId: ACTOR,
       threads: [{ title: "blank", notes: ["   "] }],
+    })).rejects.toThrow("studio_import_invalid");
+    expect(transactionQuery).not.toHaveBeenCalled();
+  });
+
+  it("imports the full size of a local scope: 50 threads and 2,000 notes in one transaction", async () => {
+    let conversations = 0;
+    transactionQuery.mockImplementation(async (sql: string) => {
+      if (String(sql).includes("INSERT INTO studio_conversations")) {
+        conversations += 1;
+        return { rows: [conversationRow({ id: `00000000-0000-4000-8000-${String(conversations).padStart(12, "0")}` })] };
+      }
+      if (String(sql).includes("UPDATE studio_conversations")) return { rows: [conversationRow()] };
+      return { rows: [] };
+    });
+    const threads = Array.from({ length: 50 }, () => ({
+      title: "長".repeat(140),
+      notes: Array.from({ length: 40 }, (_, index) => `note ${index + 1}`),
+    }));
+
+    const result = await studioRepository().importConversations({
+      workspaceId: WORKSPACE,
+      actorId: ACTOR,
+      threads,
+    });
+
+    expect(result.conversations).toHaveLength(50);
+    expect(result.messageCount).toBe(2_000);
+    // 50 batched note INSERTs (40 rows each), not 2,000 per-note round trips.
+    const messageInserts = transactionQuery.mock.calls.filter(([sql]) => String(sql).includes("INSERT INTO studio_messages"));
+    expect(messageInserts).toHaveLength(50);
+    expect(messageInserts.every((call) => (call[1] as unknown[])[3] instanceof Array && ((call[1] as unknown[])[3] as unknown[]).length === 40)).toBe(true);
+    expect(transactionQuery.mock.calls.filter(([sql]) => String(sql).includes("INSERT INTO studio_conversations"))).toHaveLength(50);
+    expect(transactionQuery.mock.calls).toHaveLength(150);
+  });
+
+  it("accepts a 140-character local title and stores it whole by code point", async () => {
+    transactionQuery
+      .mockResolvedValueOnce({ rows: [conversationRow({ id: CONVERSATION })] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [conversationRow({ id: CONVERSATION })] });
+    // 140 code points locally, including surrogate pairs: unsplit at the bound.
+    const title = "😀".repeat(100) + "長".repeat(40);
+
+    const result = await studioRepository().importConversation({
+      workspaceId: WORKSPACE,
+      actorId: ACTOR,
+      title,
+      notes: ["First note"],
+    });
+
+    expect(result.messageCount).toBe(1);
+    expect(transactionQuery.mock.calls[0][1]).toEqual([WORKSPACE, null, ACTOR, title]);
+    expect(Array.from(transactionQuery.mock.calls[0][1][3] as string)).toHaveLength(140);
+  });
+
+  it("preserves an imported 140-character title exactly, including internal whitespace", async () => {
+    transactionQuery
+      .mockResolvedValueOnce({ rows: [conversationRow({ id: CONVERSATION })] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [conversationRow({ id: CONVERSATION })] });
+    // 140 code points with internal double spaces/tabs that a rename would
+    // collapse; the imported title must keep exactly what the owner typed.
+    const typed = "Weekly  plan\tfor   the shop";
+    const title = `${typed} ${"長".repeat(140 - Array.from(typed).length - 1)}`;
+    expect(Array.from(title)).toHaveLength(140);
+
+    await studioRepository().importConversation({
+      workspaceId: WORKSPACE,
+      actorId: ACTOR,
+      title,
+      notes: ["First note"],
+    });
+
+    expect(transactionQuery.mock.calls[0][1]).toEqual([WORKSPACE, null, ACTOR, title]);
+  });
+
+  it("derives one idempotent conversation id per local thread, scoped by branch and actor", () => {
+    const identity = { workspaceId: WORKSPACE, actorId: ACTOR, locationId: null as string | null, localThreadId: "local-thread-1" };
+    const derived = deriveStudioImportConversationId(identity);
+    expect(derived).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(deriveStudioImportConversationId(identity)).toBe(derived);
+    expect(deriveStudioImportConversationId({ ...identity, locationId: LOCATION })).not.toBe(derived);
+    expect(deriveStudioImportConversationId({ ...identity, actorId: OTHER_ACTOR })).not.toBe(derived);
+    expect(deriveStudioImportConversationId({ ...identity, localThreadId: "local-thread-2" })).not.toBe(derived);
+    // The local id is opaque: surrounding spaces are different bytes.
+    expect(deriveStudioImportConversationId({ ...identity, localThreadId: " local-thread-1 " })).not.toBe(derived);
+    // PostgreSQL uuid comparisons ignore case, so the scope hashing must too.
+    const branched = deriveStudioImportConversationId({ ...identity, locationId: LOCATION });
+    expect(deriveStudioImportConversationId({
+      ...identity,
+      workspaceId: WORKSPACE.toUpperCase(),
+      actorId: ACTOR.toUpperCase(),
+      locationId: LOCATION.toUpperCase(),
+    })).toBe(branched);
+  });
+
+  it("treats a retried local thread import as idempotent instead of duplicating its notes", async () => {
+    const identity = { workspaceId: WORKSPACE, actorId: ACTOR, locationId: LOCATION, localThreadId: "local-thread-1" };
+    const derived = deriveStudioImportConversationId(identity);
+    transactionQuery
+      .mockResolvedValueOnce({ rows: [conversationRow({ id: CONVERSATION, location_id: LOCATION })] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [conversationRow({ id: CONVERSATION, location_id: LOCATION })] });
+
+    const created = await studioRepository().importConversation({
+      workspaceId: WORKSPACE,
+      actorId: ACTOR,
+      locationId: LOCATION,
+      title: "Local idea",
+      notes: ["First note", "Second note"],
+      localThreadId: "local-thread-1",
+    });
+
+    expect(created.deduplicated).toBe(false);
+    expect(created.messageCount).toBe(2);
+    expect(transactionQuery.mock.calls[0][1][0]).toBe(derived);
+    expect(String(transactionQuery.mock.calls[0][0])).toContain("ON CONFLICT (id) DO NOTHING");
+    expect(transactionQuery.mock.calls.filter(([sql]) => String(sql).includes("INSERT INTO studio_messages"))).toHaveLength(1);
+
+    transactionQuery.mockClear();
+    transactionQuery
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ present: true }] })
+      .mockResolvedValueOnce({ rows: [conversationRow({ id: derived, location_id: LOCATION, title: "Local idea" })] });
+
+    const retried = await studioRepository().importConversation({
+      workspaceId: WORKSPACE,
+      actorId: ACTOR,
+      locationId: LOCATION,
+      title: "Local idea",
+      notes: ["First note", "Second note"],
+      localThreadId: "local-thread-1",
+    });
+
+    expect(retried).toEqual({ conversation: expect.objectContaining({ id: derived }), messageCount: 0, deduplicated: true });
+    expect(transactionQuery).toHaveBeenCalledTimes(3);
+    expect(transactionQuery.mock.calls.some(([sql]) => String(sql).includes("INSERT INTO studio_messages"))).toBe(false);
+    expect(transactionQuery.mock.calls.some(([sql]) => String(sql).includes("UPDATE studio_conversations"))).toBe(false);
+  });
+
+  it("keeps the random-id insert for clients without a local thread id", async () => {
+    transactionQuery
+      .mockResolvedValueOnce({ rows: [conversationRow({ id: CONVERSATION })] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [conversationRow({ id: CONVERSATION })] });
+    await studioRepository().importConversation({ workspaceId: WORKSPACE, actorId: ACTOR, title: "Local idea", notes: ["note"] });
+    expect(String(transactionQuery.mock.calls[0][0])).not.toContain("ON CONFLICT");
+    expect(transactionQuery.mock.calls[0][1]).toEqual([WORKSPACE, null, ACTOR, "Local idea"]);
+  });
+
+  it("inserts overlapping bulk rows in deterministic id order but returns request order", async () => {
+    const derived = (localThreadId: string) => deriveStudioImportConversationId({
+      workspaceId: WORKSPACE,
+      actorId: ACTOR,
+      locationId: null,
+      localThreadId,
+    });
+    const first = derived("local-a");
+    const second = derived("local-b");
+    const requestOrder = first.localeCompare(second) <= 0 ? ["local-a", "local-b"] : ["local-b", "local-a"];
+    const expectedOrder = [...requestOrder].sort((left, right) => derived(left).localeCompare(derived(right)));
+    transactionQuery.mockImplementation(async (sql: string, values: unknown[]) => {
+      if (String(sql).includes("INSERT INTO studio_conversations")) {
+        return { rows: [conversationRow({ id: values[0], title: "bulk" })] };
+      }
+      if (String(sql).includes("UPDATE studio_conversations")) {
+        return { rows: [conversationRow({ id: values[0], title: "bulk" })] };
+      }
+      return { rows: [] };
+    });
+
+    const result = await studioRepository().importConversations({
+      workspaceId: WORKSPACE,
+      actorId: ACTOR,
+      threads: requestOrder.map((localThreadId) => ({ title: "bulk", notes: ["note"], localThreadId })),
+    });
+
+    expect(result.conversations.map((conversation) => conversation.id)).toEqual(requestOrder.map(derived));
+    expect(result.createdCount).toBe(2);
+    expect(result.messageCount).toBe(2);
+    const insertedIds = transactionQuery.mock.calls
+      .filter(([sql]) => String(sql).includes("INSERT INTO studio_conversations"))
+      .map(([, values]) => (values as unknown[])[0]);
+    expect(insertedIds).toEqual(expectedOrder.map(derived));
+  });
+
+  it("rejects a 51-thread batch before opening a transaction", async () => {
+    await expect(studioRepository().importConversations({
+      workspaceId: WORKSPACE,
+      actorId: ACTOR,
+      threads: Array.from({ length: 51 }, () => ({ title: "t", notes: ["note"] })),
     })).rejects.toThrow("studio_import_invalid");
     expect(transactionQuery).not.toHaveBeenCalled();
   });
@@ -716,6 +983,45 @@ describe("wire mappers", () => {
     ] }]);
   });
 
+  it("attaches all 20 cited documents to the opening imported message only", async () => {
+    const documents = Array.from({ length: 20 }, (_, index) => ({
+      source: "document" as const,
+      documentVersionId: `doc-${index + 1}`,
+      title: `Document ${index + 1}.pdf`,
+      truncated: false,
+    }));
+    const first = conversationRow({ id: CONVERSATION, title: "Local idea" });
+    transactionQuery
+      .mockResolvedValueOnce({ rows: [first] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [first] });
+    await studioRepository().importConversation({
+      workspaceId: WORKSPACE,
+      actorId: ACTOR,
+      title: "Local idea",
+      notes: ["First note", "Second note"],
+      documents,
+    });
+    const calls = transactionQuery.mock.calls;
+    expect(JSON.parse((calls[1][1][5] as string[])[0])).toEqual([
+      { kind: "text", text: "First note" },
+      { kind: "citation", refs: documents },
+    ]);
+    expect(JSON.parse((calls[1][1][5] as string[])[1])).toEqual([{ kind: "text", text: "Second note" }]);
+  });
+
+  it("retains all 20 imported document citations when history is parsed", () => {
+    const refs = Array.from({ length: 20 }, (_, index) => ({
+      source: "document" as const,
+      documentVersionId: `doc-${index + 1}`,
+      title: `Document ${index + 1}.pdf`,
+      truncated: false,
+    }));
+    const message = toStudioMessage({ ...MESSAGE_ROW, parts: [{ kind: "citation", refs }] } as never);
+    expect(message.parts).toEqual([{ kind: "citation", refs }]);
+  });
+
   it("attaches cited documents to the opening imported message only", async () => {
     const first = conversationRow({ id: CONVERSATION, title: "Local idea" });
     transactionQuery
@@ -731,11 +1037,11 @@ describe("wire mappers", () => {
       documents: [{ source: "document", documentVersionId: "doc-1", title: "Shop facts.pdf", truncated: false }],
     });
     const calls = transactionQuery.mock.calls;
-    expect(JSON.parse(calls[1][1][5])).toEqual([
+    expect(JSON.parse((calls[1][1][5] as string[])[0])).toEqual([
       { kind: "text", text: "First note" },
       { kind: "citation", refs: [{ source: "document", documentVersionId: "doc-1", title: "Shop facts.pdf", truncated: false }] },
     ]);
-    expect(JSON.parse(calls[2][1][5])).toEqual([{ kind: "text", text: "Second note" }]);
+    expect(JSON.parse((calls[1][1][5] as string[])[1])).toEqual([{ kind: "text", text: "Second note" }]);
   });
 
   it("drops an unknown stored intent rather than widening the wire union", () => {

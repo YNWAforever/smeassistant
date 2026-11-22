@@ -6,6 +6,7 @@ import {
   stripeConfigured,
 } from "@/lib/stripe";
 import { billingRepository } from "@/lib/repositories/billing";
+import { billingStripeOptions, currentCustomerSubscriptions, currentCustomerCheckouts, selectEntitledSubscription } from "@/lib/commercial/billing-subscriptions";
 import {
   workspaceTierForStripeSubscriptionStatus,
   type WorkspaceTier,
@@ -118,9 +119,10 @@ async function findWorkspaceForSubscription(
 async function retrieveCurrentSubscription(
   stripe: ReturnType<typeof getStripeClient>,
   subscriptionId: string,
+  deadline: number,
 ): Promise<StripeSubscriptionSnapshot> {
   return (await stripe.subscriptions.retrieve(
-    subscriptionId,
+    subscriptionId, {}, billingStripeOptions(deadline),
   )) as unknown as StripeSubscriptionSnapshot;
 }
 
@@ -130,6 +132,49 @@ function requiredTierForSubscription(
   const tier = workspaceTierForStripeSubscriptionStatus(subscription.status);
   if (!tier) throw new Error("Stripe subscription has an unsupported status");
   return tier;
+}
+
+async function reconcileSubscription(
+  stripe: ReturnType<typeof getStripeClient>, repository: ReturnType<typeof billingRepository>,
+  subscriptionId: string, eventId: string, expectedWorkspaceId: string | null,
+) {
+  const deadline = Date.now() + 20_000;
+  const subscription = await retrieveCurrentSubscription(stripe, subscriptionId, deadline);
+  requiredTierForSubscription(subscription);
+  const workspace = await findWorkspaceForSubscription(repository, subscription);
+  if (!workspace) {
+    if (expectedWorkspaceId) throw new Error("checkout_workspace_unknown");
+    return;
+  }
+  if (expectedWorkspaceId && workspace.id !== expectedWorkspaceId) throw new Error("checkout_workspace_mismatch");
+  await repository.withBillingLock(workspace.id, async (locked) => {
+    const current = await locked.workspace(workspace.id);
+    if (!current) throw new Error("billing_workspace_missing");
+    const customerId = customerIdFromSubscription(subscription);
+    if (!customerId || (current.stripe_customer_id && current.stripe_customer_id !== customerId)) throw new Error("billing_customer_workspace_conflict");
+    if (!current.stripe_customer_id) {
+      if (workspaceIdFromMetadata(subscription.metadata) !== workspace.id) throw new Error("billing_customer_unmapped");
+      await locked.saveCustomer(workspace.id, customerId);
+    }
+    // Reconcile the whole current customer under the same lock as checkout.
+    // An old duplicate's cancellation cannot revoke a different paid contract.
+    const subscriptions = await currentCustomerSubscriptions(stripe, customerId, workspace.id, deadline);
+    const entitled = selectEntitledSubscription(subscriptions, current.stripe_subscription_id, workspace.id);
+    if (entitled) {
+      const checkouts = await currentCustomerCheckouts(stripe, customerId, workspace.id, deadline);
+      for (const checkout of checkouts.filter((session) => session.status === "open")) {
+        await stripe.checkout.sessions.expire(checkout.id, {}, billingStripeOptions(deadline));
+      }
+    }
+    const latest = (await locked.tierEvents(workspace.id, 1))[0];
+    if (current.tier === "paid" && latest?.source === "staff_grant") return;
+    if (!entitled && current.stripe_subscription_id && !subscriptions.some((item) => item.id === current.stripe_subscription_id)) {
+      throw new Error("authoritative_subscription_missing");
+    }
+    if (!entitled && !subscriptions.some((item) => item.id === subscription.id)) throw new Error("event_subscription_missing");
+    await locked.applyTier(workspace.id, entitled ? "paid" : "lite", eventId,
+      entitled?.id ?? current.stripe_subscription_id ?? subscription.id);
+  });
 }
 
 export async function POST(req: Request) {
@@ -188,48 +233,14 @@ export async function POST(req: Request) {
             "Stripe Checkout Session is missing its subscription id",
           );
 
-        const subscription = await retrieveCurrentSubscription(
-          stripe,
-          subscriptionId,
-        );
-        const targetTier = requiredTierForSubscription(subscription);
-        const workspace = await findWorkspaceForSubscription(
-          repository,
-          subscription,
-        );
-        if (!workspace)
-          throw new Error(
-            "Stripe Checkout Session references an unknown workspace",
-          );
-        if (workspace.id !== expectedWorkspaceId) {
-          throw new Error(
-            "Stripe Checkout and Subscription workspace metadata do not match",
-          );
-        }
-        if (workspace.tier !== targetTier) {
-          await repository.applyTier(workspace.id, targetTier, event.id);
-        }
+        await reconcileSubscription(stripe, repository, subscriptionId, event.id, expectedWorkspaceId);
       }
     } else if (SUBSCRIPTION_LIFECYCLE_EVENTS.has(event.type)) {
       const subscriptionId = subscriptionIdFromLifecycleEvent(event);
       if (!subscriptionId)
         throw new Error("Stripe subscription event is missing its object id");
 
-      // Retrieve current state because events can arrive out of order. The
-      // object returned here is authoritative at processing time even when the
-      // webhook currently being delivered describes an older transition.
-      const subscription = await retrieveCurrentSubscription(
-        stripe,
-        subscriptionId,
-      );
-      const targetTier = requiredTierForSubscription(subscription);
-      const workspace = await findWorkspaceForSubscription(
-        repository,
-        subscription,
-      );
-      if (workspace && workspace.tier !== targetTier) {
-        await repository.applyTier(workspace.id, targetTier, event.id);
-      }
+      await reconcileSubscription(stripe, repository, subscriptionId, event.id, null);
     }
   } catch (err) {
     // A non-2xx response tells Stripe to retry this delivery. Swallowing the

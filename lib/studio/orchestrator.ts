@@ -24,7 +24,7 @@ import {
 import {
   STUDIO_HISTORY_TURNS,
   STUDIO_MESSAGE_MAX,
-  STUDIO_TITLE_MAX,
+  STUDIO_TITLE_GENERATED_MAX,
   type StudioConversation,
   type StudioCitationRef,
   type StudioErrorCode,
@@ -61,8 +61,10 @@ export interface StudioTurnStore {
   /**
    * Applies the classifier's first-turn title (v1.1). Optional: without it the
    * deterministic first-message title already stored by `appendMessage` stays.
+   * `expectedTitle` makes the update conditional, so a manual rename landing
+   * between append and classification is never overwritten.
    */
-  renameConversation?(args: { workspaceId: string; actorId: string; conversationId: string; title: string }): Promise<StudioConversation | null>;
+  renameConversation?(args: { workspaceId: string; actorId: string; conversationId: string; title: string; expectedTitle?: string }): Promise<StudioConversation | null>;
   appendMessage(args: StudioAppendMessageInput): Promise<{ message: StudioMessage; conversation: StudioConversation }>;
 }
 
@@ -174,7 +176,7 @@ function appendFailureCode(error: unknown): StudioErrorCode | null {
 
 function titleSuggestion(text: string): string {
   const oneLine = text.replace(/\s+/g, " ").trim();
-  return oneLine.slice(0, STUDIO_TITLE_MAX);
+  return oneLine.slice(0, STUDIO_TITLE_GENERATED_MAX);
 }
 
 function historyOf(messages: StudioMessage[]): Array<{ role: "user" | "assistant"; content: string }> {
@@ -209,6 +211,7 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
   const workspaceId = membership.workspaceId;
   const actorId = membership.userId;
   const text = input.text.trim().slice(0, STUDIO_MESSAGE_MAX);
+  const generatedTitle = titleSuggestion(text);
   const copy = studioText(locale);
   const emitter = createEmitter(input.emit);
   const cost = (usage: LLMUsage): number | null => (input.cost ? input.cost(usage) : null);
@@ -229,6 +232,10 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
     const conversation = await db.getConversation({ workspaceId, actorId, conversationId });
     if (!conversation) return { ok: false, code: "not_found", persisted: false };
     if (conversation.status !== "active") return { ok: false, code: "archived", persisted: false };
+    // A conversation that already has a title (created with one, renamed, or
+    // imported) keeps it: the classifier title is only for the first message of
+    // an untitled thread, even if it happens to equal the generated title.
+    const untitledBeforeTurn = conversation.title === "";
 
     // History is read before the new turn is appended so the model sees the
     // conversation up to (not including) this message.
@@ -249,13 +256,17 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
     const evidenceRefs = new Map<string, StudioCitationRef>();
     const refKey = (ref: StudioCitationRef): string =>
       ref.source === "document" ? `document:${ref.documentVersionId}` : `search_brief:${ref.searchBriefId}`;
+    // The evidence attached to the turn being answered is what the owner just
+    // chose; load it before older thread citations so the 8-reference budget
+    // cannot push the current evidence out of the model's grounding.
+    for (const ref of input.evidenceRefs ?? []) evidenceRefs.set(refKey(ref), ref);
     for (const message of historyMessages) {
       for (const part of message.parts) {
         if (part.kind !== "citation") continue;
         for (const ref of part.refs) if (!evidenceRefs.has(refKey(ref))) evidenceRefs.set(refKey(ref), ref);
       }
     }
-    for (const ref of input.evidenceRefs ?? []) if (!evidenceRefs.has(refKey(ref))) evidenceRefs.set(refKey(ref), ref);
+    const priorityEvidenceIds = [...new Set((input.evidenceRefs ?? []).map(refKey))];
     const evidenceToLoad = [...evidenceRefs.values()].slice(0, 8);
     let documents: StudioEvidenceContext[] = [];
     if (input.loadEvidence && evidenceToLoad.length) {
@@ -277,7 +288,7 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
         role: "user",
         content: text,
         parts: userParts,
-        titleSuggestion: titleSuggestion(text),
+        titleSuggestion: generatedTitle,
       })).message;
     } catch (error) {
       const code = appendFailureCode(error);
@@ -325,9 +336,12 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
 
     // v1.1: the first turn may name the conversation. This is cosmetic and must
     // never fail the turn; the deterministic first-message title is the fallback.
-    if (firstTurn && classification.title && db.renameConversation) {
+    // Only an untitled thread is eligible, and the rename is additionally
+    // conditional on that deterministic title still being stored, so a manual
+    // rename that races the classifier is preserved.
+    if (firstTurn && untitledBeforeTurn && classification.title && db.renameConversation) {
       try {
-        await db.renameConversation({ workspaceId, actorId, conversationId, title: classification.title });
+        await db.renameConversation({ workspaceId, actorId, conversationId, title: classification.title, expectedTitle: generatedTitle });
       } catch {
         // Keep the deterministic title.
       }
@@ -336,7 +350,7 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
     if (classification.intent === "answer") {
       return await executeAnswer({
         input, emitter, db, conversationId, workspaceId, actorId, locale, text, history, documents,
-        classification, evidenceById, cost, copy,
+        priorityEvidenceIds, classification, evidenceById, cost, copy,
       });
     }
     return await executeLive({
@@ -412,6 +426,7 @@ interface AnswerInput extends ExecuteCommon {
   text: string;
   history: Array<{ role: "user" | "assistant"; content: string }>;
   documents: StudioEvidenceContext[];
+  priorityEvidenceIds: string[];
   classification: Extract<StudioClassification, { intent: "answer" }>;
 }
 
@@ -424,6 +439,7 @@ async function executeAnswer(args: AnswerInput): Promise<StudioTurnResult> {
     history: args.history,
     message: args.text,
     documents: args.documents,
+    priorityEvidenceIds: args.priorityEvidenceIds,
   });
   let outcome: LLMStreamOutcome;
   try {

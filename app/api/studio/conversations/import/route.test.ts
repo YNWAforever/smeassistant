@@ -13,20 +13,39 @@ const mocks = vi.hoisted(() => ({
   authorizeWorkspaceRequest: vi.fn(),
   studioRepository: vi.fn(),
   importConversation: vi.fn(),
+  listConversationDocuments: vi.fn(),
   enforceRateLimit: vi.fn(),
   recordNeonEvent: vi.fn(),
 }));
+
+class MockConversationDocumentError extends Error {
+  constructor(readonly code: string) {
+    super(code);
+    this.name = "ConversationDocumentError";
+  }
+}
 
 vi.mock("@/lib/auth", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/auth")>()),
   authorizeWorkspaceRequest: (...args: unknown[]) => mocks.authorizeWorkspaceRequest(...args),
 }));
+vi.mock("@/lib/workspace/conversation-documents", () => ({
+  ConversationDocumentError: MockConversationDocumentError,
+  listConversationDocuments: (...args: unknown[]) => mocks.listConversationDocuments(...args),
+}));
 vi.mock("@/lib/repositories/studio", () => ({
   STUDIO_IMPORT_MAX_NOTES: 40,
+  STUDIO_IMPORT_MAX_DOCUMENTS: 20,
   StudioLocationNotFoundError: class StudioLocationNotFoundError extends Error {
     constructor() {
       super("studio_location_not_found");
       this.name = "StudioLocationNotFoundError";
+    }
+  },
+  StudioImportConflictError: class StudioImportConflictError extends Error {
+    constructor() {
+      super("studio_import_conflict");
+      this.name = "StudioImportConflictError";
     }
   },
   studioRepository: () => ({ importConversation: mocks.importConversation }),
@@ -70,6 +89,7 @@ beforeEach(() => {
   vi.stubEnv("CONVERSATION_HOME_ENABLED", "true");
   mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("owner"));
   mocks.importConversation.mockResolvedValue({ conversation: row, messageCount: 2 });
+  mocks.listConversationDocuments.mockResolvedValue([]);
   mocks.enforceRateLimit.mockResolvedValue({ allowed: true });
 });
 
@@ -97,7 +117,11 @@ describe("POST /api/studio/conversations/import", () => {
       { workspaceId: WORKSPACE_ID, title: "x", notes: ["a".repeat(4001)] },
       { workspaceId: WORKSPACE_ID, title: "x", notes: Array.from({ length: 41 }, () => "note") },
       { workspaceId: "nope", title: "x", notes: ["note"] },
-      { workspaceId: WORKSPACE_ID, title: "x".repeat(81), notes: ["note"] },
+      { workspaceId: WORKSPACE_ID, title: "x".repeat(141), notes: ["note"] },
+      { workspaceId: WORKSPACE_ID, title: "x", notes: ["note"], documentVersionIds: Array.from({ length: 21 }, () => "66666666-6666-4666-8666-666666666666") },
+      { workspaceId: WORKSPACE_ID, title: "x", notes: ["note"], localThreadId: 42 },
+      { workspaceId: WORKSPACE_ID, title: "x", notes: ["note"], localThreadId: "   " },
+      { workspaceId: WORKSPACE_ID, title: "x", notes: ["note"], localThreadId: "x".repeat(101) },
     ];
     for (const body of cases) {
       const res = await post(body);
@@ -146,6 +170,47 @@ describe("POST /api/studio/conversations/import", () => {
       payload: { surface: "conversation", notes: 2 },
     }));
     expect(JSON.stringify(mocks.recordNeonEvent.mock.calls)).not.toContain("First note");
+  });
+
+  it("accepts a full-size local thread: 140-character title, 40 notes and 20 cited documents", async () => {
+    const documentIds = Array.from({ length: 20 }, (_, index) => `66666666-6666-4666-8666-${String(index + 1).padStart(12, "0")}`);
+    mocks.listConversationDocuments.mockResolvedValue(documentIds.map((id, index) => ({
+      id,
+      title: `Document ${index + 1}.pdf`,
+      truncated: false,
+    })));
+    const title = "長".repeat(140);
+    const notes = Array.from({ length: 40 }, (_, index) => `Note ${index + 1}`);
+
+    const res = await post({ workspaceId: WORKSPACE_ID, title, notes, documentVersionIds: documentIds });
+
+    expect(res.status).toBe(201);
+    expect(mocks.listConversationDocuments).toHaveBeenCalledWith(
+      { workspaceId: WORKSPACE_ID, locationId: null },
+      documentIds,
+    );
+    expect(mocks.importConversation).toHaveBeenCalledWith(expect.objectContaining({
+      title,
+      notes,
+      documents: documentIds.map((id, index) => ({ source: "document", documentVersionId: id, title: `Document ${index + 1}.pdf`, truncated: false })),
+    }));
+  });
+
+  it("forwards the local thread id byte-for-byte and skips the duplicate audit on an idempotent retry", async () => {
+    mocks.importConversation.mockResolvedValueOnce({ conversation: row, messageCount: 0, deduplicated: true });
+    const res = await post({ ...VALID, localThreadId: " local-thread-1 " });
+    expect(res.status).toBe(201);
+    expect(mocks.importConversation).toHaveBeenCalledWith(expect.objectContaining({ localThreadId: " local-thread-1 " }));
+    expect(mocks.recordNeonEvent).not.toHaveBeenCalled();
+  });
+
+  it("maps an impossible deterministic-id collision to invalid_input without leaking the row", async () => {
+    const { StudioImportConflictError } = await import("@/lib/repositories/studio");
+    mocks.importConversation.mockRejectedValueOnce(new StudioImportConflictError());
+    const res = await post({ ...VALID, localThreadId: "local-thread-1" });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "invalid_input" });
+    expect(mocks.recordNeonEvent).not.toHaveBeenCalled();
   });
 
   it("maps a foreign location to 404, a refused limiter to 429 and an unexpected failure to 503", async () => {

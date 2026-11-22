@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { studioText } from "../../lib/studio/copy";
+import { conversationDesignCopy } from "../../lib/copy-conversation-design";
 
 import { test, expect, signIn, waitForHydration } from "../../test/e2e/fixtures";
 import { sql, type AcceptanceEnvironment } from "../../test/e2e/environment";
@@ -69,6 +70,31 @@ function seedSocialAction(environment: AcceptanceEnvironment, merchant: { worksp
 
 test.describe("Conversation Studio", () => {
   test.skip(!STUDIO_ENABLED, "requires CONVERSATION_STUDIO_ENABLED=true in the acceptance app env plus migration 0021");
+
+  test("preserves typed starter drafts and prevents sends from archived empty chats", async ({ page, merchant, environment }) => {
+    const copy = studioText("en");
+    await signIn(page, environment, merchant);
+    const base = `/en/owner/${merchant.slug}/conversation?location=primary`;
+    await page.goto(`${base}&new=1`);
+    await waitForHydration(page);
+    const composer = page.getByLabel(copy.composer.label);
+    const draft = "Keep the existing supplier question";
+    await composer.fill(draft);
+    await page.locator(".studio-starter").first().click();
+    await expect(composer).toHaveValue(new RegExp(`.+\\n\\n${draft}$`, "s"));
+    expect(new URL(page.url()).searchParams.get("chat")).toBeNull();
+
+    const created = await page.request.post("/api/studio/conversations", { data: { workspaceId: merchant.workspaceId, locationId: merchant.locationId } });
+    expect(created.status()).toBe(201);
+    const { conversation } = await created.json();
+    const archived = await page.request.patch(`/api/studio/conversations/${conversation.id}`, { data: { workspaceId: merchant.workspaceId, status: "archived" } });
+    expect(archived.status()).toBe(200);
+    await page.goto(`${base}&chat=${conversation.id}`);
+    await waitForHydration(page);
+    await expect(composer).toBeDisabled();
+    await expect(page.locator(".studio-starter").first()).toBeVisible();
+    await expect(page.locator(".studio-starter:enabled")).toHaveCount(0);
+  });
 
   for (const locale of ["en", "zh-HK", "zh-TW"] as const) {
     test(`keeps sharing names and mutation focus usable (${locale}, mobile and desktop)`, async ({ page, merchant, environment }) => {
@@ -373,6 +399,31 @@ test.describe("Conversation Studio", () => {
     });
   }
 
+  test("keeps a manually named chat through its first answer and resumes it from a stale bookmark", async ({ page, merchant, environment }) => {
+    await setModelScript(environment);
+    await signIn(page, environment, merchant);
+    const create = await page.request.post("/api/studio/conversations", { data: { workspaceId: merchant.workspaceId, locationId: merchant.locationId } });
+    expect(create.status()).toBe(201);
+    const { conversation } = await create.json();
+    const url = `/api/studio/conversations/${conversation.id}`;
+    const title = "Supplier follow-up";
+    expect((await page.request.patch(url, { data: { workspaceId: merchant.workspaceId, title } })).status()).toBe(200);
+
+    await page.goto(`/en/owner/${merchant.slug}/conversation?location=primary&chat=${randomUUID()}`);
+    await waitForHydration(page);
+    const active = page.locator('.studio-rail-select[aria-current="page"]');
+    await expect(active).toHaveText(title);
+    expect(new URL(page.url()).searchParams.get("chat")).toBe(conversation.id);
+    const copy = studioText("en");
+    await page.getByLabel(copy.composer.label).fill("Which supplier needs a call?");
+    await page.getByRole("button", { name: copy.composer.send }).click();
+    await expect(page.locator(".studio-message-assistant").last()).toContainText(ANSWER);
+    await expect(active).toHaveText(title);
+    const saved = await page.request.get(`${url}?workspaceId=${merchant.workspaceId}`);
+    expect(saved.status()).toBe(200);
+    expect((await saved.json()).conversation.title).toBe(title);
+  });
+
   test("an owner starts one continuous conversation from a starter and reloads back into its history", async ({ page, merchant, environment }) => {
     await setModelScript(environment);
     await signIn(page, environment, merchant);
@@ -548,23 +599,200 @@ test.describe("Conversation Studio", () => {
     await expect(page.locator(".studio-artifact-card")).toContainText("This week at the shop");
   });
 
+  test("finds an older conversation across the first page and opens it on its market calendar day", async ({ page, merchant, environment }) => {
+    await signIn(page, environment, merchant, "owner");
+    const oldest = randomUUID();
+    const owner = sql(environment.db, `select id from app_users where email='${merchant.emails.owner}';`);
+    sql(environment.db, `insert into studio_conversations(id,workspace_id,created_by,location_id,title,last_message_at)
+      values ('${oldest}','${merchant.workspaceId}','${owner}','${merchant.locationId}','Opening shift','2025-11-10T16:30:00Z');
+      insert into studio_conversations(workspace_id,created_by,location_id,title)
+      select '${merchant.workspaceId}','${owner}','${merchant.locationId}','Recent chat ' || n from generate_series(1,41) n;`);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/en/owner/${merchant.slug}/conversation?location=primary`);
+    const rail = page.locator(".studio-rail");
+    await expect(rail.getByText("Opening shift")).toHaveCount(0);
+    await rail.getByRole("searchbox").fill("opening SHIFT");
+    const row = rail.getByRole("button", { name: "Opening shift", exact: true });
+    await expect(row).toBeVisible();
+    await expect(rail.getByRole("heading", { name: "Nov 11, 2025" })).toBeVisible();
+    await row.click();
+    await expect(page).toHaveURL(new RegExp(`chat=${oldest}`));
+    await rail.getByRole("button", { name: "Rename: Opening shift" }).click();
+    const rename = rail.getByRole("textbox", { name: "Rename" });
+    await rename.fill("Holiday hours");
+    await rename.press("Enter");
+    await expect(rail.getByText("No matching conversations.")).toBeVisible();
+    await rail.getByRole("searchbox").fill("holiday");
+    await expect(rail.getByRole("button", { name: "Holiday hours", exact: true })).toBeVisible();
+  });
+
+  test("selecting a workspace-wide chat from a shop keeps all locations after reload", async ({ page, merchant, environment }) => {
+    const copy = studioText("en");
+    await signIn(page, environment, merchant, "owner");
+    const title = "Workspace-wide planning";
+    const created = await page.request.post("/api/studio/conversations", { data: { workspaceId: merchant.workspaceId, title } });
+    expect(created.status()).toBe(201);
+    const { conversation } = await created.json();
+    await page.goto(`/en/owner/${merchant.slug}/conversation?location=primary&new=1`);
+    await page.locator(".studio-rail").getByRole("button", { name: title, exact: true }).click();
+    await expect(page).toHaveURL(url => url.searchParams.get("chat") === conversation.id && url.searchParams.get("location") === "all");
+    const picker = page.getByRole("combobox", { name: copy.context.location });
+    await expect(picker).toHaveValue("all");
+    await page.reload();
+    await expect(picker).toHaveValue("all");
+  });
+
+  test("fills an intervening turn and preserves an unacknowledged same-text draft", async ({ page, merchant, environment }) => {
+    await signIn(page, environment, merchant, "owner");
+    const { workspaceId, locationId } = merchant;
+    const created = await page.request.post("/api/studio/conversations", { data: { workspaceId, locationId } });
+    expect(created.status()).toBe(201);
+    const { conversation } = await created.json();
+    const endpoint = `/api/studio/conversations/${conversation.id}/messages`;
+    const chat = `/en/owner/${merchant.slug}/conversation?chat=${conversation.id}&location=primary`;
+    await page.goto(chat);
+    const copy = studioText("en");
+    const composer = page.getByLabel(copy.composer.label);
+    const sendFromOtherTab = async (text: string) => {
+      await setModelScript(environment);
+      const sent = await page.request.post(endpoint, { data: { workspaceId, locationId, text } });
+      expect(sent.status()).toBe(200);
+      expect(await sent.text()).toContain('"type":"done"');
+    };
+    await sendFromOtherTab("What is the next priority?");
+    await setModelScript(environment);
+    await composer.fill("Show me the evidence.");
+    await page.getByRole("button", { name: copy.composer.send }).click();
+    const turns = page.locator(".studio-message-user");
+    await expect(turns).toHaveCount(2);
+    await expect(turns.first()).toContainText("What is the next priority?");
+    await expect(turns.last()).toContainText("Show me the evidence.");
+    await expect(page.locator(".studio-message-assistant")).toHaveCount(2);
+
+    const identical = "Which task should I open?";
+    await sendFromOtherTab(identical);
+    await page.route(url => url.pathname === endpoint, route => route.abort("failed"), { times: 1 });
+    await composer.fill(identical);
+    await page.getByRole("button", { name: copy.composer.send }).click();
+    await expect(page.getByRole("region", { name: copy.nav.aria }).getByRole("alert")).toContainText(copy.message.ambiguousRecovery);
+    await expect(composer).toHaveValue(identical);
+    await expect(turns).toHaveCount(3);
+  });
+
+  test("sends only the corrected question after retrying a failed chat creation", async ({ page, merchant, environment }) => {
+    await setModelScript(environment);
+    await signIn(page, environment, merchant, "owner");
+    await page.goto(`/en/owner/${merchant.slug}/conversation?location=primary`);
+    await waitForHydration(page);
+    // Intercept just the initial creation. The retry persists through the normal routes.
+    await page.route("**/api/studio/conversations", route => route.fulfill({ status: 503, json: { error: "unavailable" } }), { times: 1 });
+    const t = studioText("en");
+    const composer = page.getByRole("textbox", { name: t.composer.label });
+    await composer.fill("Original question");
+    await page.getByRole("button", { name: t.composer.send }).click();
+    const retry = page.getByRole("button", { name: t.message.retry });
+    await expect(retry).toBeVisible();
+    await composer.fill("Corrected question");
+    await retry.click();
+    await expect(page.locator(".studio-message-user")).toContainText("Corrected question");
+    await expect(page.locator(".studio-message-assistant").last()).toContainText(ANSWER);
+    expect(sql(environment.db, `select content from studio_messages where workspace_id='${merchant.workspaceId}' and role='user';`)).toBe("Corrected question");
+  });
+
   test("promotes a browser-local note thread into a persistent Studio conversation", async ({ page, merchant, environment }) => {
     await signIn(page, environment, merchant, "owner");
     await page.goto(`/en/owner/${merchant.slug}/conversation/notes`);
 
     // The archived workbench keeps browser-only notes; reveal them to create one.
     await page.getByRole("button", { name: "Browser-only notes" }).click();
-    await page.getByLabel("Your note").fill("First local note");
+    const longNote = "Lunch promotion for the weekend. ".repeat(6).trim();
+    await page.getByLabel("Your note").fill(longNote);
     await page.getByRole("button", { name: "Save local note" }).click();
-    await expect(page.locator(".conversation-note").first()).toContainText("First local note");
+    await expect(page.locator(".conversation-note").first()).toContainText(longNote);
 
-    // The convergence bridge imports the notes as opening user turns.
+    // The local title is 140 characters. Import keeps the complete note.
     await page.getByRole("button", { name: "Continue with Kinnso" }).click();
     await expect(page).toHaveURL(new RegExp(`/conversation\\?.*chat=`));
-    await expect(page.locator(".studio-message-user").first()).toContainText("First local note");
+    await expect(page.locator(".studio-message-user").first()).toContainText(longNote);
     const conversationId = new URL(page.url()).searchParams.get("chat")!;
     expect(sql(environment.db, `select count(*) from studio_messages where conversation_id='${conversationId}';`)).toBe("1");
-    expect(sql(environment.db, `select count(*) from studio_conversations where id='${conversationId}' and workspace_id='${merchant.workspaceId}';`)).toBe("1");
+    expect(sql(environment.db, `select title from studio_conversations where id='${conversationId}' and workspace_id='${merchant.workspaceId}';`)).toBe(longNote.slice(0, 140).trimEnd());
+  });
+
+  test("keeps simultaneous edits from two Notes tabs through import and opens a fresh chat from Notes", async ({ page, merchant, environment }) => {
+    await signIn(page, environment, merchant, "owner");
+    const notes = `/en/owner/${merchant.slug}/conversation/notes?location=primary`;
+    const save = { name: "Save local note" };
+    await page.goto(notes);
+    await page.getByRole("button", { name: "Browser-only notes" }).click();
+    await page.getByLabel("Your note").fill("Supplier meeting");
+    await page.getByRole("button", save).click();
+    await expect(page).toHaveURL(/thread=/);
+    const other = await page.context().newPage();
+    try {
+      const threadUrl = page.url();
+      await Promise.all([page.goto(threadUrl), other.goto(threadUrl)]);
+      await waitForHydration(other);
+      await expect(page.locator(".conversation-note")).toHaveText("Supplier meeting");
+      await expect(other.locator(".conversation-note")).toHaveText("Supplier meeting");
+      await Promise.all([page.getByLabel("Your note").fill("Check the delivery date"), other.getByLabel("Your note").fill("Confirm the quantity")]);
+      await expect(page.getByRole("button", save)).toBeEnabled();
+      await expect(other.getByRole("button", save)).toBeEnabled();
+      await Promise.all([page.getByRole("button", save).click(), other.getByRole("button", save).click()]);
+      await expect(page.locator(".conversation-note").filter({ hasText: "Check the delivery date" })).toBeVisible();
+      await expect(other.locator(".conversation-note").filter({ hasText: "Confirm the quantity" })).toBeVisible();
+      await page.reload();
+      await expect(page.locator(".conversation-note")).toHaveCount(3);
+      await page.getByRole("button", { name: "Continue with Kinnso" }).click();
+      const messages = page.locator(".studio-message-user");
+      await expect(messages).toHaveCount(3);
+      await expect(messages.filter({ hasText: "Check the delivery date" })).toHaveCount(1);
+      await expect(messages.filter({ hasText: "Confirm the quantity" })).toHaveCount(1);
+      await page.goto(notes);
+      await page.getByRole("link", { name: conversationDesignCopy.en.newPersistent, exact: true }).click();
+      await expect(page.getByRole("heading", { name: studioText("en").empty.title })).toBeVisible();
+      await expect(messages).toHaveCount(0);
+    } finally {
+      await other.close();
+    }
+  });
+
+  test("imports the same browser note once when two open Studio tabs click import", async ({ page, merchant, environment }) => {
+    await signIn(page, environment, merchant, "owner");
+    const studio = `/en/owner/${merchant.slug}/conversation`;
+    const title = "Two-tab supplier renewal";
+    await page.goto(`${studio}/notes?location=primary`);
+    await page.getByRole("button", { name: "Browser-only notes" }).click();
+    await page.getByLabel("Your note").fill(title);
+    await page.getByRole("button", { name: "Save local note" }).click();
+    await expect(page.locator(".conversation-note").first()).toContainText(title);
+    const other = await page.context().newPage();
+    try {
+      await Promise.all([page.goto(`${studio}?location=primary`), other.goto(`${studio}?location=primary`)]);
+      const importButton = { name: "Bring notes into Kinnso" };
+      const first = page.getByRole("button", importButton);
+      const second = other.getByRole("button", importButton);
+      await expect(first).toBeVisible();
+      await expect(second).toBeVisible();
+      // Keep the first write in flight while the other tab handles the same click.
+      let resume!: () => void;
+      const gate = new Promise<void>(resolve => { resume = resolve; });
+      await page.route("**/api/studio/conversations/import-bulk", async route => { await gate; await route.continue(); });
+      const started = page.waitForRequest(request => request.url().endsWith("/import-bulk"));
+      await first.click();
+      try {
+        await started;
+        await second.click();
+      } finally {
+        resume();
+      }
+      await expect(page.locator(".studio-rail-select").filter({ hasText: title })).toHaveCount(1);
+      await expect(second).toHaveCount(0);
+      expect(sql(environment.db, `select count(*) from studio_conversations where workspace_id='${merchant.workspaceId}' and title='${title}';`)).toBe("1");
+      expect(sql(environment.db, `select count(*) from studio_messages where workspace_id='${merchant.workspaceId}' and content='${title}';`)).toBe("1");
+    } finally {
+      await other.close();
+    }
   });
 
   test("imports all local note threads into persistent discussions in one click", async ({ page, merchant, environment }) => {
@@ -580,15 +808,31 @@ test.describe("Conversation Studio", () => {
     await page.getByRole("button", { name: "Save local note" }).click();
     await expect(page.locator(".conversation-note").first()).toContainText("Second local note");
 
+    // Fill the same browser store past the former 25-thread request limit.
+    await page.evaluate(() => {
+      const key = Object.keys(localStorage).find(key => key.startsWith("kinnso:conversation:v1:"));
+      if (!key) throw new Error("Fixture notes were not saved");
+      const stored = JSON.parse(localStorage.getItem(key)!);
+      for (let index = 3; index <= 26; index++) {
+        const title = `Imported fixture ${index}`;
+        stored.threads.push({ ...stored.threads[0], id: crypto.randomUUID(), title, notes: [title] });
+      }
+      localStorage.setItem(key, JSON.stringify(stored));
+    });
+    await page.reload();
     await page.getByRole("button", { name: /Import all to Kinnso/ }).click();
     await expect(page.getByText("Local threads are now in Kinnso.")).toBeVisible();
+    expect(sql(environment.db, `select count(*) from studio_conversations where workspace_id='${merchant.workspaceId}';`)).toBe("26");
     expect(sql(environment.db, `select count(*) from studio_messages where workspace_id='${merchant.workspaceId}' and content in ('First local note','Second local note');`)).toBe("2");
 
     // The persistent copies are listed and the local threads link to them.
     await page.reload();
     await waitForHydration(page);
-    await expect(page.locator(".conversation-persistent li")).toHaveCount(2);
-    await expect(page.getByRole("link", { name: /Open persistent copy/ }).first()).toBeVisible();
+    await expect(page.locator(".conversation-persistent li")).toHaveCount(8);
+    await page.getByRole("button", { name: "Browser-only notes" }).click();
+    await page.getByRole("button", { name: "Imported fixture 26", exact: true }).click();
+    await page.getByRole("link", { name: /Open persistent copy/ }).click();
+    await expect(page.locator(".studio-message-user").first()).toHaveText(/Imported fixture 26/);
   });
 
   test("starts a new Studio conversation from a workbench action deep link", async ({ page, merchant, environment }) => {
@@ -633,7 +877,6 @@ test.describe("Conversation Studio", () => {
     const history = await page.request.get(`/api/studio/conversations/${conversation.id}?workspaceId=${merchant.workspaceId}`);
     expect(history.status()).toBe(200);
     expect((await history.json()).messages).toEqual(expect.arrayContaining([expect.objectContaining({ role: "assistant", content: ANSWER })]));
-
     await page.goto(`/en/owner/${merchant.slug}/conversation?location=other&chat=00000000-0000-4000-8000-000000000000`);
     await expect(page).toHaveURL(new RegExp(`chat=${conversation.id}`));
     await expect(page.getByRole("article", { name: copy.message.you, exact: true })).toContainText("What should we review?");

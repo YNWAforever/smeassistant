@@ -39,7 +39,9 @@ export function StudioShareDialog({
   const closeRef = useRef<HTMLButtonElement>(null)
   const [data, setData] = useState<StudioConversationMembersResponse | null>(null)
   const [loading, setLoading] = useState(true)
-  const [failed, setFailed] = useState(false)
+  // A failed initial read is a different story and a different recovery from a
+  // failed add/remove mutation; keep them apart so the alert can say which.
+  const [failure, setFailure] = useState<"load" | "mutation" | null>(null)
   const [busy, setBusy] = useState(false)
   const [candidateId, setCandidateId] = useState("")
   const [role, setRole] = useState<StudioConversationMemberRole>("editor")
@@ -74,9 +76,11 @@ export function StudioShareDialog({
     const result = await listStudioConversationMembers(workspaceId, conversationId)
     if (result.ok) {
       setData(result.data)
-      setFailed(false)
+      setFailure(null)
     } else {
-      setFailed(true)
+      // This is a read even when it follows a successful add/remove, so it is
+      // retryable with the load copy rather than blamed on the mutation.
+      setFailure("load")
     }
     setLoading(false)
   }
@@ -88,19 +92,26 @@ export function StudioShareDialog({
         if (!active) return
         if (result.ok) {
           setData(result.data)
-          setFailed(false)
+          setFailure(null)
         } else {
-          setFailed(true)
+          setFailure("load")
         }
         setLoading(false)
       })
       .catch(() => {
         if (!active) return
-        setFailed(true)
+        setFailure("load")
         setLoading(false)
       })
     return () => { active = false }
   }, [workspaceId, conversationId])
+
+  /** Retry the initial read after a load failure; the close button stays usable. */
+  function retryLoad(): void {
+    setLoading(true)
+    setFailure(null)
+    void reload()
+  }
 
   async function add(trigger: HTMLButtonElement): Promise<void> {
     if (!candidateId || busy) return
@@ -110,7 +121,7 @@ export function StudioShareDialog({
     try {
       const result = await addStudioConversationMember(workspaceId, conversationId, candidateId, role)
       if (!result.ok) {
-        setFailed(true)
+        setFailure("mutation")
         return
       }
       if (focus) focus.accepted = true
@@ -130,7 +141,7 @@ export function StudioShareDialog({
     try {
       const result = await removeStudioConversationMember(workspaceId, conversationId, userId)
       if (!result.ok) {
-        setFailed(true)
+        setFailure("mutation")
         return
       }
       if (focus) focus.accepted = true
@@ -153,7 +164,14 @@ export function StudioShareDialog({
         </header>
         <p className="studio-share-hint">{t.share.hint}</p>
         {loading ? <p>{t.share.loading}</p> : null}
-        {failed ? <p role="alert">{t.share.failed}</p> : null}
+        {failure && (
+          <div className="studio-share-failed" role="alert">
+            <p>{failure === "load" ? t.share.loadFailed : t.share.failed}</p>
+            {failure === "load" && (
+              <Button type="button" size="sm" variant="outline" onClick={retryLoad} disabled={loading}>{t.message.retry}</Button>
+            )}
+          </div>
+        )}
         {!loading && (
           <>
             <section aria-label={t.share.members}>

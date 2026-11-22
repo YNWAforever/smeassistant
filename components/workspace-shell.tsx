@@ -207,9 +207,16 @@ export function WorkspaceShell({ locale, workspace, children }: { locale: Protot
 export function WorkspacePageFrame({ locale, workspace, demo = false, children }: { locale: string; workspace: ShellWorkspace; demo?: boolean; children: ReactNode }) {
   const safeLocale = normaliseLocale(locale)
   const pathname = usePathname()
-  const searchParams = useSearchParams()
-  const conversationScope = workspace.conversationEnabled && pathname === `/${safeLocale}/owner/${workspace.slug}/conversation`
-    ? JSON.stringify([workspace.slug, workspace.account.email, resolveLocationSlug(searchParams.get("location"), workspace.locations, workspace.defaultLocationSlug)])
+  // The conversation navigation context only publishes browser-local notes
+  // threads. The Studio page never publishes them, and its own client state owns
+  // its location scope: keying the provider by `?location=` here remounted the
+  // whole Studio subtree with stale server props whenever the Studio adopted a
+  // bookmark's canonical scope (a workspace-wide chat picked from a shop), so
+  // the rail/thread state was lost and the picker fell back to the old branch.
+  // Keep a stable key on the Studio path; other surfaces keep the scope key.
+  const studioPath = `/${safeLocale}/owner/${workspace.slug}/conversation`
+  const conversationScope = workspace.conversationEnabled && pathname === studioPath
+    ? `studio:${workspace.slug}:${workspace.account.email}`
     : "outside-conversation"
   useEffect(() => {
     document.documentElement.lang = safeLocale === "zh-HK" ? "zh-HK" : safeLocale === "zh-TW" ? "zh-TW" : "en"

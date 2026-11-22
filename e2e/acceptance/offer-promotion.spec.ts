@@ -35,7 +35,9 @@ test("an offer becomes two drafts, one is approved and exported, and an edited o
   await expect(page.locator("#offer-currency")).toHaveValue("HKD");
   await page.locator("#offer-valid-from").fill(hongKongDate(0));
   await page.locator("#offer-valid-until").fill(hongKongDate(14));
+  const created = page.waitForResponse((response) => response.url().endsWith(`/api/workspaces/${merchant.workspaceId}/offers`) && response.request().method() === "POST");
   await page.getByRole("button", { name: "儲存優惠" }).click();
+  expect((await created).status()).toBe(201);
   const card = page.locator(".offer-card", { hasText: "Autumn tasting set" });
   await expect(card).toBeVisible();
   await expect(card.getByText("草稿", { exact: true })).toBeVisible();
@@ -66,11 +68,10 @@ test("an offer becomes two drafts, one is approved and exported, and an edited o
   await expect(page.locator(".approval-panel").getByRole("button", { name: "確認呢一版", exact: true })).toBeEnabled();
   await clickUntil(page.locator(".approval-panel").getByRole("button", { name: "確認呢一版", exact: true }), page.getByRole("dialog"));
   await page.getByRole("dialog").getByRole("button", { name: "確認呢一版", exact: true }).click();
-  const why = page.locator("details.owner-workflow-disclosure");
-  await why.locator(":scope > summary").click();
-  await expect(why.getByRole("button", { name: "下載文字檔", exact: true })).toBeEnabled();
+  const downloadButton = page.locator(".delivery-card").getByRole("button", { name: "下載文字檔", exact: true });
+  await expect(downloadButton).toBeEnabled();
   const download = page.waitForEvent("download");
-  await why.getByRole("button", { name: "下載文字檔", exact: true }).click();
+  await downloadButton.click();
   expect((await download).suggestedFilename()).toMatch(/-v1\.md$/);
   await expect.poll(used).toBe("1");
 
