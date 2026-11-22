@@ -80,8 +80,13 @@ describe("instagramInsightsRepository.insertMany", () => {
     expect(pool.calls.filter((call) => call.sql === "BEGIN")).toHaveLength(1);
     expect(pool.calls.filter((call) => call.sql === "COMMIT")).toHaveLength(1);
     expect(pool.calls.filter((call) => call.sql === "ROLLBACK")).toHaveLength(0);
-    const guard = pool.calls.find((call) => call.sql.includes("FOR SHARE"));
-    expect(guard?.sql).toContain("status = 'active'");
+    const [begin, workspaceLock, guard, firstInsert] = pool.calls;
+    expect(begin.sql).toBe("BEGIN");
+    expect(workspaceLock.sql).toMatch(/FROM public\.workspaces WHERE id = \$1 FOR KEY SHARE/);
+    expect(workspaceLock.params).toEqual([WORKSPACE]);
+    expect(guard.sql).toContain("FOR SHARE");
+    expect(firstInsert.sql).toContain("INSERT INTO public.instagram_insights");
+    expect(guard.sql).toContain("status = 'active'");
     expect(guard?.sql).toContain("account_ref");
     expect(guard?.params).toEqual([WORKSPACE, CONNECTION]);
     const inserts = pool.calls.filter((call) => call.sql.includes("INSERT INTO public.instagram_insights"));

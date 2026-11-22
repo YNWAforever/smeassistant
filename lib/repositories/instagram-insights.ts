@@ -86,8 +86,8 @@ export function instagramInsightsRepository(pool?: RepositoryExecutor) {
      * Writes one pull's observations as a single transaction.
      *
      * The batch only lands while its connection generation is still the
-     * workspace's active Instagram connection: the transaction takes a
-     * `FOR SHARE` lock on that row first, so a concurrent reconnect either waits
+     * workspace's active Instagram connection. Lock the workspace first, as
+     * replaceConnection does, then the active connection so a reconnect either waits
      * for this commit (and then cleans the old generation's rows) or wins the
      * race and this write is refused with `InstagramInsightsConnectionChangedError`.
      * A failure part-way through the inserts rolls every row back.
@@ -103,6 +103,7 @@ export function instagramInsightsRepository(pool?: RepositoryExecutor) {
         throw new Error("instagram_insights_mixed_accounts");
       }
       return withTransaction(async (client) => {
+        await client.query("SELECT id FROM public.workspaces WHERE id = $1 FOR KEY SHARE", [workspaceId]);
         const active = await client.query<{ id: string; account_ref: string | null }>(
           `SELECT id, account_ref FROM public.oauth_connections
              WHERE id = $2 AND workspace_id = $1 AND provider = 'instagram' AND status = 'active'
