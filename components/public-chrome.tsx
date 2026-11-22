@@ -1,3 +1,5 @@
+import type { Market } from "@sme-scanner/region"
+import { resolveMarketParam, withMarket } from "@/lib/funnel/pricing"
 import Link from "next/link"
 import { ArrowRight, Search } from "lucide-react"
 
@@ -11,10 +13,10 @@ import { copy, type PrototypeLocale } from "@/lib/copy"
  * route, so it must not import the client header (it duplicated product-ui
  * and its Select into each page's JavaScript).
  */
-export function PublicBrandLink({ locale }: { locale: PrototypeLocale }) {
+export function PublicBrandLink({ locale, market = resolveMarketParam(null, locale) }: { locale: PrototypeLocale; market?: Market }) {
   const t = copy[locale].site.brand
   return (
-    <Link className="brand-lockup" href={`/${locale}`} aria-label={t.homeLabel}>
+    <Link className="brand-lockup" href={withMarket(`/${locale}`, market)} aria-label={t.homeLabel}>
       <span className="brand-mark" aria-hidden="true"><Search /></span>
       <span>
         <strong>{t.name}</strong>{" "}
@@ -24,19 +26,20 @@ export function PublicBrandLink({ locale }: { locale: PrototypeLocale }) {
   )
 }
 
-export function PublicNavLinks({ locale }: { locale: PrototypeLocale }) {
+export function PublicNavLinks({ locale, market = resolveMarketParam(null, locale) }: { locale: PrototypeLocale; market?: Market }) {
   const t = copy[locale].site.nav
   return (
     <nav className="public-nav" aria-label={t.label}>
-      <Link href={`/${locale}#how-it-works`}>{t.howItWorks}</Link>
-      <Link href={`/${locale}/pricing`}>{t.pricing}</Link>
-      <Link href={`/${locale}/methodology`}>{t.methodology}</Link>
+      <Link href={withMarket(`/${locale}#how-it-works`, market)}>{t.howItWorks}</Link>
+      <Link href={withMarket(`/${locale}/pricing`, market)}>{t.pricing}</Link>
+      <Link href={withMarket(`/${locale}/methodology`, market)}>{t.methodology}</Link>
     </nav>
   )
 }
 
 /** The 404's header: same look as PublicHeader, without the language picker and menu sheet. */
 export function StaticPublicHeader({ locale }: { locale: PrototypeLocale }) {
+  const market = resolveMarketParam(null, locale)
   const t = copy[locale]
   return (
     <header className="public-header">
@@ -45,10 +48,10 @@ export function StaticPublicHeader({ locale }: { locale: PrototypeLocale }) {
         <PublicNavLinks locale={locale} />
         <div className="header-actions">
           <Button asChild variant="outline" className="header-sign-in">
-            <Link href={`/${locale}/owner/sign-in`}>{t.nav.signIn}</Link>
+            <Link href={withMarket(`/${locale}/owner/sign-in`, market)}>{t.nav.signIn}</Link>
           </Button>
           <Button asChild className="header-scan-cta hidden md:inline-flex">
-            <Link href={`/${locale}/scan`}>{t.site.nav.freeScan}<ArrowRight /></Link>
+            <Link href={withMarket(`/${locale}/scan`, market)}>{t.site.nav.freeScan}<ArrowRight /></Link>
           </Button>
         </div>
       </div>
@@ -56,7 +59,7 @@ export function StaticPublicHeader({ locale }: { locale: PrototypeLocale }) {
   )
 }
 
-export function PublicFooter({ locale }: { locale: PrototypeLocale }) {
+export function PublicFooter({ locale, market = resolveMarketParam(null, locale) }: { locale: PrototypeLocale; market?: Market }) {
   const t = copy[locale].funnel.footer
   const site = copy[locale].site
   return (
@@ -67,11 +70,11 @@ export function PublicFooter({ locale }: { locale: PrototypeLocale }) {
         <small>© {new Date().getFullYear()} Fimmick</small>
       </div>
       <nav aria-label={site.footer.label}>
-        <Link href={`/${locale}/methodology`}>{site.footer.methodology}</Link>
-        <Link href={`/${locale}/trust`}>{site.footer.trust}</Link>
-        <Link href={`/${locale}/pricing`}>{site.footer.pricing}</Link>
-        <Link href={`/${locale}/legal/privacy`}>{t.privacy}</Link>
-        <Link href={`/${locale}/legal/terms`}>{t.terms}</Link>
+        <Link href={withMarket(`/${locale}/methodology`, market)}>{site.footer.methodology}</Link>
+        <Link href={withMarket(`/${locale}/trust`, market)}>{site.footer.trust}</Link>
+        <Link href={withMarket(`/${locale}/pricing`, market)}>{site.footer.pricing}</Link>
+        <Link href={withMarket(`/${locale}/legal/privacy`, market)}>{t.privacy}</Link>
+        <Link href={withMarket(`/${locale}/legal/terms`, market)}>{t.terms}</Link>
       </nav>
       {/* Decorative sign-off; the tagline is already read once in the lockup above. */}
       <p className="footer-statement" aria-hidden="true">{t.tagline}</p>

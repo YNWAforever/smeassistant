@@ -1,3 +1,4 @@
+import type { PrototypeLocale } from "@/lib/copy";
 import type { WorkspaceAgentKey, TemplateKey } from "@/lib/workspace/templates";
 import type { ActionOverview } from "@/lib/workspace/overview";
 import type { Offer, OfferInput } from "@/lib/workspace/offers";
@@ -90,7 +91,7 @@ export function recordOwnerCheck(actionId: string, command: OwnerCheckCommand & 
   return post(`/api/actions/${encodeURIComponent(actionId)}/owner-check`, command);
 }
 
-export function runAction(actionId: string, body: { agentKey?: WorkspaceAgentKey; inputs?: Record<string, unknown> } = {}): Promise<ClientResult<RunActionResult>> {
+export function runAction(actionId: string, body: { agentKey?: WorkspaceAgentKey; inputs?: Record<string, unknown>; locale?: PrototypeLocale } = {}): Promise<ClientResult<RunActionResult>> {
   return post(`/api/actions/${encodeURIComponent(actionId)}/run`, body);
 }
 
@@ -246,13 +247,9 @@ function patch<T>(url: string, body: unknown): Promise<ClientResult<T>> {
   return request<T>(url, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body ?? {}) });
 }
 
-/**
- * Enqueues a rescan for one location, then asks the process route to start
- * it (the same two-step the scan funnel uses). A failed process call still
- * returns the jobId: the job is queued and the scanning page polls it.
- */
+/** Enqueue only. The scanning page starts processing and polls the same job. */
 export async function rescanLocation(workspaceId: string, locationId: string, consent: { policyVersion: string; locale?: string }): Promise<ClientResult<RescanResult>> {
-  const queued = await post<RescanResult>(`/api/workspaces/${encodeURIComponent(workspaceId)}/rescan`, {
+  return post<RescanResult>(`/api/workspaces/${encodeURIComponent(workspaceId)}/rescan`, {
     locationId,
     // The route parses these through the same contract the scan wizard uses.
     // The version must come from the server (see RescanButton) -- computing it
@@ -262,9 +259,6 @@ export async function rescanLocation(workspaceId: string, locationId: string, co
     consent_policy_version: consent.policyVersion,
     ...(consent.locale ? { locale: consent.locale } : {}),
   });
-  if (!queued.ok) return queued;
-  await post("/api/scan/process", { jobId: queued.data.jobId });
-  return queued;
 }
 
 export function saveNotificationPreferences(workspaceId: string, prefs: NotificationPreferences): Promise<ClientResult<{ ok: true }>> {

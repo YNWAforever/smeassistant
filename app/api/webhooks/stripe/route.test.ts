@@ -5,9 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  * (actual SQL proof lives in neon-integrations): signature handling plus the
  * checkout and lifecycle branches against the explicit billing repository.
  */
-const { constructEvent, retrieveSubscription } = vi.hoisted(() => ({
+const { constructEvent, retrieveSubscription, listSubscriptions, listCheckouts, expireCheckout } = vi.hoisted(() => ({
   constructEvent: vi.fn(),
   retrieveSubscription: vi.fn(),
+  listSubscriptions: vi.fn(), listCheckouts: vi.fn(), expireCheckout: vi.fn(),
 }));
 vi.mock("@/lib/stripe", async (importOriginal) => {
   // isWellFormedStripeSignature is the real, pure regex check (unit-tested
@@ -20,7 +21,8 @@ vi.mock("@/lib/stripe", async (importOriginal) => {
     constructWebhookEvent: constructEvent,
     getStripeClient: () => ({
       webhooks: { constructEvent },
-      subscriptions: { retrieve: retrieveSubscription },
+      subscriptions: { retrieve: retrieveSubscription, list: listSubscriptions },
+      checkout: { sessions: { list: listCheckouts, expire: expireCheckout } },
     }),
   };
 });
@@ -28,21 +30,28 @@ vi.mock("@/lib/stripe", async (importOriginal) => {
 const db = vi.hoisted(() => ({
   workspaces: new Map<
     string,
-    { id: string; tier: string; stripe_customer_id: string | null }
+    { id: string; tier: string; stripe_customer_id: string | null; stripe_subscription_id?: string | null }
   >(),
   tierEvents: [] as Array<Record<string, unknown>>,
   updates: [] as Array<{ id: string; tier: string }>,
 }));
 
-vi.mock("@/lib/repositories/billing", () => ({
-  billingRepository: () => ({
+vi.mock("@/lib/repositories/billing", () => {
+  const repository = {
+    workspace: async (id: string) => db.workspaces.get(id) ?? null,
+    tierEvents: async (id: string) => db.tierEvents.filter((row) => row.workspace_id === id).toReversed(),
+    saveCustomer: async (id: string, customer: string) => { db.workspaces.get(id)!.stripe_customer_id = customer; },
+    withBillingLock: async (_id: string, run: (repo: unknown) => Promise<unknown>) => run(repository),
     findWorkspace: async (id: string | null, customer: string | null) =>
       id
         ? (db.workspaces.get(id) ?? null)
         : ([...db.workspaces.values()].find(
             (row) => row.stripe_customer_id === customer,
           ) ?? null),
-    applyTier: async (id: string, tier: string, stripeEventId: string) => {
+    applyTier: async (id: string, tier: string, stripeEventId: string, subscriptionId: string) => {
+      const current = db.workspaces.get(id);
+      if (current) current.stripe_subscription_id = subscriptionId;
+      if (current?.tier === tier) return;
       if (!db.tierEvents.some((row) => row.stripe_event_id === stripeEventId))
         db.tierEvents.push({
           workspace_id: id,
@@ -54,8 +63,9 @@ vi.mock("@/lib/repositories/billing", () => ({
       if (row) row.tier = tier;
       db.updates.push({ id, tier });
     },
-  }),
-}));
+  };
+  return { billingRepository: () => repository };
+});
 
 import { POST } from "./route";
 
@@ -118,6 +128,9 @@ beforeEach(() => {
   db.updates = [];
   constructEvent.mockReset();
   retrieveSubscription.mockReset();
+  listSubscriptions.mockReset().mockImplementation(async () => ({ data: [await retrieveSubscription.mock.results.at(-1)?.value].filter(Boolean), has_more: false }));
+  listCheckouts.mockReset().mockResolvedValue({ data: [], has_more: false });
+  expireCheckout.mockReset().mockResolvedValue({ status: "expired" });
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -163,7 +176,7 @@ describe("POST /api/webhooks/stripe", () => {
 
     const res = await POST(webhookRequest());
     expect(res.status).toBe(200);
-    expect(retrieveSubscription).toHaveBeenCalledWith("sub_evt_1");
+    expect(retrieveSubscription).toHaveBeenCalledWith("sub_evt_1", {}, expect.objectContaining({ maxNetworkRetries: 0 }));
     expect(db.workspaces.get(WS)?.tier).toBe("paid");
     expect(db.tierEvents).toEqual([
       {
@@ -279,6 +292,61 @@ describe("POST /api/webhooks/stripe", () => {
     expect((await POST(webhookRequest())).status).toBe(200);
     expect(db.tierEvents).toHaveLength(1);
     expect(db.workspaces.get(WS)?.tier).toBe("paid");
+  });
+
+  it("does not downgrade an authoritative active subscription when an older duplicate is canceled", async () => {
+    db.workspaces.set(WS, { id: WS, tier: "paid", stripe_customer_id: "cus_abc", stripe_subscription_id: "sub_current" });
+    constructEvent.mockReturnValue(subscriptionEvent("old", "customer.subscription.deleted", "cus_abc", "canceled"));
+    retrieveSubscription.mockResolvedValue(currentSubscription("sub_old", "cus_abc", "canceled", WS));
+    listSubscriptions.mockResolvedValue({ data: [currentSubscription("sub_old", "cus_abc", "canceled", WS), currentSubscription("sub_current", "cus_abc", "active", WS)], has_more: false });
+    expect((await POST(webhookRequest())).status).toBe(200);
+    expect(db.workspaces.get(WS)).toMatchObject({ tier: "paid", stripe_subscription_id: "sub_current" });
+    expect(db.tierEvents).toHaveLength(0);
+  });
+
+  it("adopts another still-paid duplicate when the prior authoritative subscription ends", async () => {
+    db.workspaces.set(WS, { id: WS, tier: "paid", stripe_customer_id: "cus_abc", stripe_subscription_id: "sub_old" });
+    constructEvent.mockReturnValue(subscriptionEvent("old", "customer.subscription.deleted", "cus_abc", "canceled"));
+    retrieveSubscription.mockResolvedValue(currentSubscription("sub_old", "cus_abc", "canceled", WS));
+    listSubscriptions.mockResolvedValue({ data: [currentSubscription("sub_old", "cus_abc", "canceled", WS), currentSubscription("sub_other", "cus_abc", "active", WS)], has_more: false });
+    expect((await POST(webhookRequest())).status).toBe(200);
+    expect(db.workspaces.get(WS)).toMatchObject({ tier: "paid", stripe_subscription_id: "sub_other" });
+  });
+
+  it("preserves a staff grant when an unrelated inactive subscription event arrives", async () => {
+    db.workspaces.set(WS, { id: WS, tier: "paid", stripe_customer_id: "cus_abc" });
+    db.tierEvents.push({ workspace_id: WS, source: "staff_grant", tier: "paid" });
+    constructEvent.mockReturnValue(subscriptionEvent("old", "customer.subscription.deleted", "cus_abc", "canceled"));
+    retrieveSubscription.mockResolvedValue(currentSubscription("sub_old", "cus_abc", "canceled", WS));
+    expect((await POST(webhookRequest())).status).toBe(200);
+    expect(db.workspaces.get(WS)?.tier).toBe("paid"); expect(db.updates).toEqual([]);
+  });
+
+  it("fails closed if Stripe metadata names a workspace with a different mapped customer", async () => {
+    db.workspaces.set(WS, { id: WS, tier: "lite", stripe_customer_id: "cus_correct" });
+    constructEvent.mockReturnValue(checkoutCompletedEvent("wrong", WS, "cus_wrong"));
+    retrieveSubscription.mockResolvedValue(currentSubscription("sub_wrong", "cus_wrong", "active", WS));
+    expect((await POST(webhookRequest())).status).toBe(500); expect(db.updates).toEqual([]);
+  });
+
+  it("expires leftover open checkout links after confirming a payable subscription", async () => {
+    db.workspaces.set(WS, { id: WS, tier: "lite", stripe_customer_id: "cus_abc" });
+    constructEvent.mockReturnValue(checkoutCompletedEvent("new", WS, "cus_abc"));
+    retrieveSubscription.mockResolvedValue(currentSubscription("sub_new", "cus_abc", "active", WS));
+    listCheckouts.mockResolvedValue({ data: [{ id: "cs_old", mode: "subscription", status: "open", metadata: { workspace_id: WS } }], has_more: false });
+    expect((await POST(webhookRequest())).status).toBe(200);
+    expect(expireCheckout).toHaveBeenCalledWith("cs_old", {}, expect.any(Object));
+    expect(db.workspaces.get(WS)).toMatchObject({ tier: "paid", stripe_subscription_id: "sub_new" });
+  });
+
+  it("reconciles every subscription page before applying a cancellation", async () => {
+    db.workspaces.set(WS, { id: WS, tier: "paid", stripe_customer_id: "cus_abc" });
+    constructEvent.mockReturnValue(subscriptionEvent("old", "customer.subscription.deleted", "cus_abc", "canceled"));
+    retrieveSubscription.mockResolvedValue(currentSubscription("sub_old", "cus_abc", "canceled", WS));
+    listSubscriptions.mockResolvedValueOnce({ data: [currentSubscription("sub_old", "cus_abc", "canceled", WS)], has_more: true })
+      .mockResolvedValueOnce({ data: [currentSubscription("sub_current", "cus_abc", "active", WS)], has_more: false });
+    expect((await POST(webhookRequest())).status).toBe(200);
+    expect(listSubscriptions.mock.calls[1][0].starting_after).toBe("sub_old"); expect(db.workspaces.get(WS)?.tier).toBe("paid");
   });
 
   it("returns 500 (so Stripe retries) when the checkout references an unknown workspace", async () => {

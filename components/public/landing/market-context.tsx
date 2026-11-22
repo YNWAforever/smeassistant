@@ -11,7 +11,13 @@ import { createContext, useContext, useState, type ReactNode } from "react"
 const MarketContext = createContext<{ market: Market; setMarket: (market: Market) => void } | null>(null)
 
 export function LandingMarketProvider({ initial, children }: { initial: Market; children: ReactNode }) {
-  const [market, setMarket] = useState<Market>(initial)
+  const [market, setSelectedMarket] = useState<Market>(initial)
+  function setMarket(next: Market) {
+    setSelectedMarket(next)
+    const url = new URL(window.location.href)
+    url.searchParams.set("market", next)
+    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`)
+  }
   return <MarketContext.Provider value={{ market, setMarket }}>{children}</MarketContext.Provider>
 }
 

@@ -131,15 +131,37 @@ test("rescan controls only appear beside their copy for a paid permitted branch"
   sql(environment.db, `insert into audit_jobs(id,share_slug,business_name,region,status,workspace_id,location_id,completed_at) values('${scanId}','phase3-${scanId}','Synthetic shop','hk','done','${merchant.workspaceId}','${merchant.locationId}',now());
     insert into scan_snapshots(job_id,workspace_id,location_id,market,observed_at,coverage,module_states,metrics) values('${scanId}','${merchant.workspaceId}','${merchant.locationId}','hk',now(),0,'{}','{}');
     update workspaces set tier='paid' where id='${merchant.workspaceId}';`);
-  // Rescan belongs to Results now; Today stays one next step with no second control.
-  for (const route of ["/insights"]) {
-    await page.goto(`${base}${route}?location=primary`);
-    const tools = page.locator(".owner-results-tools");
-    await expect(tools).toContainText("想再睇一次舖頭？");
-    await expect(tools.getByRole("button", { name: "重新掃描", exact: true })).toBeVisible();
-    await page.goto(`${base}${route}?location=all`);
-    await expect(page.getByRole("button", { name: "重新掃描", exact: true })).toHaveCount(0);
+  await page.goto(`${base}/insights?location=all`);
+  await expect(page.getByRole("button", { name: "重新掃描", exact: true })).toHaveCount(0);
+
+  sql(environment.db, `update audit_jobs set input_snapshot='{"version":2,"businessName":"Synthetic shop","market":"HK","locale":"zh-HK","industry":"餐飲","district":"灣仔","objective":"better_visibility","manualEntry":true}' where id='${scanId}';`);
+  await page.goto(`${base}/insights?location=primary`);
+  const tools = page.locator(".owner-results-tools");
+  await expect(tools).toContainText("想再睇一次舖頭？");
+  const processJobs: string[] = [];
+  let finishProcessing!: () => void;
+  const processing = new Promise<void>(resolve => { finishProcessing = resolve; });
+  await page.route("**/api/scan/process", async route => {
+    processJobs.push(route.request().postDataJSON().jobId);
+    await processing;
+    await route.fulfill({ json: { status: "already_claimed" } });
+  });
+  await tools.getByRole("button", { name: "重新掃描", exact: true }).click();
+  const queued = page.waitForResponse(r => r.url().endsWith(`/api/workspaces/${merchant.workspaceId}/rescan`));
+  await page.getByRole("button", { name: "我同意，立即重新掃描" }).click();
+  const response = await queued;
+  expect(response.ok()).toBe(true);
+  const { jobId } = await response.json();
+  try {
+    await expect(page).toHaveURL(new RegExp(`/zh-HK/scanning/${jobId}\\?market=hk$`));
+    await expect.poll(() => processJobs).toEqual([jobId]);
+  } finally {
+    finishProcessing();
   }
+  const polled = page.waitForResponse(r => r.url().includes(`/api/scan/status?jobId=${jobId}`));
+  await page.reload();
+  expect((await polled).ok()).toBe(true);
+  expect(processJobs).toEqual([jobId]);
 });
 
 test("Today offers one draft recovery, while reference and error details stay under Why", async ({ page, merchant, environment }) => {

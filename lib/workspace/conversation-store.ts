@@ -60,15 +60,95 @@ export function writeConversationThreads(storage: ConversationStorage, scope: Co
 }
 
 export type ConversationSave = { status: "saved"; threads: LocalThread[] } | { status: "unavailable" | "corrupt" | "invalid" };
-/** Merge only pending/changed records with the latest store; never replace unrelated threads from a stale tab. */
-export function saveConversationChanges(storage: ConversationStorage, scope: ConversationScope, changed: LocalThread[]): ConversationSave {
+
+type WebLocks = { request<T>(name: string, callback: () => Promise<T> | T): Promise<T> };
+
+/**
+ * Cross-tab read-modify-write lock. Web Locks are same-origin and shared by
+ * every tab, so two tabs appending to the same thread are serialised where the
+ * browser supports it (modern browsers in a secure context). Browsers without
+ * Web Locks still re-read immediately before writing, which narrows but cannot
+ * eliminate the race; an IndexedDB-backed fallback lock could close it there,
+ * but is not implemented.
+ */
+async function withConversationStoreLock<T>(scope: ConversationScope, run: () => Promise<T> | T): Promise<T> {
+  const locks = typeof navigator !== "undefined" ? (navigator as Navigator & { locks?: WebLocks }).locks : undefined;
+  if (locks && typeof locks.request === "function") {
+    return locks.request(`kinnso:conversation-save:${conversationScopeKey(scope)}`, run);
+  }
+  return run();
+}
+
+/**
+ * Append-only note merge shared by saves and imports. `baseline` always belongs
+ * to the pending edit: its suffix is new even when another tab's note sits
+ * between the baseline and this tab's first note in the persisted copy. With no
+ * usable baseline, append only the part that diverges from the persisted store.
+ */
+export function mergeConversationNotes(
+  latest: readonly string[],
+  pending: readonly string[],
+  baseline?: readonly string[] | null,
+): string[] {
+  if (
+    baseline
+    && pending.length >= baseline.length
+    && baseline.every((note, index) => pending[index] === note)
+  ) {
+    return [...latest, ...pending.slice(baseline.length)];
+  }
+  let common = 0;
+  while (common < latest.length && common < pending.length && latest[common] === pending[common]) common += 1;
+  return [...latest, ...pending.slice(common)];
+}
+
+/** Merge one changed thread over the latest store state. */
+export function mergeConversationThread(
+  latest: LocalThread,
+  changed: LocalThread,
+  baseline?: LocalThread | null,
+): LocalThread {
+  const latestTime = Date.parse(latest.updatedAt) || 0;
+  const changedTime = Date.parse(changed.updatedAt) || 0;
+  return {
+    ...latest,
+    title: changed.title !== baseline?.title && latest.title === baseline?.title ? changed.title : latest.title,
+    notes: mergeConversationNotes(latest.notes, changed.notes, baseline?.notes),
+    actionIds: [...new Set([...latest.actionIds, ...changed.actionIds])],
+    ...(latest.documentVersionIds || changed.documentVersionIds
+      ? { documentVersionIds: [...new Set([...(latest.documentVersionIds ?? []), ...(changed.documentVersionIds ?? [])])] }
+      : {}),
+    updatedAt: new Date(Math.max(latestTime, changedTime)).toISOString(),
+  };
+}
+
+/**
+ * Merge only pending/changed records with the latest store, under a cross-tab
+ * lock, and never replace unrelated threads from a stale tab. `base` is the
+ * thread state this change was built from; it lets the merge append just the
+ * new notes so another tab's appends (and duplicate note text) survive.
+ */
+export async function saveConversationChanges(
+  storage: ConversationStorage,
+  scope: ConversationScope,
+  changed: LocalThread[],
+  base: LocalThread[] = [],
+): Promise<ConversationSave> {
   if (!validThreads(changed)) return { status: "invalid" };
-  const latest = readConversationThreads(storage, scope);
-  if (latest.status !== "ready") return { status: latest.status };
-  const changedIds = new Set(changed.map(thread => thread.id));
-  const threads = [...changed, ...latest.threads.filter(thread => !changedIds.has(thread.id))];
-  const result = writeConversationThreads(storage, scope, threads);
-  return result === "saved" ? { status: "saved", threads } : { status: result };
+  return withConversationStoreLock(scope, () => {
+    const latest = readConversationThreads(storage, scope);
+    if (latest.status !== "ready") return { status: latest.status };
+    const changesById = new Map(changed.map(thread => [thread.id, thread]));
+    const baseById = new Map(base.map(thread => [thread.id, thread]));
+    const latestById = new Map(latest.threads.map(thread => [thread.id, thread]));
+    const merged = changed.map(thread => {
+      const latestThread = latestById.get(thread.id);
+      return latestThread ? mergeConversationThread(latestThread, thread, baseById.get(thread.id)) : thread;
+    });
+    const threads = [...merged, ...latest.threads.filter(thread => !changesById.has(thread.id))];
+    const result = writeConversationThreads(storage, scope, threads);
+    return result === "saved" ? { status: "saved" as const, threads } : { status: result };
+  });
 }
 
 export interface LocalConfirmedPostDraft {

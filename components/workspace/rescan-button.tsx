@@ -1,5 +1,6 @@
 "use client"
 
+import type { Market } from "@sme-scanner/region"
 import { useRouter } from "next/navigation"
 import { useState } from "react"
 import { LoaderCircle, RefreshCw } from "lucide-react"
@@ -7,7 +8,7 @@ import { toast } from "sonner"
 
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
-import type { PrototypeLocale } from "@/lib/copy"
+import { copy, type PrototypeLocale } from "@/lib/copy"
 import { t as translate } from "@/lib/i18n"
 import { rescanLocation, type ClientResult } from "@/lib/workspace/client"
 import { canRescan } from "@/lib/workspace/rescan-eligibility"
@@ -21,9 +22,10 @@ import type { WorkspaceRole } from "@/lib/workspace/authorize-workspace"
  * moves to the scanning page for the new job. The routes enforce the same
  * rules server-side; this is display convenience, not the boundary.
  */
-export function RescanButton({ locale, workspaceId, locationId, tier, role, consentPolicyVersion, label }: {
+export function RescanButton({ locale, workspaceId, locationId, tier, role, market, consentPolicyVersion, label }: {
   label?: string
   locale: PrototypeLocale
+  market: Market
   workspaceId: string
   workspaceSlug: string
   locationId: string | null
@@ -49,9 +51,13 @@ export function RescanButton({ locale, workspaceId, locationId, tier, role, cons
     setBusy(true)
     const result = await rescanLocation(workspaceId, locationId, { policyVersion: consentPolicyVersion, locale })
     setBusy(false)
-    if (!result.ok) { toast.error(rescanFailureMessage(result, locale)); return }
+    if (!result.ok) {
+      if (result.error === "consent_policy_stale") router.refresh()
+      toast.error(rescanFailureMessage(result, locale))
+      return
+    }
     toast.success(t.queued)
-    router.push(`/${locale}/scanning/${encodeURIComponent(result.data.jobId)}`)
+    router.push(`/${locale}/scanning/${encodeURIComponent(result.data.jobId)}?market=${market}`)
   }
 
   // The rescan writes a policy-versioned public-evidence consent record. It
@@ -89,6 +95,8 @@ export function rescanFailureMessage(result: Extract<ClientResult<unknown>, { ok
   const t = COPY[locale]
   if (result.error === "offline" || result.error === "network") return t.network
   if (result.error === "tier_required") return t.tier
+  if (result.error === "consent_policy_stale") return copy[locale].funnel.scan.errors.consentStale
+  if (result.error === "snapshot_not_rescannable") return copy[locale].funnel.scan.errors.legacyRescan
   // A rescan refusal never created a job, so this is "nothing was started",
   // not the scanning page's own Resume path ("your scan is saved").
   if (result.error === "paused") return translate(locale, "pause.scansNotStarted")

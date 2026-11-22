@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 
 import { StudioView } from "@/components/studio/studio-view";
+import { inLocationScope } from "@/lib/auth";
 import { studioRepository, toStudioConversation, toStudioMessage } from "@/lib/repositories/studio";
 import { buildStudioBriefing, type StudioBriefingResult } from "@/lib/studio/context";
 import { ensureStudioStarter } from "@/lib/studio/chips";
@@ -65,82 +66,137 @@ export default async function StudioPage(props: OwnerPageProps) {
   const locationId = initialLocationSlug === "all" ? null : locations.find((location) => location.slug === initialLocationSlug)?.id ?? null;
 
   const repo = studioRepository();
-  const rows = await repo.listConversations({
-    workspaceId,
-    actorId,
-    // `undefined` lists every conversation the caller owns in the workspace;
-    // the repository itself adds workspace-wide rows to a location filter.
-    ...(locationId ? { locationId } : {}),
-    limit: STUDIO_CONVERSATION_PAGE,
-  });
-  const conversations: StudioConversation[] = rows.map(toStudioConversation);
-
-  // The briefing is rebuilt from authorised rows on every load. If the scoped
-  // location cannot be resolved (a manager outside that location's scope, or a
-  // location that disappeared) fall back to the primary scope and finally to
-  // the empty summary; the conversation surface must stay usable, and "no rows"
-  // is always more honest than a guessed one.
-  let briefing: StudioBriefingResult | null = null;
-  try {
-    briefing = await buildStudioBriefing({ membership, locale, locationSlug: page.locationSlug });
-  } catch {
-    try {
-      briefing = await buildStudioBriefing({ membership, locale });
-    } catch {
-      briefing = null;
-    }
+  // The sidebar is always read for one concrete scope; a later bookmark can move
+  // that scope (another visible location, or workspace-wide), so this is reusable
+  // after the final scope is known.
+  async function readConversationList(scopedLocationId: string | null): Promise<StudioConversation[]> {
+    const scopedRows = await repo.listConversations({
+      workspaceId,
+      actorId,
+      // `undefined` lists every conversation the caller owns in the workspace;
+      // the repository itself adds workspace-wide rows to a location filter.
+      ...(scopedLocationId ? { locationId: scopedLocationId } : {}),
+      ...(membership.role === "manager" ? { locationIds: membership.locationScope } : {}),
+      limit: STUDIO_CONVERSATION_PAGE,
+    });
+    return scopedRows.filter((row) => inLocationScope(membership, row.location_id)).map(toStudioConversation);
   }
-  const text = studioText(locale);
-  const contextSummary: StudioContextSummary = briefing?.contextSummary ?? {
-    locationName: null,
-    latestScan: null,
-    openActions: [],
-    waitingVersions: 0,
-    google: null,
-    pendingInputs: 0,
-    brandFactCount: 0,
-  };
+  let conversations = await readConversationList(locationId);
 
+  // A contextual `?ask=` link starts a fresh conversation so its starter is
+  // visible instead of being buried in the most recent thread.
+  const askKey = page.query.ask;
   // A workbench action can deep-link here as `?action=`. The id is only used to
   // find an action the briefing already authorises at this location; the new
   // conversation starts empty with a contextual starter, never with a prefilled
   // answer. An unknown/stale id simply opens the normal most-recent view.
   const requestedActionId = page.query.action && UUID.test(page.query.action) ? page.query.action : null;
-  const requestedAction = requestedActionId
-    ? briefing?.briefing.openActions.find((action) => action.id === requestedActionId) ?? null
-    : null;
-
-  // A contextual `?ask=` link starts a fresh conversation so its starter is
-  // visible instead of being buried in the most recent thread.
-  const askKey = page.query.ask;
-
   // `?chat=` is honoured only for a conversation the caller actually owns. An
   // unknown id is not an error page: the rail still works, so the Studio opens
   // on the most recent conversation instead of a dead end. Archived rows are
   // fetched so a bookmark keeps its history (read-only).
+  // The client sets `new=1` when it deliberately starts a fresh chat (including
+  // an explicit branch change): SSR must not resurrect the newest thread of the
+  // URL/previous scope behind the owner's back.
   const freshChat = page.query.new === "1";
   const requestedChat = !freshChat && page.query.chat && UUID.test(page.query.chat) ? page.query.chat : null;
-  let active = requestedChat ? conversations.find((conversation) => conversation.id === requestedChat) ?? null : null;
+
+  let active: StudioConversation | null = requestedChat
+    ? conversations.find((conversation) => conversation.id === requestedChat) ?? null
+    : null;
   if (!active && requestedChat) {
     const row = await repo.getConversation({ workspaceId, actorId, conversationId: requestedChat });
-    if (row) {
+    // `getConversation` proves workspace membership and conversation access, but
+    // not the manager's current location scope; the live message route refuses an
+    // out-of-scope conversation with 404, so this SSR transcript must not be an
+    // unauthorised reading path around it. A workspace-wide row stays readable.
+    if (row && inLocationScope(membership, row.location_id)) {
       active = toStudioConversation(row);
       conversations.unshift(active);
     }
   }
   // An action deep link starts a fresh conversation so its contextual starter is
-  // visible; it must not silently continue an unrelated old thread.
-  if (!active && !freshChat && !requestedAction && !askKey && conversations.length > 0) {
+  // visible; it must not silently continue an unrelated old thread. When there
+  // is no deep link, the most recent conversation is resumed.
+  if (!requestedChat && !requestedActionId && !askKey && !freshChat && conversations.length > 0) {
     active = conversations[0];
-    if (requestedChat) {
-      const query = new URLSearchParams();
-      for (const [key, value] of Object.entries(page.query)) {
-        if (value !== undefined) query.set(key, value);
-      }
-      query.set("chat", active.id);
-      redirect(`/${locale}/owner/${page.workspaceSlug}/conversation?${query}`);
+  }
+
+  // SSR must describe the scope of the conversation it actually opens. A
+  // `?chat=` bookmark (or the most recent row a workspace-wide chat survives in)
+  // can carry a different location than `?location=`, and the client derives its
+  // location picker from the active conversation: keeping the URL scope here
+  // would leave the picker and the briefing out of step. Only a location this member may see is
+  // adopted; an unknown/out-of-scope row keeps the URL scope, exactly as the
+  // client's fallback does.
+  function conversationScopeSlug(conversation: StudioConversation): string | null {
+    if (conversation.locationId === null) return "all";
+    return locations.find((location) => location.id === conversation.locationId)?.slug ?? null;
+  }
+  // A well-formed `?chat=` bookmark can outlive the conversation it names
+  // (deleted elsewhere, revoked share, or no longer readable in this manager's
+  // scope). It must not strand the Studio on an empty new chat while the sidebar
+  // lists accessible history: resume the newest accessible conversation and
+  // canonicalise the URL to that thread and its scope, so a later reload cannot
+  // silently pick a different "newest" conversation. Explicit starts keep their
+  // meaning — `new=1`, `?ask=` and `?action=` never fall back — and an archived
+  // bookmark that still resolves was already opened read-only above.
+  if (requestedChat && !active && !freshChat && !askKey && !requestedActionId && conversations.length > 0) {
+    const fallback = conversations[0];
+    const fallbackScope = conversationScopeSlug(fallback) ?? initialLocationSlug;
+    const nextQuery = new URLSearchParams();
+    for (const [key, value] of Object.entries(page.query)) {
+      if (value === undefined || key === "chat" || key === "new" || key === "location") continue;
+      nextQuery.set(key, value);
+    }
+    nextQuery.set("chat", fallback.id);
+    nextQuery.set("location", fallbackScope);
+    redirect(`/${locale}/owner/${page.workspaceSlug}/conversation?${nextQuery.toString()}`);
+  }
+  let ssrLocationSlug = active ? conversationScopeSlug(active) ?? initialLocationSlug : initialLocationSlug;
+  let ssrLocationId = ssrLocationSlug === "all" ? null : locations.find((location) => location.slug === ssrLocationSlug)?.id ?? null;
+
+  // A failed read has no reliable counts or tasks for the requested scope.
+  const loadBriefing = async (locationSlug: string): Promise<StudioBriefingResult | null> => {
+    try {
+      return await buildStudioBriefing({ membership, locale, locationSlug });
+    } catch {
+      return null;
+    }
+  };
+  let briefing = await loadBriefing(ssrLocationSlug);
+  const text = studioText(locale);
+
+  const requestedAction = requestedActionId
+    ? briefing?.briefing.openActions.find((action) => action.id === requestedActionId) ?? null
+    : null;
+  // An unknown or stale `?action=` behaves like no deep link: resume the most
+  // recent conversation. That row can be workspace-wide (or belong to another
+  // visible location), so adopt its scope exactly as the explicit `?chat=` path
+  // does, and rebuild the briefing when the scope moved.
+  if (requestedActionId && !requestedAction && !requestedChat && !askKey && !freshChat && conversations.length > 0) {
+    active = conversations[0];
+    const fallbackScope = active ? conversationScopeSlug(active) ?? initialLocationSlug : initialLocationSlug;
+    if (fallbackScope !== ssrLocationSlug) {
+      ssrLocationSlug = fallbackScope;
+      ssrLocationId = ssrLocationSlug === "all" ? null : locations.find((location) => location.slug === ssrLocationSlug)?.id ?? null;
+      briefing = await loadBriefing(ssrLocationSlug);
     }
   }
+
+  // The sidebar must describe the scope this render finally adopted, not the
+  // URL's: a `?chat=` bookmark can be another visible location's thread or a
+  // workspace-wide one, and the client derives its branch picker from the active
+  // thread. Re-read only when the scope moved; a bookmarked thread older than the
+  // newest page is then prepended so it stays selectable in its own scope.
+  if (ssrLocationId !== locationId) conversations = await readConversationList(ssrLocationId);
+  if (active && !conversations.some((conversation) => conversation.id === active.id)) {
+    conversations = [active, ...conversations];
+  }
+
+  // Built after every briefing fallback/reload so the summary always describes
+  // the briefing actually rendered.
+  const contextSummary: StudioContextSummary | null = briefing?.contextSummary ?? null;
 
   let messages: StudioMessage[] = [];
   let hasMore = false;
@@ -205,7 +261,7 @@ export default async function StudioPage(props: OwnerPageProps) {
       workspaceSlug={page.workspaceSlug}
       userId={membership.userId}
       role={membership.role}
-      locationSlug={initialLocationSlug}
+      locationSlug={ssrLocationSlug}
       locations={locations}
       conversations={conversations}
       activeConversationId={active?.id ?? null}
@@ -213,6 +269,7 @@ export default async function StudioPage(props: OwnerPageProps) {
       initialHasMore={hasMore}
       contextSummary={contextSummary}
       chips={chipsWithIg}
+      timezone={page.ctx.workspace.timezone}
     />
   );
 }

@@ -1,3 +1,4 @@
+import { LEGAL_POLICY_VERSION } from "@/lib/legal/policy";
 import { writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { test, expect, signIn } from '../../test/e2e/fixtures';
@@ -17,7 +18,7 @@ test('real report excludes private serialized data publicly and grants unlocked 
   await signIn(page, environment, merchant, 'viewer');
   const unlocked = await page.request.post('/api/report-access/unlock', { data: {
     slug, market: 'hk', locale: 'en', objective: 'understand_performance', preferred_contact_channel: 'whatsapp',
-    contact_identifier: '+85255555555', recovery_email: merchant.emails.viewer, report_delivery: true,
+    contact_identifier: '+85255555555', recovery_email: merchant.emails.viewer, report_delivery: true, consent_policy_version: LEGAL_POLICY_VERSION,
     scan_discussion: false, marketing: false, idempotency_key: randomBytes(32).toString('base64url'),
   } });
   expect(unlocked.status()).toBe(200);

@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
   workspace: vi.fn(),
   accepted: vi.fn(),
   replaceConnection: vi.fn(),
-  deleteInsights: vi.fn(),
+  deleteStaleInsights: vi.fn(),
   recordClaimAuditEvent: vi.fn(),
   encryptToken: vi.fn((plaintext: string) => `enc:${plaintext}`),
   verifyInstagramState: vi.fn(),
@@ -19,7 +19,7 @@ vi.mock("@/lib/repositories/membership", () => ({ membershipRepository: {
 } }));
 vi.mock("@/lib/repositories/claims", () => ({ recordClaimAuditEvent: mocks.recordClaimAuditEvent }));
 vi.mock("@/lib/repositories/instagram-connection", () => ({ instagramConnectionRepository: () => ({ replaceConnection: mocks.replaceConnection }) }));
-vi.mock("@/lib/repositories/instagram-insights", () => ({ instagramInsightsRepository: () => ({ deleteWorkspace: mocks.deleteInsights }) }));
+vi.mock("@/lib/repositories/instagram-insights", () => ({ instagramInsightsRepository: () => ({ deleteStale: mocks.deleteStaleInsights }) }));
 vi.mock("@/lib/security/token-crypto", () => ({ encryptToken: mocks.encryptToken }));
 vi.mock("@/lib/oauth/instagram-connection", () => ({
   verifyInstagramState: mocks.verifyInstagramState,
@@ -46,7 +46,7 @@ function tables({ role, slug = "demo-cafe" }: { role: string | null; slug?: stri
   mocks.workspace.mockResolvedValue({ id: "ws-1", slug });
   mocks.accepted.mockResolvedValue(role ? { role } : null);
   mocks.replaceConnection.mockResolvedValue("conn-1");
-  mocks.deleteInsights.mockResolvedValue(0);
+  mocks.deleteStaleInsights.mockResolvedValue(0);
   mocks.recordClaimAuditEvent.mockResolvedValue(undefined);
 }
 
@@ -117,9 +117,9 @@ describe("GET /api/oauth/instagram/callback", () => {
     expect(mocks.replaceConnection).not.toHaveBeenCalled();
   });
 
-  it("stores an encrypted long-lived token and audits the connected account", async () => {
+  it("stores an encrypted long-lived token, deletes stale generations and audits the connected account", async () => {
     mocks.exchangeInstagramCode.mockResolvedValue({ ok: true, tokens: TOKENS, account: ACCOUNT });
-    mocks.deleteInsights.mockResolvedValue(3);
+    mocks.deleteStaleInsights.mockResolvedValue(3);
 
     const url = location(await GET(request("?code=abc&state=good")));
 
@@ -135,19 +135,39 @@ describe("GET /api/oauth/instagram/callback", () => {
       scopes: TOKENS.scopes,
       expiresAt: TOKENS.expiresAt,
     });
-    // A reconnect must not mix the previous account's observations with the new
-    // credential's account.
-    expect(mocks.deleteInsights).toHaveBeenCalledWith("ws-1");
+    // A reconnect deletes only revoked generations' observations: the freshly
+    // installed generation is active and must survive.
+    expect(mocks.deleteStaleInsights).toHaveBeenCalledWith("ws-1");
     expect(mocks.recordClaimAuditEvent).toHaveBeenCalledWith(expect.objectContaining({
       workspace_id: "ws-1",
       event: "integration.updated",
-      payload: expect.objectContaining({ provider: "instagram", status: "connected", insights_reset: 3 }),
+      payload: expect.objectContaining({ provider: "instagram", status: "connected", insights_reset: 3, insights_cleanup: "deleted" }),
+    }));
+  });
+
+  it("distinguishes a zero-row cleanup from a failed cleanup in the audit payload", async () => {
+    mocks.exchangeInstagramCode.mockResolvedValue({ ok: true, tokens: TOKENS, account: ACCOUNT });
+    await GET(request("?code=abc&state=good"));
+    expect(mocks.recordClaimAuditEvent).toHaveBeenCalledWith(expect.objectContaining({
+      payload: expect.objectContaining({ insights_reset: 0, insights_cleanup: "none" }),
+    }));
+
+    vi.clearAllMocks();
+    mocks.verifyInstagramState.mockReturnValue(STATE);
+    mocks.getUser.mockResolvedValue({ data: { user: { id: "user-1", email: "owner@example.com" } } });
+    tables({ role: "owner" });
+    mocks.exchangeInstagramCode.mockResolvedValue({ ok: true, tokens: TOKENS, account: ACCOUNT });
+    mocks.deleteStaleInsights.mockRejectedValue(new Error("db down"));
+    const url = location(await GET(request("?code=abc&state=good")));
+    expect(url.searchParams.get("instagram")).toBe("ok");
+    expect(mocks.recordClaimAuditEvent).toHaveBeenCalledWith(expect.objectContaining({
+      payload: expect.objectContaining({ insights_reset: 0, insights_cleanup: "failed" }),
     }));
   });
 
   it("still connects when the stale insight cleanup fails", async () => {
     mocks.exchangeInstagramCode.mockResolvedValue({ ok: true, tokens: TOKENS, account: ACCOUNT });
-    mocks.deleteInsights.mockRejectedValue(new Error("db down"));
+    mocks.deleteStaleInsights.mockRejectedValue(new Error("db down"));
 
     const url = location(await GET(request("?code=abc&state=good")));
 

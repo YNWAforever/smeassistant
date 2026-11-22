@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
   conversationTitleFromMessage,
+  importStudioConversation,
+  importStudioConversationsBulk,
   isRetryableStudioFailure,
   parseStudioStreamEvent,
   readStudioConversation,
@@ -197,5 +199,44 @@ describe("isRetryableStudioFailure", () => {
     expect(isRetryableStudioFailure("ai_unavailable")).toBe(true)
     expect(isRetryableStudioFailure("forbidden")).toBe(false)
     expect(isRetryableStudioFailure("not_found")).toBe(false)
+  })
+})
+
+describe("local-thread import bridge", () => {
+  const versionIds = Array.from({ length: 20 }, (_, index) => `11111111-1111-4111-8111-${String(index + 1).padStart(12, "0")}`)
+
+  it("forwards a full-size local title and all 20 cited documents", async () => {
+    const fetchMock = stubFetch(() => jsonResponse({ conversation }, 201))
+    const title = "茶".repeat(140)
+
+    const result = await importStudioConversation("workspace", {
+      title,
+      notes: Array.from({ length: 40 }, (_, index) => `note ${index + 1}`),
+      documentVersionIds: versionIds,
+    })
+
+    expect(result).toEqual({ ok: true, data: conversation })
+    const body = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body))
+    expect(String((fetchMock.mock.calls[0][0]))).toBe("/api/studio/conversations/import")
+    expect(body.title).toBe(title)
+    expect(body.notes).toHaveLength(40)
+    expect(body.documentVersionIds).toEqual(versionIds)
+  })
+
+  it("forwards all 20 cited documents for every thread in a bulk import", async () => {
+    const second: StudioConversation = { ...conversation, id: "33333333-3333-4333-8333-333333333333", title: "Second" }
+    const fetchMock = stubFetch(() => jsonResponse({ conversations: [conversation, second], messageCount: 3 }, 201))
+
+    const result = await importStudioConversationsBulk("workspace", {
+      threads: [
+        { title: "First", notes: ["one", "two"], documentVersionIds: versionIds },
+        { title: "Second", notes: ["three"], documentVersionIds: versionIds },
+      ],
+    })
+
+    expect(result.ok).toBe(true)
+    const body = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body))
+    expect(body.threads.map((thread: { documentVersionIds: string[] }) => thread.documentVersionIds)).toEqual([versionIds, versionIds])
+    expect(body.threads.map((thread: { title: string }) => thread.title)).toEqual(["First", "Second"])
   })
 })

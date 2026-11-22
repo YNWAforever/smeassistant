@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import {
   isAssistantIntentId,
@@ -15,6 +16,7 @@ import {
   STUDIO_MESSAGE_MAX,
   STUDIO_MAX_PAGE_SIZE,
   STUDIO_MESSAGE_PAGE,
+  STUDIO_TITLE_GENERATED_MAX,
   STUDIO_TITLE_MAX,
   type StudioArtifactPart,
   type StudioConversation,
@@ -109,6 +111,18 @@ export class StudioLocationNotFoundError extends StudioRepositoryError {
   }
 }
 
+/**
+ * A deterministic import id resolved to a row outside the caller's scoped
+ * identity. This cannot happen from a faithful local thread id, so it is a
+ * client error rather than a retryable failure.
+ */
+export class StudioImportConflictError extends StudioRepositoryError {
+  constructor() {
+    super("studio_import_conflict");
+    this.name = "StudioImportConflictError";
+  }
+}
+
 export function isStudioRepositoryError(error: unknown): error is StudioRepositoryError {
   return error instanceof StudioRepositoryError;
 }
@@ -152,6 +166,14 @@ export type StudioListConversationsInput = {
   workspaceId: string;
   actorId: string;
   locationId?: string | null;
+  /**
+   * A scoped manager's permitted location ids, applied in SQL before LIMIT so a
+   * full page of out-of-scope rows can never hide permitted matches. Null or
+   * undefined means "all locations" (owner, viewer, unscoped manager).
+   */
+  locationIds?: string[] | null;
+  /** Case-insensitive title substring for a server-backed rail search. */
+  query?: string | null;
   limit?: number;
 };
 
@@ -168,7 +190,15 @@ export type StudioCreateConversationInput = {
   title?: string;
 };
 
-export type StudioRenameConversationInput = StudioConversationRef & { title: string };
+export type StudioRenameConversationInput = StudioConversationRef & {
+  title: string;
+  /**
+   * When supplied, the update only applies if the stored title is still this
+   * value. The orchestrator uses it to apply a classifier title without
+   * overwriting a manual rename that raced the first turn.
+   */
+  expectedTitle?: string;
+};
 
 /**
  * Convergence slice: promote a browser-local workbench thread into a persistent
@@ -183,17 +213,35 @@ export type StudioImportConversationInput = {
   notes: string[];
   /** Authorised workbench documents to attach to the opening turn. */
   documents?: StudioCitationRef[];
+  /**
+   * The browser-local thread id. When supplied, the server derives the
+   * conversation id deterministically, so a retry, a second tab or a lost
+   * acknowledgement resolves to the same conversation instead of a duplicate.
+   * Clients that omit it keep the old random-id behaviour.
+   */
+  localThreadId?: string;
 };
 
 export type StudioImportConversationResult = {
   conversation: StudioConversationRow;
   messageCount: number;
+  /** True when the local thread was already imported and no messages were added. */
+  deduplicated: boolean;
 };
 
+/**
+ * Import bounds mirror the browser-local store (`CONVERSATION_LIMITS` in
+ * `lib/workspace/conversation-store.ts`) so a thread that is valid locally can
+ * be imported in full: a 140-character title, 40 notes and up to 20 cited
+ * documents per thread, and up to 50 threads per scope. The title bound is the
+ * same `STUDIO_TITLE_MAX` the DB check now allows (migration 0027).
+ */
 /** A local thread is at most 40 notes; a message is at most 4,000 characters. */
 export const STUDIO_IMPORT_MAX_NOTES = 40;
+/** A local thread may cite at most 20 document versions. */
+export const STUDIO_IMPORT_MAX_DOCUMENTS = 20;
 
-export type StudioImportThreadInput = { title: string; notes: string[]; documents?: StudioCitationRef[] };
+export type StudioImportThreadInput = { title: string; notes: string[]; documents?: StudioCitationRef[]; localThreadId?: string };
 
 /**
  * One-click convergence: import several browser-local threads in one
@@ -209,6 +257,8 @@ export type StudioImportBulkInput = {
 export type StudioImportBulkResult = {
   conversations: StudioConversationRow[];
   messageCount: number;
+  /** How many conversations this request created (retries/duplicates add zero). */
+  createdCount: number;
 };
 
 /** A shared conversation member (v1.1 P1.3). */
@@ -231,8 +281,11 @@ export type StudioAddConversationMemberInput = StudioConversationRef & {
   role: StudioConversationMemberRole;
 };
 
-export const STUDIO_IMPORT_MAX_THREADS = 25;
-export const STUDIO_IMPORT_MAX_TOTAL_NOTES = 400;
+export const STUDIO_IMPORT_MAX_THREADS = 50;
+/** 50 threads × 40 notes, the full size of a valid local scope. */
+export const STUDIO_IMPORT_MAX_TOTAL_NOTES = STUDIO_IMPORT_MAX_THREADS * STUDIO_IMPORT_MAX_NOTES;
+/** Upper bound on unique document versions in one batch (lookups are chunked). */
+export const STUDIO_IMPORT_MAX_TOTAL_DOCUMENTS = STUDIO_IMPORT_MAX_THREADS * STUDIO_IMPORT_MAX_DOCUMENTS;
 
 export type StudioListMessagesInput = StudioConversationRef & {
   limit?: number;
@@ -286,8 +339,29 @@ function boundedLimit(value: number | undefined, fallback: number, maximum: numb
 function normalizeTitle(value: string | null | undefined): string {
   const oneLine = (value ?? "").replace(/\s+/g, " ").trim();
   // Slice by code point so a CJK/emoji title is never cut mid-character; the
-  // database check (char_length <= 80) counts characters the same way.
+  // database check (char_length <= 140) counts characters the same way.
   return Array.from(oneLine).slice(0, STUDIO_TITLE_MAX).join("");
+}
+
+/**
+ * A title the server derives itself (first user message or model suggestion)
+ * stays at the short generated bound; only owner-typed and imported titles may
+ * use the full STUDIO_TITLE_MAX.
+ */
+function normalizeGeneratedTitle(value: string | null | undefined): string {
+  const oneLine = (value ?? "").replace(/\s+/g, " ").trim();
+  return Array.from(oneLine).slice(0, STUDIO_TITLE_GENERATED_MAX).join("");
+}
+
+/**
+ * Imported local titles keep their internal whitespace: the browser store's
+ * contract is any non-blank title up to 140 characters, and collapsing a run
+ * would silently rewrite what the owner typed. Only the outer edges are
+ * trimmed (the route already trims) and the code-point slice is defensive.
+ */
+function normalizeImportTitle(value: string | null | undefined, fallback: string): string {
+  const chosen = (value ?? "").trim() || fallback.trim();
+  return Array.from(chosen).slice(0, STUDIO_TITLE_MAX).join("");
 }
 
 function nonNegativeInteger(value: number | null | undefined): number | null {
@@ -319,9 +393,66 @@ function normalizeImportNotes(notes: string[]): string[] {
 }
 
 /**
+ * A local thread id is an opaque browser string, not a security boundary. The
+ * store treats "x" and " x " as different IDs, so the exact bytes are preserved
+ * (validation only rejects blank/oversized input).
+ */
+const IMPORT_LOCAL_ID_MAX = 100;
+const IMPORT_ID_NAMESPACE = "kinnso.studio.import.v1";
+
+function normalizeLocalThreadId(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  return value.length <= IMPORT_LOCAL_ID_MAX && value.trim().length >= 1 ? value : null;
+}
+
+/**
+ * Derive a stable RFC-4122 UUID (version 8, custom namespace) from the import
+ * identity. The workspace, actor and location are part of the hash, so the same
+ * local thread in another branch or account is a different conversation, while
+ * a retry of the same import in the same scope lands on the same primary key.
+ * `ON CONFLICT (id) DO NOTHING` then makes a retry idempotent without a
+ * deduplication table or a migration.
+ */
+function importConversationId(input: {
+  workspaceId: string;
+  actorId: string;
+  locationId: string | null;
+  localThreadId: string;
+}): string {
+  const digest = createHash("sha256")
+    // PostgreSQL uuid comparisons are case-insensitive, so canonicalise the
+    // scoped UUIDs; the local thread id stays exactly as supplied.
+    .update(`${IMPORT_ID_NAMESPACE}\u0000${input.workspaceId.toLowerCase()}\u0000${input.actorId.toLowerCase()}\u0000${(input.locationId ?? "all").toLowerCase()}\u0000${input.localThreadId}`)
+    .digest("hex");
+  const hex = digest.slice(0, 32).split("");
+  // Version 8 (custom) and the RFC 4122 variant keep the value a valid uuid.
+  hex[12] = "8";
+  hex[16] = ((Number.parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
+  return `${hex.slice(0, 8).join("")}-${hex.slice(8, 12).join("")}-${hex.slice(12, 16).join("")}-${hex.slice(16, 20).join("")}-${hex.slice(20, 32).join("")}`;
+}
+
+/**
+ * Exposed for the race tests and for future diagnostics: the idempotency key
+ * for one browser-local thread in one account/workspace/location scope.
+ */
+export function deriveStudioImportConversationId(input: {
+  workspaceId: string;
+  actorId: string;
+  locationId: string | null;
+  localThreadId: string;
+}): string {
+  return importConversationId(input);
+}
+
+/**
  * Shared import body for the single and bulk convergence routes: create the
  * conversation, insert the notes as ordered user turns and touch
  * `last_message_at`, all on the caller's transaction client.
+ *
+ * When the caller supplies the local thread id, the conversation id is derived
+ * deterministically and inserted with `ON CONFLICT (id) DO NOTHING`. A retry or
+ * a concurrent request then returns the existing conversation (with
+ * `messageCount: 0`) instead of inserting the notes twice.
  */
 async function insertImportedThread(
   tx: Executor,
@@ -332,33 +463,80 @@ async function insertImportedThread(
     title: string;
     notes: string[];
     documents?: StudioCitationRef[];
+    localThreadId?: string;
   },
-): Promise<{ conversation: StudioConversationRow; messageCount: number }> {
+): Promise<{ conversation: StudioConversationRow; messageCount: number; deduplicated: boolean }> {
   const notes = normalizeImportNotes(input.notes);
   if (!notes.length) throw new Error("studio_import_empty");
-  const title = normalizeTitle(input.title) || normalizeTitle(notes[0]);
+  const title = normalizeImportTitle(input.title, notes[0]);
+  const localThreadId = normalizeLocalThreadId(input.localThreadId);
+  const deterministicId = localThreadId
+    ? importConversationId({ workspaceId: input.workspaceId, actorId: input.actorId, locationId: input.locationId, localThreadId })
+    : null;
   const conversation = (
     await tx.query<StudioConversationRow>(
-      `INSERT INTO studio_conversations(workspace_id,location_id,created_by,title)
-       SELECT $1::uuid,$2::uuid,$3::uuid,$4::text
-       WHERE $2::uuid IS NULL OR EXISTS(
-         SELECT 1 FROM locations l WHERE l.id=$2::uuid AND l.workspace_id=$1::uuid)
-       RETURNING ${conversationColumns()}`,
-      [input.workspaceId, input.locationId, input.actorId, title],
+      deterministicId
+        ? `INSERT INTO studio_conversations(id,workspace_id,location_id,created_by,title)
+           SELECT $1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::text
+           WHERE $3::uuid IS NULL OR EXISTS(
+             SELECT 1 FROM locations l WHERE l.id=$3::uuid AND l.workspace_id=$2::uuid)
+           ON CONFLICT (id) DO NOTHING
+           RETURNING ${conversationColumns()}`
+        : `INSERT INTO studio_conversations(workspace_id,location_id,created_by,title)
+           SELECT $1::uuid,$2::uuid,$3::uuid,$4::text
+           WHERE $2::uuid IS NULL OR EXISTS(
+             SELECT 1 FROM locations l WHERE l.id=$2::uuid AND l.workspace_id=$1::uuid)
+           RETURNING ${conversationColumns()}`,
+      deterministicId
+        ? [deterministicId, input.workspaceId, input.locationId, input.actorId, title]
+        : [input.workspaceId, input.locationId, input.actorId, title],
     )
   ).rows[0];
-  if (!conversation) throw new StudioLocationNotFoundError();
-  for (const [index, note] of notes.entries()) {
+  if (!conversation) {
+    if (!deterministicId) throw new StudioLocationNotFoundError();
+    // No returned row means either the location is invalid or this id already
+    // exists. Tell those apart before returning an idempotent success.
+    const locationExists = input.locationId === null
+      ? true
+      : (
+          await tx.query<{ present: boolean }>(
+            "SELECT true AS present FROM locations WHERE id=$1 AND workspace_id=$2",
+            [input.locationId, input.workspaceId],
+          )
+        ).rows.length > 0;
+    if (!locationExists) throw new StudioLocationNotFoundError();
+    const existing = (
+      await tx.query<StudioConversationRow>(
+        `SELECT ${conversationColumns()} FROM studio_conversations
+         WHERE id=$1 AND workspace_id=$2 AND created_by=$3
+           AND location_id IS NOT DISTINCT FROM $4`,
+        [deterministicId, input.workspaceId, input.actorId, input.locationId],
+      )
+    ).rows[0];
+    // The deterministic id is derived from workspace+actor+location, so a
+    // collision outside this scope is not a valid idempotent retry.
+    if (!existing) throw new StudioImportConflictError();
+    return { conversation: existing, messageCount: 0, deduplicated: true };
+  }
+  // One parameterised INSERT per thread (not one per note): a full local
+  // thread is 40 notes and a full scope is 50 threads, so per-row round trips
+  // would be ~2,000 statements inside one transaction. `unnest ... ORDER BY
+  // seq` keeps the local note order and the single opening citation exactly.
+  const sequences = notes.map((_, index) => index + 1);
+  const partsByNote = notes.map((note, index): string => {
     const parts: StudioMessagePart[] = [{ kind: "text", text: note }];
     if (index === 0 && input.documents?.length) {
-      parts.push({ kind: "citation", refs: input.documents.slice(0, 8) });
+      parts.push({ kind: "citation", refs: input.documents.slice(0, STUDIO_IMPORT_MAX_DOCUMENTS) });
     }
-    await tx.query(
-      `INSERT INTO studio_messages(conversation_id,workspace_id,seq,role,author_id,content,parts,intent,model,prompt_version,input_tokens,output_tokens,cost_usd)
-       VALUES($1,$2,$3,'user',$4,$5,$6::jsonb,NULL,NULL,NULL,NULL,NULL,NULL)`,
-      [conversation.id, input.workspaceId, index + 1, input.actorId, note, JSON.stringify(parts)],
-    );
-  }
+    return JSON.stringify(parts);
+  });
+  await tx.query(
+    `INSERT INTO studio_messages(conversation_id,workspace_id,seq,role,author_id,content,parts,intent,model,prompt_version,input_tokens,output_tokens,cost_usd)
+     SELECT $1::uuid,$2::uuid,note.seq,'user',$3::uuid,note.content,note.parts::jsonb,NULL,NULL,NULL,NULL,NULL,NULL
+       FROM unnest($4::int[],$5::text[],$6::text[]) AS note(seq,content,parts)
+      ORDER BY note.seq`,
+    [conversation.id, input.workspaceId, input.actorId, sequences, notes, partsByNote],
+  );
   const updated = (
     await tx.query<StudioConversationRow>(
       `UPDATE studio_conversations SET last_message_at=now(),updated_at=now()
@@ -367,7 +545,7 @@ async function insertImportedThread(
       [conversation.id, input.workspaceId, input.actorId],
     )
   ).rows[0];
-  return { conversation: updated, messageCount: notes.length };
+  return { conversation: updated, messageCount: notes.length, deduplicated: false };
 }
 
 const ARTIFACT_TYPES: ReadonlySet<string> = new Set(["review_reply", "social_post", "faq", "menu_translation", "validation_plan"]);
@@ -524,7 +702,7 @@ export function parseStudioParts(value: unknown): StudioMessagePart[] {
             // Legacy parts written before v1.1 have no `source`; they are documents.
             refs.push({ source: "document", documentVersionId: ref.documentVersionId, title: ref.title, truncated });
           }
-          if (refs.length >= 8) break;
+          if (refs.length >= STUDIO_IMPORT_MAX_DOCUMENTS) break;
         }
         if (refs.length) parts.push({ kind: "citation", refs });
         break;
@@ -574,6 +752,9 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
     /** The rail: this member's active conversations in the workspace, newest first. */
     listConversations(input: StudioListConversationsInput): Promise<StudioConversationRow[]> {
       const limit = boundedLimit(input.limit, STUDIO_CONVERSATION_PAGE, MAX_CONVERSATION_LIMIT);
+      const query = typeof input.query === "string" ? input.query.trim().slice(0, STUDIO_TITLE_MAX) : "";
+      const needle = query.length > 0 ? query : null;
+      const locationIds = input.locationIds === undefined || input.locationIds === null ? null : input.locationIds;
       return operation(async () =>
         (
           await db().query<StudioConversationRow>(
@@ -585,8 +766,10 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
              WHERE c.workspace_id=$1 AND c.status='active'
                AND (c.created_by=$2 OR sm.user_id IS NOT NULL)
                AND ($3::uuid IS NULL OR c.location_id=$3 OR c.location_id IS NULL)
+               AND ($5::text IS NULL OR strpos(lower(c.title), lower($5)) > 0)
+               AND ($6::uuid[] IS NULL OR c.location_id IS NULL OR c.location_id = ANY($6::uuid[]))
              ORDER BY c.last_message_at DESC,c.id DESC LIMIT $4`,
-            [input.workspaceId, input.actorId, input.locationId ?? null, limit],
+            [input.workspaceId, input.actorId, input.locationId ?? null, limit, needle, locationIds],
           )
         ).rows,
       );
@@ -652,6 +835,7 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
           title: input.title,
           notes: input.notes,
           documents: input.documents,
+          localThreadId: input.localThreadId,
         })),
       );
     },
@@ -661,28 +845,51 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
      * threads in one transaction. All-or-nothing, bounded by
      * STUDIO_IMPORT_MAX_THREADS / STUDIO_IMPORT_MAX_TOTAL_NOTES; an empty or
      * oversized batch writes nothing.
+     *
+     * Threads that carry a local thread id are inserted in deterministic id
+     * order (then the others in request order) so two overlapping retries lock
+     * the same rows in the same order and cannot deadlock; the response is
+     * always in request order.
      */
     importConversations(input: StudioImportBulkInput): Promise<StudioImportBulkResult> {
       const threads = Array.isArray(input.threads) ? input.threads : [];
       if (!threads.length || threads.length > STUDIO_IMPORT_MAX_THREADS) {
         return Promise.reject(new Error("studio_import_invalid"));
       }
-      const normalized = threads.map((thread) => ({
-        title: typeof thread.title === "string" ? thread.title : "",
-        notes: normalizeImportNotes(Array.isArray(thread.notes) ? thread.notes : []),
-        documents: Array.isArray(thread.documents) ? thread.documents.slice(0, 8) : [],
-      }));
+      const normalized = threads.map((thread, index) => {
+        const localThreadId = normalizeLocalThreadId(thread.localThreadId);
+        return {
+          index,
+          title: typeof thread.title === "string" ? thread.title : "",
+          notes: normalizeImportNotes(Array.isArray(thread.notes) ? thread.notes : []),
+          documents: Array.isArray(thread.documents) ? thread.documents.slice(0, STUDIO_IMPORT_MAX_DOCUMENTS) : [],
+          localThreadId: localThreadId ?? undefined,
+          importId: localThreadId
+            ? importConversationId({
+                workspaceId: input.workspaceId,
+                actorId: input.actorId,
+                locationId: input.locationId ?? null,
+                localThreadId,
+              })
+            : null,
+        };
+      });
       if (normalized.some((thread) => thread.notes.length === 0)) {
         return Promise.reject(new Error("studio_import_invalid"));
       }
       if (normalized.reduce((total, thread) => total + thread.notes.length, 0) > STUDIO_IMPORT_MAX_TOTAL_NOTES) {
         return Promise.reject(new Error("studio_import_invalid"));
       }
+      const ordered = [
+        ...normalized.filter((thread) => thread.importId !== null).sort((left, right) => left.importId!.localeCompare(right.importId!)),
+        ...normalized.filter((thread) => thread.importId === null),
+      ];
       return operation(() =>
         transaction(async (tx) => {
-          const conversations: StudioConversationRow[] = [];
+          const slots: Array<StudioConversationRow | undefined> = new Array(normalized.length);
           let messageCount = 0;
-          for (const thread of normalized) {
+          let createdCount = 0;
+          for (const thread of ordered) {
             const imported = await insertImportedThread(tx, {
               workspaceId: input.workspaceId,
               actorId: input.actorId,
@@ -690,26 +897,30 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
               title: thread.title,
               notes: thread.notes,
               documents: thread.documents,
+              localThreadId: thread.localThreadId,
             });
-            conversations.push(imported.conversation);
+            slots[thread.index] = imported.conversation;
             messageCount += imported.messageCount;
+            if (!imported.deduplicated) createdCount += 1;
           }
-          return { conversations, messageCount };
+          return { conversations: slots as StudioConversationRow[], messageCount, createdCount };
         }),
       );
     },
 
-    /** Rename one owned conversation; null when it is missing or foreign. */
+    /** Rename one owned conversation; null when it is missing, foreign or the expected title changed. */
     renameConversation(input: StudioRenameConversationInput): Promise<StudioConversationRow | null> {
       if (!isUuid(input.conversationId)) return Promise.resolve(null);
       const title = normalizeTitle(input.title);
+      const expectedTitle = typeof input.expectedTitle === "string" ? normalizeTitle(input.expectedTitle) : null;
       return operation(async () => {
         const row = (
           await db().query<StudioConversationRow>(
             `UPDATE studio_conversations SET title=$4,updated_at=now()
              WHERE id=$1 AND workspace_id=$2 AND created_by=$3
+               AND ($5::text IS NULL OR title=$5)
              RETURNING ${conversationColumns()}`,
-            [input.conversationId, input.workspaceId, input.actorId, title],
+            [input.conversationId, input.workspaceId, input.actorId, title, expectedTitle],
           )
         ).rows[0];
         return row ?? null;
@@ -930,7 +1141,7 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
       // Only a user's first turn names the conversation; the orchestrator already
       // derives a bounded suggestion, and the fallback keeps the repo honest if
       // a caller forgets it.
-      const title = role === "user" ? normalizeTitle(input.titleSuggestion ?? input.content) : "";
+      const title = role === "user" ? normalizeGeneratedTitle(input.titleSuggestion ?? input.content) : "";
       const content = typeof input.content === "string" ? input.content : "";
       const intent =
         typeof input.intent === "string" && isAssistantIntentId(input.intent) ? input.intent : null;

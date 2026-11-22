@@ -3,7 +3,7 @@
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { ArrowLeft, Download, FileText, Menu, MoreHorizontal, PanelRight, Plus, Share2 } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import type { PrototypeLocale } from "@/lib/copy"
@@ -54,8 +54,10 @@ export type StudioViewProps = {
   activeConversationId: string | null
   initialMessages: StudioMessage[]
   initialHasMore: boolean
-  contextSummary: StudioContextSummary
+  contextSummary: StudioContextSummary | null
   chips: StudioPromptChip[]
+  /** The workspace's IANA timezone; the rail groups recency headers by it. */
+  timezone?: string
 }
 
 type AiBlocked = "ai_paused" | "ai_unavailable"
@@ -120,12 +122,15 @@ export function StudioView({
   initialHasMore,
   contextSummary,
   chips,
+  timezone,
 }: StudioViewProps) {
-  const router = useRouter()
   const t = studioText(locale)
+  const router = useRouter()
   const canSaveVersions = role === "owner" || role === "manager"
 
   const [conversations, setConversations] = useState<StudioConversation[]>(initialConversations)
+  const listRequest = useRef(0)
+  const [listState, setListState] = useState<"ready" | "loading" | "failed">("ready")
   const [activeId, setActiveId] = useState<string | null>(initialActiveId)
   const [messages, setMessages] = useState<StudioMessage[]>(initialMessages)
   const [hasMore, setHasMore] = useState(initialHasMore)
@@ -142,8 +147,8 @@ export function StudioView({
   const [retryIntent, setRetryIntent] = useState<RetryIntent | null>(null)
   const [recovering, setRecovering] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
-  const [exporting, setExporting] = useState(false)
-  const [exportError, setExportError] = useState(false)
+  const [transcriptState, setTranscriptState] = useState<"idle" | "exporting" | "failed">("idle")
+  const transcriptRequest = useRef(0)
   const [aiBlocked, setAiBlocked] = useState<AiBlocked | null>(null)
   const [railOpen, setRailOpen] = useState(false)
   // Context is on-demand at every width: a sheet over the thread, never a
@@ -153,14 +158,23 @@ export function StudioView({
   const [newChatKey, setNewChatKey] = useState(0)
 
   const abortRef = useRef<AbortController | null>(null)
+  // A successful turn whose intervening-history read failed; the next turn in
+  // the same conversation retries that hole so Load earlier cannot skip it.
+  const pendingGapRef = useRef<{ conversationId: string; afterSeq: number } | null>(null)
   const moreSummaryRef = useRef<HTMLElement>(null)
   // Every navigation or new turn owns its asynchronous results. A stopped
   // request may still settle after the owner starts another discussion.
-  const archivedConversationIds = useRef(new Set<string>())
-  const pendingGapRef = useRef<{ conversationId: string; afterSeq: number } | null>(null)
-  const listRequest = useRef(0)
-  const [listFailed, setListFailed] = useState(false)
   const operationRef = useRef(0)
+  // The selected id as of the latest commit, for archive completions that land
+  // after the owner has already navigated away from the archived conversation.
+  const activeIdRef = useRef<string | null>(initialActiveId)
+  useLayoutEffect(() => {
+    activeIdRef.current = activeId
+  }, [activeId])
+  // Conversations archived during this mount. A list read that started before
+  // the PATCH can resolve with an older "active" snapshot; this memory stops it
+  // from re-adding the row to the rail.
+  const archivedConversationIds = useRef(new Set<string>())
 
   function beginOperation() {
     operationRef.current += 1
@@ -179,8 +193,8 @@ export function StudioView({
   }
 
   useEffect(() => () => {
-    listRequest.current += 1
     operationRef.current += 1
+    listRequest.current += 1
     abortRef.current?.abort()
   }, [])
 
@@ -188,13 +202,52 @@ export function StudioView({
   const activeConversation = conversations.find((conversation) => conversation.id === activeId) ?? null
   const archived = activeConversation?.status === "archived"
 
+  // The picker always reflects the active conversation's scope. A conversation
+  // bound to another location refreshes the server props (and the URL) so the
+  // picker and briefing never describe a branch the thread is not in. A
+  // workspace-wide conversation is the "all locations" scope, not the branch the
+  // owner happened to open it from: the picker, URL, list reads and sends must
+  // all use null so a reload selects the same scope the send did.
+  function conversationScopeSlug(conversation: StudioConversation): string | null {
+    if (conversation.locationId === null) return "all"
+    return locations.find((location) => location.id === conversation.locationId)?.slug ?? null
+  }
+  // One canonical scope for the active thread: the picker, evidence scope and
+  // bookmark repair all reuse this scalar rather than re-deriving it.
+  const canonicalScopeSlug = activeConversation ? conversationScopeSlug(activeConversation) : null
+  const pickerLocationSlug = canonicalScopeSlug ?? locationSlug
+  const briefingScopeReady = pickerLocationSlug === initialLocationSlug
+  // Sends and evidence follow the active conversation, never the branch the page
+  // was first rendered in: if a stale initial prop (or a creation response) puts
+  // the thread in another scope, that scope still owns this turn's location.
+  const effectiveLocationId = activeConversation ? activeConversation.locationId : locationId
+
+  // A bookmark can pair an explicit `?chat=` with the shop the owner was viewing
+  // when it was copied. The server already opened that thread in its canonical
+  // scope, so repair just the explicit location key in the existing URL: every
+  // other parameter (chat/from/new/…) and the hash are preserved, and a URL
+  // that had no location parameter keeps none.
+  useEffect(() => {
+    if (!activeConversation || canonicalScopeSlug === null || typeof window === "undefined") return
+    const url = new URL(window.location.href)
+    if (url.searchParams.get("chat") !== activeConversation.id) return
+    if (!url.searchParams.has("location")) return
+    if (url.searchParams.get("location") === canonicalScopeSlug) return
+    url.searchParams.set("location", canonicalScopeSlug)
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`)
+  }, [activeConversation, canonicalScopeSlug])
+
   async function exportTranscript() {
-    if (!activeConversation || exporting) return
-    setExporting(true)
-    setExportError(false)
+    if (!activeConversation || transcriptState === "exporting") return
+    const request = ++transcriptRequest.current
+    setTranscriptState("exporting")
     const result = await downloadStudioTranscript(workspaceId, activeConversation.id, locale)
-    setExporting(false)
-    if (!result.ok) setExportError(true)
+    if (request === transcriptRequest.current) setTranscriptState(result.ok ? "idle" : "failed")
+  }
+
+  function resetTranscript() {
+    transcriptRequest.current += 1
+    setTranscriptState("idle")
   }
 
   function toggleContext() {
@@ -222,7 +275,9 @@ export function StudioView({
         url.searchParams.delete("action")
       }
     }
-    // Let the App Router synchronize the new query with its navigation state.
+    // Pass null, not history.state: Next 16's patched replaceState treats its
+    // own __NA state object as an internal navigation and would skip syncing
+    // the router URL, letting a later refresh/HMR restore stale params.
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`)
   }
 
@@ -262,7 +317,7 @@ export function StudioView({
       return [...rows.values()].sort((a, b) => a.seq - b.seq)
     })
     if (!interval.hasMore) setHasMore(false)
-    setConversations(current => archivedConversationIds.current.has(interval.conversation.id) ? current : mergeConversation(current, interval.conversation))
+    setConversations((current) => archivedConversationIds.current.has(interval.conversation.id) ? current : mergeConversation(current, interval.conversation))
   }
 
   async function reconcile(recovery: Recovery, operation: number) {
@@ -323,14 +378,16 @@ export function StudioView({
   async function send(text: string) {
     const content = text.trim()
     if (!content || content.length > STUDIO_MESSAGE_MAX || composerDisabled) return
-    setAiBlocked(null)
     const operation = beginOperation()
     setError(null)
+    setAiBlocked(null)
     setRetryIntent(null)
     setSending(true)
 
     let conversationId = activeId
-    let turnLocationId = activeConversation ? activeConversation.locationId : locationId
+    // The thread that receives this turn owns the location sent with it; only a
+    // brand-new conversation falls back to the picker's current scope.
+    let turnLocationId = effectiveLocationId
     if (!conversationId) {
       const created = await createStudioConversation(workspaceId, locationId)
       if (operation !== operationRef.current) return
@@ -342,12 +399,24 @@ export function StudioView({
         return
       }
       conversationId = created.data.id
+      // The creation response is authoritative for the new thread's scope, even
+      // when the server placed it more broadly/narrowly than the picker asked.
+      const createdScope = created.data.locationId === null
+        ? "all"
+        : locations.find((location) => location.id === created.data.locationId)?.slug ?? null
       turnLocationId = created.data.locationId
       setConversations((current) => mergeConversation(current, created.data))
       setActiveId(created.data.id)
       setMessages([])
       setHasMore(false)
-      syncUrl({ chat: created.data.id })
+      if (createdScope !== null && createdScope !== locationSlug) {
+        setLocationSlug(createdScope)
+        syncUrl({ chat: created.data.id, location: createdScope })
+        void loadConversationList(created.data.locationId)
+        router.refresh()
+      } else {
+        syncUrl({ chat: created.data.id })
+      }
     }
 
     const baseSeq = messages.reduce((max, message) => Math.max(max, message.seq), 0)
@@ -408,7 +477,7 @@ export function StudioView({
           if (event.type === "message") {
             setPending(null)
             setMessages((current) => mergeMessage(current, event.message))
-            setConversations(current => archivedConversationIds.current.has(event.conversation.id) ? current : mergeConversation(current, event.conversation))
+            setConversations((current) => archivedConversationIds.current.has(event.conversation.id) ? current : mergeConversation(current, event.conversation))
           }
         },
       },
@@ -504,19 +573,35 @@ export function StudioView({
       setError({ code: result.code, message: studioErrorText(t, result.code), retryable: isRetryableStudioFailure(result.code) })
       return
     }
+    resetTranscript()
     setAiBlocked(null)
     setShareOpen(false)
-    setEvidence([])
-    setNewChatKey(key => key + 1)
     pendingGapRef.current = null
     setActiveId(result.data.conversation.id)
     setMessages(result.data.messages)
     setHasMore(result.data.hasMore)
-    setConversations((current) => mergeConversation(current, result.data.conversation))
+    // Leaving the previous conversation also retires a cached archived row that
+    // was only kept because it was on screen; the newly selected conversation
+    // stays visible even when it is itself an archived (read-only) bookmark.
+    setConversations((current) => mergeConversation(current, result.data.conversation).filter(
+      (conversation) => conversation.status !== "archived" || conversation.id === result.data.conversation.id,
+    ))
     setOptimisticUser(null)
     setPending(null)
     setDraftText("")
-    syncUrl({ chat: result.data.conversation.id })
+    setEvidence([])
+    setNewChatKey((key) => key + 1)
+    const nextScope = conversationScopeSlug(result.data.conversation)
+    if (nextScope !== null && nextScope !== locationSlug) {
+      setLocationSlug(nextScope)
+      setConversations([result.data.conversation])
+      void loadConversationList(result.data.conversation.locationId)
+      syncUrl({ chat: result.data.conversation.id, location: nextScope })
+      // Re-fetch the briefing/chips for the conversation's scope.
+      router.refresh()
+    } else {
+      syncUrl({ chat: result.data.conversation.id })
+    }
     setRailOpen(false)
     setFocusKey((key) => key + 1)
   }
@@ -526,6 +611,10 @@ export function StudioView({
     beginOperation()
     // Starting over also replaces an unsaved draft whose activeId is still null.
     setNewChatKey((key) => key + 1)
+    resetTranscript()
+    setAiBlocked(null)
+    setShareOpen(false)
+    pendingGapRef.current = null
     setActiveId(null)
     setMessages([])
     setHasMore(false)
@@ -534,40 +623,53 @@ export function StudioView({
     setError(null)
     setRetryIntent(null)
     setDraftText("")
-    setAiBlocked(null)
-    setShareOpen(false)
     setEvidence([])
-    pendingGapRef.current = null
+    // The archived conversation kept its row only while it was on screen. Once a
+    // fresh chat replaces it, the normal rail must not list it (the server list
+    // would not either) until its bookmark is opened again.
+    setConversations((current) => current.filter((conversation) => conversation.status !== "archived"))
     syncUrl({ chat: null })
     setRailOpen(false)
     setFocusKey((key) => key + 1)
   }
 
-  async function loadList(scopedId: string | null) {
+  async function loadConversationList(scopedId: string | null) {
     const request = ++listRequest.current
-    setListFailed(false)
+    setListState("loading")
     const result = await listStudioConversations(workspaceId, scopedId)
-    if (request !== listRequest.current) return
+    if (listRequest.current !== request) return
     if (!result.ok) {
-      setListFailed(true)
+      setListState("failed")
       return
     }
-    setConversations(current => {
-      const known = new Set(current.map(row => row.id))
-      return [...current, ...result.data.filter(row => !known.has(row.id) && !archivedConversationIds.current.has(row.id))]
+    // Preserve a conversation created or opened while the list was loading, but
+    // never let a pre-archive snapshot re-add a row this mount already archived.
+    // The selected conversation is always kept: its archived row is what disables
+    // the composer, so a late list response must not unlock that chat.
+    setConversations((current) => {
+      const kept = current.filter((entry) => entry.id === activeIdRef.current
+        ? true
+        : entry.status !== "archived" && !archivedConversationIds.current.has(entry.id))
+      const known = new Set(kept.map((entry) => entry.id))
+      return [
+        ...kept,
+        ...result.data.filter((row) => !known.has(row.id) && row.status !== "archived" && !archivedConversationIds.current.has(row.id)),
+      ]
     })
+    setListState("ready")
   }
 
   function changeLocation(slug: string) {
     if (streaming || sending) return
     beginOperation()
-    pendingGapRef.current = null
-    setAiBlocked(null)
-    setShareOpen(false)
-    setEvidence([])
     setConversations([])
+    setEvidence([])
     setContextOpen(false)
     setLocationSlug(slug)
+    resetTranscript()
+    setAiBlocked(null)
+    setShareOpen(false)
+    pendingGapRef.current = null
     setActiveId(null)
     setMessages([])
     setHasMore(false)
@@ -579,37 +681,64 @@ export function StudioView({
     syncUrl({ location: slug, chat: null })
     setRailOpen(false)
     const scopedId = locations.find((location) => location.slug === slug)?.id ?? null
-    void loadList(scopedId)
+    void loadConversationList(scopedId)
+    // The page's server data is scoped by `?location=`: refresh so the briefing,
+    // chips match the newly selected scope.
     router.refresh()
   }
 
-  async function archiveConversation(conversationId: string) {
-    if (streaming || sending) return
+  function applySuggestedMessage(message: string) {
+    if (composerDisabled) return
+    if (draftText.trim()) {
+      setDraftText((current) => current.trim() ? `${message}\n\n${current}` : message)
+      setFocusKey((key) => key + 1)
+      return
+    }
+    void send(message)
+  }
+
+  async function archiveConversation(conversationId: string): Promise<boolean> {
+    if (streaming || sending) return false
     const operation = operationRef.current
     const result = await archiveStudioConversation(workspaceId, conversationId)
     if (!result.ok) {
-      if (operation !== operationRef.current) return
-      setRetryIntent({ kind: "archive", conversationId })
-      setError({ code: result.code, message: studioErrorText(t, result.code), retryable: isRetryableStudioFailure(result.code) })
-      return
+      // A failure that settles after the owner navigated on must not cover the
+      // conversation they moved to; the retry intent is also stale.
+      if (operation === operationRef.current) {
+        setRetryIntent({ kind: "archive", conversationId })
+        setError({ code: result.code, message: studioErrorText(t, result.code), retryable: isRetryableStudioFailure(result.code) })
+      }
+      return false
     }
+    // Remember the id before touching the rail: an in-flight list read may still
+    // hold the pre-archive snapshot and must not resurrect the row as active.
     archivedConversationIds.current.add(conversationId)
-    setConversations((current) => current.map(row => row.id === conversationId ? result.data : row))
+    // Apply a successful archive even when the owner has already navigated on.
+    // A non-selected row disappears immediately; the conversation still on screen
+    // keeps its archived row so the read-only transcript, access role and
+    // bookmarked `?chat=` URL stay coherent until the owner leaves it.
+    setConversations((current) => conversationId === activeIdRef.current
+      ? mergeConversation(current, result.data)
+      : current.filter((conversation) => conversation.id !== conversationId))
+    return true
   }
 
-  async function renameConversation(conversationId: string, title: string): Promise<boolean> {
+  async function renameConversation(conversationId: string, title: string): Promise<StudioConversation | null> {
     const request = listRequest.current
     const result = await renameStudioConversation(workspaceId, conversationId, title)
-    if (request !== listRequest.current || archivedConversationIds.current.has(conversationId)) return true
-    if (!result.ok) return false
-    setConversations(current => current.map(row => row.id === conversationId ? { ...row, title: result.data.title } : row))
-    return true
+    if (!result.ok || request !== listRequest.current || archivedConversationIds.current.has(conversationId)) return null
+    setConversations((current) => current.map(row => row.id === conversationId ? { ...row, title: result.data.title } : row))
+    return result.data
   }
 
   async function loadEarlier() {
     const conversationId = activeId
     const first = messages[0]
     if (!conversationId || !first || loadingEarlier) return
+    if (retryIntent?.kind === "history") {
+      setError(null)
+      setRetryIntent(null)
+    }
     const operation = operationRef.current
     setLoadingEarlier(true)
     const result = await readStudioConversation(workspaceId, conversationId, { beforeSeq: first.seq })
@@ -637,16 +766,25 @@ export function StudioView({
     <div className="studio-root" data-rail={railOpen ? "open" : "closed"} data-context-drawer={contextOpen ? "open" : "closed"}>
       <div className="studio-layout">
         <StudioConversationRail
-          key={locationSlug}
+          key={JSON.stringify([workspaceId, locationSlug])}
+          workspaceId={workspaceId}
+          locationId={locationId}
+          timezone={timezone}
           locale={locale}
-          conversations={conversations.filter(row => row.status !== "archived" || row.id === activeId)}
+          conversations={conversations}
+          listNotice={listState === "loading" ? <p role="status">{t.status.reading}</p> : listState === "failed" ? (
+            <div role="alert">
+              <p>{t.rail.loadFailed}</p>
+              <Button type="button" size="sm" onClick={() => void loadConversationList(locationId)}>{t.message.retry}</Button>
+            </div>
+          ) : undefined}
           activeId={activeId}
           disabled={streaming || sending}
           open={railOpen}
           onClose={() => setRailOpen(false)}
           onSelect={(id) => void selectConversation(id)}
           onNew={newConversation}
-          onArchive={(id) => void archiveConversation(id)}
+          onArchive={archiveConversation}
           onRename={renameConversation}
         />
 
@@ -668,7 +806,7 @@ export function StudioView({
               {locations.length > 0 && (
                 <label className="studio-location">
                   <span className="sr-only">{t.context.location}</span>
-                  <select value={locationSlug} onChange={(event) => changeLocation(event.target.value)} disabled={streaming || sending} aria-label={t.context.location}>
+                  <select value={pickerLocationSlug} onChange={(event) => changeLocation(event.target.value)} disabled={streaming || sending} aria-label={t.context.location}>
                     {locations.map((location) => (
                       <option key={location.id} value={location.slug}>{location.name}</option>
                     ))}
@@ -679,7 +817,6 @@ export function StudioView({
               <button
                 type="button"
                 className="studio-icon-button studio-context-toggle"
-                disabled={initialLocationSlug !== locationSlug}
                 onClick={toggleContext}
                 aria-label={contextOpen ? t.header.hideContext : t.header.context}
                 aria-expanded={contextOpen}
@@ -697,9 +834,9 @@ export function StudioView({
                 </summary>
                 <div className="studio-more-menu">
                   {activeConversation && (
-                    <button type="button" onClick={() => void exportTranscript()} disabled={exporting}>
+                    <button type="button" onClick={() => void exportTranscript()} disabled={transcriptState === "exporting"}>
                       <Download aria-hidden="true" />
-                      <span>{exporting ? t.transcript.exporting : t.transcript.export}</span>
+                      <span>{transcriptState === "exporting" ? t.transcript.exporting : t.transcript.export}</span>
                     </button>
                   )}
                   {activeConversation?.accessRole === "owner" && !archived && (
@@ -721,9 +858,12 @@ export function StudioView({
               </details>
             </div>
           </header>
-          {listFailed && <div role="alert">{studioErrorText(t, "unavailable")} <button type="button" onClick={() => void loadList(locationId)}>{t.message.retry}</button></div>}
-          {exportError && <p className="studio-role-note" role="alert">{t.transcript.failed}</p>}
+          {transcriptState === "failed" && <p className="studio-role-note" role="alert">{t.transcript.failed}</p>}
           <LegacyNotesBanner
+            key={JSON.stringify([userId, workspaceId, locationId])}
+            canImport={role !== "viewer"}
+            onImported={(rows) => setConversations((current) => rows.reduce(mergeConversation, current))}
+            onExternalImport={() => void loadConversationList(locationId)}
             locale={locale}
             workspaceId={workspaceId}
             workspaceSlug={workspaceSlug}
@@ -756,14 +896,15 @@ export function StudioView({
               onLoadEarlier={() => void loadEarlier()}
               error={error}
               onRetry={retry}
+              retryDisabled={invalidRetryDraft}
               canSaveVersions={canSaveVersions}
               empty={
                 <StudioEmptyState
                   locale={locale}
                   workspaceName={workspaceName}
-                  chips={initialLocationSlug === locationSlug ? chips : []}
+                  chips={briefingScopeReady ? chips : []}
                   disabled={composerDisabled}
-                  onStarter={(message) => void send(message)}
+                  onStarter={applySuggestedMessage}
                 />
               }
             />
@@ -772,10 +913,10 @@ export function StudioView({
           {role === "viewer" && <p className="studio-role-note">{t.notices.viewer}</p>}
           {conversationReadOnly && <p className="studio-role-note">{t.notices.viewerShared}</p>}
           <StudioEvidencePicker
-            key={JSON.stringify([workspaceId, locationSlug, newChatKey])}
+            key={JSON.stringify([workspaceId, pickerLocationSlug, newChatKey])}
             locale={locale}
             workspaceId={workspaceId}
-            locationId={activeConversation ? activeConversation.locationId : locationId}
+            locationId={effectiveLocationId}
             selected={evidence}
             onChange={setEvidence}
             disabled={composerDisabled}
@@ -796,7 +937,7 @@ export function StudioView({
           />
         </section>
 
-        {initialLocationSlug === locationSlug && <StudioContextPanel locale={locale} summary={contextSummary} open={contextOpen} onClose={closeContext} focusOnOpen={contextOpen} newActionHref={canSaveVersions && locationSlug !== "all" ? `/${locale}/owner/${workspaceSlug}/actions/new?location=${encodeURIComponent(locationSlug)}` : undefined} actionHrefBase={`/${locale}/owner/${workspaceSlug}/actions`} actionLocation={locationSlug} />}
+        <StudioContextPanel locale={locale} summary={briefingScopeReady ? contextSummary : null} open={contextOpen} onClose={closeContext} focusOnOpen={contextOpen} newActionHref={canSaveVersions && locationSlug !== "all" ? `/${locale}/owner/${workspaceSlug}/actions/new?location=${encodeURIComponent(locationSlug)}` : undefined} actionHrefBase={`/${locale}/owner/${workspaceSlug}/actions`} actionLocation={locationSlug} />
       </div>
       {shareOpen && activeConversation && (
         <StudioShareDialog locale={locale} workspaceId={workspaceId} conversationId={activeConversation.id} onClose={() => setShareOpen(false)} returnFocusRef={moreSummaryRef} />

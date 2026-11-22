@@ -61,20 +61,20 @@ export function BillingView({ locale, workspaceId, role, timezone, model, checko
       {checkout === "cancelled" && <div className="context-banner" role="status"><CircleDashed /><div><strong>{pc.checkoutCancelled}</strong><span>{pc.nothingWasChargedYou}</span></div></div>}
       <section className="billing-overview">
         <SectionCard className="plan-card">
-          <div className="plan-card-head"><div><Badge>{planName}</Badge><h2>{formatPrice({...model.marketPrice,amount:paid?model.marketPrice.amount:0})} <span>{pc.month}</span></h2><p>{paid ? pc.growthPlanSummary : billingOpen ? (fill(pc.currentlyFreeApprovedDeliveries, { allowanceLabel })) : (fill(pc.currentlyFreeAllowance, { allowanceLabel }))}</p></div><Badge variant="outline">{paid ? pc.subscriptionActive : pc.notSubscribed}</Badge></div>
+          <div className="plan-card-head"><div><Badge>{planName}</Badge><h2>{model.staffGranted ? pc.fimmickStaffGrant : <>{formatPrice({...model.marketPrice,amount:paid?model.marketPrice.amount:0})} <span>{pc.month}</span></>}</h2><p>{paid ? pc.growthPlanSummary : billingOpen ? (fill(pc.currentlyFreeApprovedDeliveries, { allowanceLabel })) : (fill(pc.currentlyFreeAllowance, { allowanceLabel }))}</p></div><Badge variant="outline">{model.staffGranted ? pc.fimmickStaffGrant : paid ? pc.subscriptionActive : pc.notSubscribed}</Badge></div>
           {!paid && <p className="upgrade-price">{pc.upgradeToGrowthWorkspace}: {formatPrice(model.marketPrice)} {pc.month}</p>}
           <div className="usage-large"><div><span>{pc.approvedDeliveriesThisMonth}</span><strong>{usage.approvedDeliveries} / {allowanceLabel}</strong></div><Progress value={progress} aria-label={pc.approvedDeliveriesUsedThis} /><small>{unlimited ? (fill(pc.noCap, { period: usage.period })) : (fill(pc.remainPeriod, { remaining: String(remaining), period: usage.period }))}</small></div>
           {/* The usage rule is the page's lead line; the "not open yet" note and its contact button live in the card beside this one. */}
-          {!billingOpen ? null : role === "owner" ? (
-            <BillingActions locale={locale} workspaceId={workspaceId} paid={paid && model.stripeCustomer} />
+          {model.stripeCustomer || (!paid && billingOpen) ? role === "owner" ? (
+            <BillingActions locale={locale} workspaceId={workspaceId} paid={model.stripeCustomer} allowCheckout={!paid && billingOpen} />
           ) : (
-            <div className="plan-actions"><Button disabled>{paid ? pc.manageBilling : pc.subscribeViaStripe}</Button><Button variant="outline" disabled>{pc.topUpPlanned}</Button></div>
-          )}
+            <div className="plan-actions"><Button disabled>{model.stripeCustomer ? pc.manageBilling : pc.subscribeViaStripe}</Button><Button variant="outline" disabled>{pc.topUpPlanned}</Button></div>
+          ) : null}
         </SectionCard>
         <SectionCard className="payment-retry-card">
           <div className="payment-retry-icon"><CreditCard /></div>
           <Badge variant="outline">{pc.paymentLifecycle}</Badge>
-          <h2>{paid ? pc.yourSubscriptionIsManaged : !billingOpen ? notOpenLabel : pc.subscribeToUnlockThe}</h2>
+          <h2>{model.staffGranted ? pc.fimmickStaffGrant : paid ? pc.yourSubscriptionIsManaged : !billingOpen ? notOpenLabel : pc.subscribeToUnlockThe}</h2>
           {!paid && !billingOpen && contactHref && <Button asChild><a href={contactHref}>{t(locale, "commercial.contact")}<ArrowRight /></a></Button>}
           <p>{pc.theWorkspaceRemainsAvailable}</p>
           <p className="limitation-note"><ShieldCheck /> {pc.tierChangesArriveOnly}</p>
@@ -105,7 +105,7 @@ export function BillingView({ locale, workspaceId, role, timezone, model, checko
           <p className="eyebrow">{pc.commercialBoundary}</p>
           <h2>{pc.managedVisibilityIsSeparate}</h2>
           <p>{pc.consultantStrategyImplementationAnd}</p>
-          <Button asChild variant="outline"><Link href={`/${locale}/pricing`}>{pc.compareAllPlans}<ArrowRight /></Link></Button>
+          <Button asChild variant="outline"><Link href={`/${locale}/pricing?market=${model.market}`}>{pc.compareAllPlans}<ArrowRight /></Link></Button>
         </SectionCard>
       </div>
     </div>

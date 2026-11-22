@@ -8,6 +8,7 @@ import {
   StudioConversationArchivedError,
   StudioConversationNotFoundError,
   StudioLocationNotFoundError,
+  deriveStudioImportConversationId,
   studioRepository,
   toStudioConversation,
   toStudioMessage,
@@ -179,6 +180,9 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Conversation Studio persis
     await expect(
       repo.renameConversation({ workspaceId, actorId, conversationId: conversation.id, title: "  Launch   week  " }),
     ).resolves.toMatchObject({ title: "Launch week" });
+    // A classifier returning after that manual rename loses its conditional write.
+    await expect(repo.renameConversation({ workspaceId, actorId, conversationId: conversation.id, title: "Classifier choice", expectedTitle: first.conversation.title })).resolves.toBeNull();
+    await expect(repo.getConversation({ workspaceId, actorId, conversationId: conversation.id })).resolves.toMatchObject({ title: "Launch week" });
     // The derived fallback keeps title derivation working when a caller sends no suggestion.
     const derived = await repo.createConversation({ workspaceId, actorId });
     const fallback = await repo.appendMessage({ workspaceId, actorId, conversationId: derived.id, role: "user", content: "  Reply   to  my reviews ", parts: [] });
@@ -252,6 +256,105 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Conversation Studio persis
     const second = result.conversations[1];
     const messages = await repo.listMessages({ workspaceId, actorId, conversationId: second.id });
     expect(messages.map((message) => [message.seq, message.role, message.content])).toEqual([[1, "user", "three"]]);
+  });
+
+  it("bulk-imports the full local scope in one transaction, preserving note order, the bounded title and all 20 citations", async () => {
+    const { workspaceId, actorId, repo } = await setup();
+    const documents = Array.from({ length: 20 }, (_, index) => ({
+      source: "document" as const,
+      documentVersionId: `11111111-1111-4111-8111-${String(index + 1).padStart(12, "0")}`,
+      title: `Document ${index + 1}.pdf`,
+      truncated: false,
+    }));
+    // 26 threads crosses the old 25-thread batch bound; each carries the full
+    // 40 notes. A 140-character local title is accepted by the route and
+    // persisted whole by the 0027 schema bound.
+    const threads = Array.from({ length: 26 }, (_, threadIndex) => ({
+      title: `${"長".repeat(139)}${String.fromCharCode(0x4e00 + threadIndex)}`,
+      notes: Array.from({ length: 40 }, (_, noteIndex) => `Thread ${threadIndex + 1} note ${noteIndex + 1}`),
+      ...(threadIndex === 0 ? { documents } : {}),
+    }));
+
+    const result = await repo.importConversations({ workspaceId, actorId, threads });
+
+    expect(result.conversations).toHaveLength(26);
+    expect(result.messageCount).toBe(1_040);
+    // The full 140-character local title is persisted unchanged (migration 0027).
+    expect(result.conversations[0].title).toBe(threads[0].title);
+    expect(Array.from(result.conversations[0].title)).toHaveLength(140);
+    const first = await repo.listMessages({ workspaceId, actorId, conversationId: result.conversations[0].id });
+    expect(first.map((message) => message.seq)).toEqual(Array.from({ length: 40 }, (_, index) => index + 1));
+    expect(first.map((message) => message.content)).toEqual(threads[0].notes);
+    expect(first[0].parts).toEqual([{ kind: "text", text: threads[0].notes[0] }, { kind: "citation", refs: documents }]);
+    expect(first[39].parts).toEqual([{ kind: "text", text: threads[0].notes[39] }]);
+    const last = await repo.listMessages({ workspaceId, actorId, conversationId: result.conversations[25].id });
+    expect(last.map((message) => message.content)).toEqual(threads[25].notes);
+    expect(last[0].parts).toEqual([{ kind: "text", text: threads[25].notes[0] }]);
+  });
+
+  it("resolves a concurrent retry of one local thread to a single conversation with its notes exactly once", async () => {
+    const { workspaceId, actorId, repo } = await setup();
+    const localThreadId = `local-${randomUUID()}`;
+    const input = {
+      workspaceId,
+      actorId,
+      locationId: null,
+      localThreadId,
+      title: "Concurrent local idea",
+      notes: ["First note", "Second note"],
+    };
+
+    const [left, right] = await Promise.all([repo.importConversation(input), repo.importConversation(input)]);
+
+    // Both acknowledgements point at the derived deterministic id, even though
+    // only one request created the conversation and wrote the notes.
+    const derived = deriveStudioImportConversationId({ workspaceId, actorId, locationId: null, localThreadId });
+    expect(left.conversation.id).toBe(derived);
+    expect(right.conversation.id).toBe(derived);
+    expect([left.messageCount, right.messageCount].sort((a, b) => a - b)).toEqual([0, 2]);
+    expect([left.deduplicated, right.deduplicated].filter(Boolean)).toHaveLength(1);
+
+    const persisted = (await repo.listConversations({ workspaceId, actorId })).filter((conversation) => conversation.id === derived);
+    expect(persisted).toHaveLength(1);
+    const messages = await repo.listMessages({ workspaceId, actorId, conversationId: derived });
+    expect(messages.map((message) => message.content)).toEqual(["First note", "Second note"]);
+  });
+
+  it("keeps opposite-order overlapping bulk imports deadlock-free and idempotent", async () => {
+    const { workspaceId, actorId, repo } = await setup();
+    const thread = (index: number) => ({
+      title: `Overlap thread ${index}`,
+      notes: [`Thread ${index} note one`, `Thread ${index} note two`],
+      localThreadId: `local-overlap-${index}`,
+    });
+    // Forward [0,1,2] and reverse [2,1,3] share the middle rows; each request
+    // sorts its deterministic ids, so the two transactions take the shared
+    // rows in the same order instead of deadlocking.
+    const forwardInput = { workspaceId, actorId, locationId: null, threads: [0, 1, 2].map(thread) };
+    const reverseInput = { workspaceId, actorId, locationId: null, threads: [2, 1, 3].map(thread) };
+
+    const [forward, reverse] = await Promise.all([
+      repo.importConversations(forwardInput),
+      repo.importConversations(reverseInput),
+    ]);
+
+    // Responses keep request order even though overlapping rows are shared and
+    // inserted in deterministic id order.
+    expect(forward.conversations.map((conversation) => conversation.title)).toEqual(["Overlap thread 0", "Overlap thread 1", "Overlap thread 2"]);
+    expect(reverse.conversations.map((conversation) => conversation.title)).toEqual(["Overlap thread 2", "Overlap thread 1", "Overlap thread 3"]);
+    const derived = [0, 1, 2, 3].map((index) => deriveStudioImportConversationId({ workspaceId, actorId, locationId: null, localThreadId: `local-overlap-${index}` }));
+    expect(forward.conversations.map((conversation) => conversation.id)).toEqual([derived[0], derived[1], derived[2]]);
+    expect(reverse.conversations.map((conversation) => conversation.id)).toEqual([derived[2], derived[1], derived[3]]);
+
+    // Every local thread exists once and its notes were written once, across
+    // both overlapping requests.
+    expect(forward.createdCount + reverse.createdCount).toBe(4);
+    const listed = (await repo.listConversations({ workspaceId, actorId })).filter((conversation) => derived.includes(conversation.id));
+    expect(listed.map((conversation) => conversation.id).sort()).toEqual([...derived].sort());
+    for (const conversationId of derived) {
+      const messages = await repo.listMessages({ workspaceId, actorId, conversationId });
+      expect(messages).toHaveLength(2);
+    }
   });
 
   it("shares a conversation with an accepted workspace member and enforces editor/viewer access", async () => {
@@ -348,7 +451,10 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Conversation Studio persis
     await expect(runtime.query("INSERT INTO studio_messages(conversation_id,workspace_id,seq,role) VALUES($1,$2,1,'system')", [conversation.id, workspaceId])).rejects.toMatchObject({ code: "23514" });
     await expect(runtime.query("INSERT INTO studio_messages(conversation_id,workspace_id,seq,role,parts) VALUES($1,$2,1,'user','{}'::jsonb)", [conversation.id, workspaceId])).rejects.toMatchObject({ code: "23514" });
     await expect(runtime.query("INSERT INTO studio_messages(conversation_id,workspace_id,seq,role,cost_usd) VALUES($1,$2,1,'user',-1)", [conversation.id, workspaceId])).rejects.toMatchObject({ code: "23514" });
-    await expect(runtime.query("INSERT INTO studio_conversations(workspace_id,created_by,title) VALUES($1,$2,$3)", [workspaceId, actorId, "x".repeat(81)])).rejects.toMatchObject({ code: "23514" });
+    await expect(runtime.query("INSERT INTO studio_conversations(workspace_id,created_by,title) VALUES($1,$2,$3)", [workspaceId, actorId, "x".repeat(141)])).rejects.toMatchObject({ code: "23514" });
+    // The widened bound (0027) stores an exact 140-character title.
+    const wide = await repo.createConversation({ workspaceId, actorId, title: "x".repeat(140) });
+    expect(wide.title).toHaveLength(140);
     await expect(runtime.query("INSERT INTO studio_conversations(workspace_id,created_by,status) VALUES($1,$2,'deleted')", [workspaceId, actorId])).rejects.toMatchObject({ code: "23514" });
     // The typed repository error contract doubles as documentation of what the route maps to 404.
     expect(STUDIO_CONVERSATION_NOT_FOUND).toBe("studio_conversation_not_found");

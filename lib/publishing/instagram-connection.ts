@@ -27,6 +27,11 @@ import { decryptToken, encryptToken } from "@/lib/security/token-crypto";
  *   merchant connection: it throws a plain `Error("token_unreadable")` and
  *   leaves the row as it is.
  *
+ * `fn` also receives the resolved connection generation (`id` + raw
+ * `account_ref`). Insights fence their writes on it (0026): a pull can only
+ * commit while that generation is still active. Publishing keeps using the
+ * two-argument form, which is assignable to this signature.
+ *
  * Tokens live only in local variables here. They are handed to `fn` and to
  * `refresh`, and are never logged, returned or put in an error.
  */
@@ -44,6 +49,9 @@ type ConnectionRepository = Pick<
   ReturnType<typeof instagramConnectionRepository>,
   "activeConnection" | "storeRefreshedToken" | "markConnectionExpired"
 >;
+
+/** The connection generation a token helper call resolved (0026 fences insights on it). */
+export type InstagramAccessTokenConnection = { id: string; accountRef: string | null };
 
 export type InstagramAccessTokenDeps = {
   repository?: ConnectionRepository;
@@ -70,7 +78,7 @@ function unseal(sealed: string): string {
 
 export async function withInstagramAccessToken<T>(
   workspaceId: string,
-  fn: (accessToken: string, account: InstagramAccountRef) => Promise<T>,
+  fn: (accessToken: string, account: InstagramAccountRef, connection: InstagramAccessTokenConnection) => Promise<T>,
   deps: InstagramAccessTokenDeps = {},
 ): Promise<T> {
   const repository = deps.repository ?? instagramConnectionRepository();
@@ -106,9 +114,10 @@ export async function withInstagramAccessToken<T>(
 
   const justRefreshed = needsInstagramRefresh(connection.expiresAt, undefined, now());
   const first = justRefreshed ? await renew() : unseal(connection.accessTokenEncrypted);
+  const generation: InstagramAccessTokenConnection = { id: connection.id, accountRef: connection.accountRef };
 
   try {
-    return await fn(first, account);
+    return await fn(first, account, generation);
   } catch (error) {
     if (!(error instanceof InstagramGraphError) || error.code !== "unauthorized") throw error;
     if (justRefreshed) return expire();
@@ -116,7 +125,7 @@ export async function withInstagramAccessToken<T>(
 
   const second = await renew();
   try {
-    return await fn(second, account);
+    return await fn(second, account, generation);
   } catch (error) {
     if (error instanceof InstagramGraphError && error.code === "unauthorized") return expire();
     throw error;

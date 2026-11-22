@@ -261,7 +261,7 @@ export function useScanWizard({ locale, initialMarket, initialBusiness, initialI
         setError(data.error === "website_url is invalid" ? c.errors.website : c.errors.submit)
         return
       }
-      router.push(`/${locale}/scanning/${data.jobId}`)
+      router.push(`/${locale}/scanning/${data.jobId}?market=${draft.market}`)
     } catch {
       setError(c.errors.network)
     } finally {

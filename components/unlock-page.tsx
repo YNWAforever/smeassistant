@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { ArrowRight, CircleAlert, Eye, ListChecks, LockKeyhole, UserCheck } from "lucide-react"
 
 import { RecoveryForm } from "@/components/report/recovery-form"
@@ -29,6 +29,7 @@ import {
   type UnlockMarket,
 } from "@/lib/funnel/unlock"
 import { t } from "@/lib/i18n"
+import { unlockConsentCopy } from "@/lib/copy-unlock-consent"
 
 const OBJECTIVE_MESSAGE_KEYS: Record<ScanObjective, string> = {
   more_leads: "scanner.objectiveMoreLeads",
@@ -39,8 +40,9 @@ const OBJECTIVE_MESSAGE_KEYS: Record<ScanObjective, string> = {
 
 const BENEFIT_ICONS = [Eye, UserCheck, ListChecks] as const
 
-export function UnlockPage({ locale, slug, market, recoveryAvailable }: { locale: PrototypeLocale; slug: string; market: UnlockMarket; recoveryAvailable?: boolean }) {
+export function UnlockPage({ locale, slug, market, recoveryAvailable, consentPolicyVersion }: { locale: PrototypeLocale; slug: string; market: UnlockMarket; recoveryAvailable?: boolean; consentPolicyVersion: string }) {
   const c = copy[locale].funnel.unlock
+  const consentCopy = unlockConsentCopy[locale]
   const router = useRouter()
   const channels = unlockChannels(market)
   const [objective, setObjective] = useState<ScanObjective>("better_visibility")
@@ -58,6 +60,14 @@ export function UnlockPage({ locale, slug, market, recoveryAvailable }: { locale
   // (job, key). Generated on first submit so no random value is produced during
   // server rendering.
   const idempotencyKey = useRef("")
+  const displayedVersion = useRef(consentPolicyVersion)
+  useEffect(() => {
+    if (displayedVersion.current === consentPolicyVersion) return
+    displayedVersion.current = consentPolicyVersion
+    idempotencyKey.current = ""
+    setValues((current) => ({ ...current, reportDelivery: false, scanDiscussion: false, marketing: false }))
+    setError(consentCopy.stale)
+  }, [consentPolicyVersion, consentCopy.stale])
   const errorBanner = useRef<HTMLDivElement>(null)
   useRevealError(errorBanner, error)
 
@@ -87,9 +97,16 @@ export function UnlockPage({ locale, slug, market, recoveryAvailable }: { locale
       const response = await fetch("/api/report-access/unlock", {
         method: "POST",
         headers: { "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify(buildUnlockPayload({ slug, market, objective, locale, values, idempotencyKey: idempotencyKey.current })),
+        body: JSON.stringify(buildUnlockPayload({ slug, market, objective, locale, values, consentPolicyVersion, idempotencyKey: idempotencyKey.current })),
       })
       const data = (await response.json().catch(() => ({}))) as { ok?: boolean; reportUrl?: string; error?: string }
+      if (response.status === 409 && data.error === "consent_policy_stale") {
+        setValues((current) => ({ ...current, reportDelivery: false, scanDiscussion: false, marketing: false }))
+        idempotencyKey.current = ""
+        setError(consentCopy.stale)
+        router.refresh()
+        return
+      }
       if (response.status === 429) {
         setError(t(locale, "scanner.candidateErrorRateLimited"))
         return
@@ -108,7 +125,7 @@ export function UnlockPage({ locale, slug, market, recoveryAvailable }: { locale
   }
 
   return (
-    <PublicPageFrame locale={locale}>
+    <PublicPageFrame locale={locale} market={market}>
       <main className="unlock-page">
         <section className="unlock-context">
           <Badge variant="outline">
@@ -231,7 +248,7 @@ export function UnlockPage({ locale, slug, market, recoveryAvailable }: { locale
           <p className="privacy-note">
             <LockKeyhole /> {c.privacyNote}
           </p>
-          <Link className="policy-link" href={`/${locale}/trust`}>{c.policyLink}<ArrowRight aria-hidden="true" /></Link>
+          <Link className="policy-link" href={`/${locale}/legal/privacy`}>{consentCopy.policy.replace("{version}", consentPolicyVersion)}<ArrowRight aria-hidden="true" /></Link>
           {recoveryAvailable && <RecoveryForm locale={locale} slug={slug} />}
         </section>
       </main>

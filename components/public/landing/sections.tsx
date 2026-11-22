@@ -1,8 +1,7 @@
 import { Camera, Globe, ListChecks, MapPin, Search, ShieldCheck, Sparkles, TrendingUp, type LucideIcon } from "lucide-react"
-import Link from "next/link"
+import { MarketLink, MarketActionCard } from "./market-link"
 import type { CSSProperties } from "react"
 
-import { ActionCard } from "@/components/kinnso/action-card"
 import { formatObservedDate } from "@/components/kinnso/evidence-badge"
 import { DemoBadge } from "@/components/product/badges"
 import { CoverageMeter } from "@/components/visual/coverage-meter"
@@ -57,7 +56,7 @@ export function WhatWeCheck({ locale }: { locale: PrototypeLocale }) {
           )
         })}
       </ul>
-      <p className="pl-aside">{t.lead} <Link href={`/${locale}/methodology#coverage`} className="pl-link">{t.rules}</Link></p>
+      <p className="pl-aside">{t.lead} <MarketLink locale={locale} href={`/${locale}/methodology#coverage`} className="pl-link">{t.rules}</MarketLink></p>
     </section>
   )
 }
@@ -94,7 +93,7 @@ export function SampleReportTeaser({ locale }: { locale: PrototypeLocale }) {
           </div>
           <CoverageMeter locale={locale} sources={sourceKeys.map((key) => ({ key, label: site.sources.items[key].name, state: SAMPLE_STATES[key] }))} />
         </div>
-        <ActionCard
+        <MarketActionCard
           title={site.sample.actionTitle}
           summary={site.sample.actionSummary}
           impact="high"
@@ -107,8 +106,8 @@ export function SampleReportTeaser({ locale }: { locale: PrototypeLocale }) {
         />
       </div>
       <div className="pl-actions">
-        <Link href={`/${locale}/sample-report`} className="pl-secondary">{site.sample.cta}</Link>
-        <Link href={`/${locale}/demo-workspace`} className="pl-link">{site.sample.workspace}</Link>
+        <MarketLink locale={locale} href={`/${locale}/sample-report`} className="pl-secondary">{site.sample.cta}</MarketLink>
+        <MarketLink locale={locale} href={`/${locale}/demo-workspace`} className="pl-link">{site.sample.workspace}</MarketLink>
       </div>
     </section>
   )
@@ -124,7 +123,7 @@ export function TrustStrip({ locale }: { locale: PrototypeLocale }) {
           <li key={item}><ShieldCheck aria-hidden="true" />{item}</li>
         ))}
       </ul>
-      <Link href={`/${locale}/trust`} className="pl-link">{t.link}</Link>
+      <MarketLink locale={locale} href={`/${locale}/trust`} className="pl-link">{t.link}</MarketLink>
     </section>
   )
 }

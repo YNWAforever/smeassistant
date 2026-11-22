@@ -40,6 +40,7 @@ export function StudioMessageThread({
   onLoadEarlier,
   error,
   onRetry,
+  retryDisabled,
   canSaveVersions,
   empty,
 }: {
@@ -56,6 +57,7 @@ export function StudioMessageThread({
   onLoadEarlier: () => void
   error: StudioThreadError | null
   onRetry: () => void
+  retryDisabled?: boolean
   canSaveVersions: boolean
   empty?: ReactNode
 }) {
@@ -184,7 +186,7 @@ export function StudioMessageThread({
           <div>
             <p>{error.message}</p>
             {error.retryable && (
-              <Button type="button" size="sm" variant="outline" onClick={onRetry}>{error.retryLabel ?? t.message.retry}</Button>
+              <Button type="button" size="sm" variant="outline" disabled={retryDisabled} onClick={onRetry}>{error.retryLabel ?? t.message.retry}</Button>
             )}
           </div>
         </div>

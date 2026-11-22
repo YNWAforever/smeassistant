@@ -32,7 +32,7 @@ describe("EvidenceGallery", () => {
 describe("RescanButton", () => {
   // Server-resolved and passed down: the rescan now collects a
   // policy-versioned public-evidence consent instead of the route inventing one.
-  const base = { locale: "en" as const, workspaceId: "ws", workspaceSlug: "shop", locationId: "loc-1", consentPolicyVersion: "2026-07-28" };
+  const base = { market: "hk" as const, locale: "en" as const, workspaceId: "ws", workspaceSlug: "shop", locationId: "loc-1", consentPolicyVersion: "2026-07-28" };
   it("is hidden for viewers", () => {
     expect(renderToStaticMarkup(<RescanButton {...base} tier="paid" role="viewer" />)).toBe("");
   });
@@ -113,6 +113,11 @@ describe("rescanFailureMessage budget refusals", () => {
   it.each(["en", "zh-HK", "zh-TW"] as const)("names the workspace limit and global capacity separately in %s", (locale) => {
     expect(rescanFailureMessage({ ok: false, status: 429, error: "workspace_scan_budget_reached" }, locale)).toBe(EXPECTED[locale].workspace);
     expect(rescanFailureMessage({ ok: false, status: 503, error: "at_capacity" }, locale)).toBe(EXPECTED[locale].capacity);
+  });
+
+  it("gives distinct recovery steps for the two rescan conflicts", () => {
+    expect(rescanFailureMessage({ ok: false, status: 409, error: "consent_policy_stale" }, "en")).toContain("confirm");
+    expect(rescanFailureMessage({ ok: false, status: 409, error: "snapshot_not_rescannable" }, "en")).toContain("Start a new scan");
   });
 
   it("still reports the per-workspace rate limit as the rate limit", () => {

@@ -1,5 +1,9 @@
 "use client"
 
+import type { Market } from "@sme-scanner/region"
+import { resolveMarketParam, withMarket } from "@/lib/funnel/pricing"
+import { useLandingMarket } from "@/components/public/landing/market-context"
+
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { ArrowRight, Menu } from "lucide-react"
@@ -12,7 +16,7 @@ import { MotionDirector } from "@/components/motion-director"
 import { EnvironmentBar } from "@/components/product/badges"
 import { PublicBrandLink, PublicFooter, PublicNavLinks } from "@/components/public-chrome"
 
-export function LocaleSelect({ locale }: { locale: PrototypeLocale }) {
+export function LocaleSelect({ locale, market }: { locale: PrototypeLocale; market?: Market }) {
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -20,7 +24,9 @@ export function LocaleSelect({ locale }: { locale: PrototypeLocale }) {
     const parts = pathname.split("/").filter(Boolean)
     if (supportedLocales.includes(parts[0] as PrototypeLocale)) parts[0] = nextLocale
     else parts.unshift(nextLocale)
-    const query = searchParams.toString()
+    const params = new URLSearchParams(searchParams.toString())
+    if (market) params.set("market", market)
+    const query = params.toString()
     const hash = typeof window === "undefined" ? "" : window.location.hash
     router.push(`/${parts.join("/")}${query ? `?${query}` : ""}${hash}`)
   }
@@ -38,19 +44,21 @@ export function LocaleSelect({ locale }: { locale: PrototypeLocale }) {
   )
 }
 
-export function PublicHeader({ locale, signInHref }: { locale: PrototypeLocale; signInHref?: string }) {
+export function PublicHeader({ locale, signInHref, market: suppliedMarket }: { locale: PrototypeLocale; signInHref?: string; market?: Market }) {
   // A page with its own context (an unlocked report) passes a sign-in link that
   // carries it, so signing in from the header does not drop the claim (F-20).
-  const signIn = signInHref ?? `/${locale}/owner/sign-in`
+  const params = useSearchParams()
+  const { market } = useLandingMarket(suppliedMarket ?? resolveMarketParam(params.get("market"), locale))
+  const signIn = withMarket(signInHref ?? `/${locale}/owner/sign-in`, market)
   const t = copy[locale]
   const nav = t.site.nav
   return (
     <header className="public-header">
       <div className="public-header-inner">
-        <PublicBrandLink locale={locale} />
-        <PublicNavLinks locale={locale} />
+        <PublicBrandLink locale={locale} market={market} />
+        <PublicNavLinks locale={locale} market={market} />
         <div className="header-actions">
-          <span className="header-locale"><LocaleSelect locale={locale} /></span>
+          <span className="header-locale"><LocaleSelect locale={locale} market={market} /></span>
           {/* Returning owners need a sign-in entry point without opening the
               hamburger menu: this was `hidden lg:inline-flex`, so on any
               phone-width viewport the only way back into a workspace was the
@@ -59,7 +67,7 @@ export function PublicHeader({ locale, signInHref }: { locale: PrototypeLocale; 
             <Link href={signIn}>{t.nav.signIn}</Link>
           </Button>
           <Button asChild className="header-scan-cta hidden md:inline-flex">
-            <Link href={`/${locale}/scan`}>{nav.freeScan}<ArrowRight /></Link>
+            <Link href={withMarket(`/${locale}/scan`, market)}>{nav.freeScan}<ArrowRight /></Link>
           </Button>
           <Sheet>
             <SheetTrigger asChild>
@@ -71,16 +79,16 @@ export function PublicHeader({ locale, signInHref }: { locale: PrototypeLocale; 
                 <SheetDescription>{nav.menuTitle}</SheetDescription>
               </SheetHeader>
               <nav className="mobile-sheet-nav" aria-label={nav.mobileLabel}>
-                <Link href={`/${locale}/scan`}>{nav.freeScan}</Link>
-                <Link href={`/${locale}#how-it-works`}>{nav.howItWorks}</Link>
-                <Link href={`/${locale}/sample-report`}>{nav.sample}</Link>
-                <Link href={`/${locale}/pricing`}>{nav.pricing}</Link>
-                <Link href={`/${locale}/methodology`}>{nav.methodology}</Link>
-                <Link href={`/${locale}/trust`}>{nav.trust}</Link>
+                <Link href={withMarket(`/${locale}/scan`, market)}>{nav.freeScan}</Link>
+                <Link href={withMarket(`/${locale}#how-it-works`, market)}>{nav.howItWorks}</Link>
+                <Link href={withMarket(`/${locale}/sample-report`, market)}>{nav.sample}</Link>
+                <Link href={withMarket(`/${locale}/pricing`, market)}>{nav.pricing}</Link>
+                <Link href={withMarket(`/${locale}/methodology`, market)}>{nav.methodology}</Link>
+                <Link href={withMarket(`/${locale}/trust`, market)}>{nav.trust}</Link>
                 <Link href={signIn}>{t.nav.signIn}</Link>
               </nav>
               {/* On phones the header has no room for the language control, so it lives here too. */}
-              <div className="mobile-sheet-locale"><LocaleSelect locale={locale} /></div>
+              <div className="mobile-sheet-locale"><LocaleSelect locale={locale} market={market} /></div>
             </SheetContent>
           </Sheet>
         </div>
@@ -93,7 +101,9 @@ export function PublicHeader({ locale, signInHref }: { locale: PrototypeLocale; 
  * `demo` renders the EnvironmentBar and adds the `has-env-bar` hook the CSS
  * offsets are gated behind (CLAUDE.md §5 "Global"); it is false everywhere else.
  */
-export function PublicPageFrame({ locale, demo = false, signInHref, children }: { locale: PrototypeLocale; demo?: boolean; signInHref?: string; children: ReactNode }) {
+export function PublicPageFrame({ locale, demo = false, signInHref, market: suppliedMarket, children }: { locale: PrototypeLocale; demo?: boolean; signInHref?: string; market?: Market; children: ReactNode }) {
+  const params = useSearchParams()
+  const { market } = useLandingMarket(suppliedMarket ?? resolveMarketParam(params.get("market"), locale))
   useEffect(() => {
     document.documentElement.lang = locale === "zh-HK" ? "zh-HK" : locale === "zh-TW" ? "zh-TW" : "en"
   }, [locale])
@@ -101,11 +111,11 @@ export function PublicPageFrame({ locale, demo = false, signInHref, children }: 
     <div className={`public-site${demo ? " has-env-bar" : ""}`}>
       <a className="skip-link" href="#main-content">{copy[locale].site.brand.skip}</a>
       <EnvironmentBar locale={locale} show={demo} />
-      <PublicHeader locale={locale} signInHref={signInHref} />
+      <PublicHeader locale={locale} signInHref={signInHref} market={market} />
       {/* Skip-link target: pages render their own <main>, so focus lands just before it. */}
       <div id="main-content" className="skip-target" tabIndex={-1} />
       {children}
-      <PublicFooter locale={locale} />
+      <PublicFooter locale={locale} market={market} />
       <MotionDirector />
     </div>
   )

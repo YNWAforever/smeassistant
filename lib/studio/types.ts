@@ -23,8 +23,14 @@ import type {
 
 /** Server-side limit: one turn's owner text. */
 export const STUDIO_MESSAGE_MAX = 4_000
-/** Server-side limit: a stored conversation title. */
-export const STUDIO_TITLE_MAX = 80
+/** Server-side/persisted limit: an owner-typed or browser-local conversation title. */
+export const STUDIO_TITLE_MAX = 140
+/**
+ * Server-side limit for a title the server derives itself (first user message
+ * or a model suggestion). Auto-generated titles stay short; the wider
+ * STUDIO_TITLE_MAX is reserved for text the owner typed or imported.
+ */
+export const STUDIO_TITLE_GENERATED_MAX = 80
 /** How many conversations the rail lists in one read. */
 export const STUDIO_CONVERSATION_PAGE = 40
 /** How many messages a conversation read returns by default. */

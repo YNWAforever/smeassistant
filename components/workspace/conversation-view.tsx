@@ -6,7 +6,7 @@ import { ConversationDocuments, ConversationConnectors } from "./conversation-re
 import { ConversationSearch } from "./conversation-search";
 import { PostDraftCoach, type ConfirmedPostDraft } from "./post-draft-coach";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { copy, type PrototypeLocale } from "@/lib/copy";
 import { resourceCopy } from "@/lib/copy-conversation-resources";
@@ -14,10 +14,10 @@ import { conversationCopy } from "@/lib/copy-conversation";
 import { conversationDesignCopy, type ConversationCategory } from "@/lib/copy-conversation-design";
 import { studioText } from "@/lib/studio/copy";
 import { importStudioConversation, importStudioConversationsBulk } from "@/lib/studio/client";
-import { readConversationImports, saveConversationImports, type ConversationImports } from "@/lib/workspace/conversation-imports";
+import { conversationImportsKey, hasSessionOnlyConversationImports, persistSessionConversationImports, readConversationImports, readUnimportedConversationThreads, saveConversationImports, type ConversationImports } from "@/lib/workspace/conversation-imports";
 import { searchCopy } from "@/lib/copy-search-gap";
 import { openConversationTool, useConversationNavigation } from "./conversation-navigation";
-import { CONVERSATION_LIMITS, conversationScopeKey, readConversationThreads, saveConfirmedPostDraft, saveConversationChanges, type ConversationSave, type ConversationScope, type LocalThread } from "@/lib/workspace/conversation-store";
+import { CONVERSATION_LIMITS, conversationScopeKey, mergeConversationThread, readConversationThreads, saveConfirmedPostDraft, saveConversationChanges, type ConversationSave, type ConversationScope, type LocalThread } from "@/lib/workspace/conversation-store";
 import { formatDateTime } from "@/lib/workspace/format";
 import type { TemplateKey } from "@/lib/workspace/templates";
 
@@ -48,6 +48,12 @@ export interface ConversationViewProps {
   connectionOutcome?: string;
   /** Persistent, model-backed Studio mode (CONVERSATION_STUDIO_ENABLED). */
   studioEnabled?: boolean;
+  /**
+   * Whether the current role may call the import routes (manager/owner). The
+   * notes page passes `false` for viewers so the UI cannot offer an action the
+   * server always rejects.
+   */
+  canImport?: boolean;
   /** The member's persistent Studio discussions, shown next to local threads. */
   studioConversations?: Array<{ id: string; title: string; lastMessageAt: string }>;
 }
@@ -62,7 +68,7 @@ export function ConversationView(props: ConversationViewProps) {
   return hydrated ? <ScopedConversation key={conversationScopeKey(props.scope)} {...props} /> : <p role="status">{conversationCopy[props.locale].loading}</p>;
 }
 
-function ScopedConversation({ locale, timezone, workspaceSlug, workspaceName, location, locationName, scope, initialThreadId, actions, today, resources, connectionOutcome, studioEnabled, studioConversations }: ConversationViewProps) {
+function ScopedConversation({ locale, timezone, workspaceSlug, workspaceName, location, locationName, scope, initialThreadId, actions, today, resources, connectionOutcome, studioEnabled, canImport = true, studioConversations }: ConversationViewProps) {
   const t = conversationCopy[locale];
   const d = conversationDesignCopy[locale];
   const navigation = useConversationNavigation();
@@ -81,29 +87,74 @@ function ScopedConversation({ locale, timezone, workspaceSlug, workspaceName, lo
   const [composer, setComposer] = useState("");
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState<"unavailable" | "limit" | null>(null);
+  // The latest in-memory thread list, updated synchronously so a second save
+  // queued before React re-renders still carries the first change.
+  const threadsRef = useRef(local.threads);
+  const selectedIdRef = useRef(selectedId);
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState(false);
+  // The server import succeeded but this browser could not persist the
+  // thread->conversation mapping. Keep the local thread and offer a retry: the
+  // deterministic server id makes that retry safe.
+  const [importMappingFailed, setImportMappingFailed] = useState(false);
   const [imports, setImports] = useState<ConversationImports>(() => {
-    try { return readConversationImports(window.localStorage, scope); }
+    try { return readConversationImports(window.localStorage, scope, window.sessionStorage); }
     catch { return {}; }
+  });
+  // A mapping held only in this tab is still usable for the session; surface it
+  // so the owner can retry a permanent write before closing the tab.
+  const [limitedPersistence, setLimitedPersistence] = useState(() => {
+    try { return hasSessionOnlyConversationImports(window.localStorage, scope, window.sessionStorage); }
+    catch { return false; }
   });
   const [bulkImporting, setBulkImporting] = useState(false);
   const [bulkImportError, setBulkImportError] = useState(false);
+  const [bulkImportMappingFailed, setBulkImportMappingFailed] = useState(false);
   const [bulkImportDone, setBulkImportDone] = useState(false);
+  // Conversations this tab just imported, shown in the persistent list before
+  // the next server render. Keyed by id with the server prop, so a later prop
+  // refresh wins instead of duplicating the row.
+  const [importedPersistent, setImportedPersistent] = useState<Array<{ id: string; title: string; lastMessageAt: string }>>([]);
+  // A settle from a previous scope's import must not navigate the new branch.
+  // Re-arm on setup: React StrictMode runs the effect setup → cleanup → setup
+  // in development, so a cleanup-only effect would leave this false forever.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  // Another tab writes the same mapping; reflect it so this tab switches the
+  // thread to "Open persistent copy" without a reload.
+  useEffect(() => {
+    const importsKey = conversationImportsKey(scope);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== importsKey) return;
+      try {
+        if (mounted.current) {
+          setImports(readConversationImports(window.localStorage, scope, window.sessionStorage));
+          setLimitedPersistence(hasSessionOnlyConversationImports(window.localStorage, scope, window.sessionStorage));
+        }
+      } catch {
+        // Storage stayed unreadable; the next visit re-reads it.
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversationScopeKey(scope)]);
   // Server-first workbench: persistent discussions are primary; browser-only
   // notes stay available behind an explicit reveal (and via ?thread= links).
-  const [importedPersistent, setImportedPersistent] = useState<NonNullable<ConversationViewProps["studioConversations"]>>([]);
   const [legacyOpen, setLegacyOpen] = useState(Boolean(initialThreadId));
-  const serverConversations = studioConversations ?? [];
-  const serverIds = new Set(serverConversations.map(row => row.id));
-  const optimisticOnly = importedPersistent.filter(row => !serverIds.has(row.id));
-  // Retire acknowledged imports so a later archive or page change cannot restore their old links.
-  if (optimisticOnly.length < importedPersistent.length) setImportedPersistent(optimisticOnly);
-  const persistentConversations = [...optimisticOnly, ...serverConversations];
   const showLocal = !studioEnabled || legacyOpen;
   const [category, setCategory] = useState<ConversationCategory>("all");
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const pendingIds = useRef(new Set<string>());
+  // Thread state before this tab's first pending edit. Every later retry merges
+  // against this same baseline, so a quota refusal followed by another tab's
+  // edit and another local edit keeps both suffixes.
+  const baselines = useRef(new Map<string, LocalThread | null>());
+  // The last save this tab queued; imports wait for it before reading storage.
+  const saveChain = useRef<Promise<void>>(Promise.resolve());
   // Adjust before rendering changed query props, so back/forward never shows another thread.
   const [lastThreadParam, setLastThreadParam] = useState(initialThreadId);
   if (lastThreadParam !== initialThreadId) {
@@ -115,31 +166,114 @@ function ScopedConversation({ locale, timezone, workspaceSlug, workspaceName, lo
   const missing = selectedId !== undefined && !selected;
   const unimportedLocal = local.threads.filter(thread => !imports[thread.id]);
   const persistentId = selected ? imports[selected.id] : undefined;
+  // A newer SSR row wins over this tab's optimistic row for the same id; the
+  // optimistic row remains only until the server list catches up.
+  const serverConversations = studioConversations ?? [];
+  const serverById = new Map(serverConversations.map((entry) => [entry.id, entry]));
+  const optimisticOnly = importedPersistent.filter((entry) => !serverById.has(entry.id));
+  // Retire acknowledged imports so a later archive or page change cannot restore their old links.
+  if (optimisticOnly.length < importedPersistent.length) setImportedPersistent(optimisticOnly);
+  const persistentConversations = [...optimisticOnly, ...serverConversations];
   const actionHref = (action: ConversationAction, version = false) => `${base}/actions/${encodeURIComponent(action.id)}?${locationQuery}${version && action.versionId ? `&version=${encodeURIComponent(action.versionId)}` : ""}`;
   const publishThreads = navigation?.setThreads;
   useEffect(() => {
     publishThreads?.(local.threads.slice(0, 5).map(({ id, title }) => ({ id, title })));
     return () => publishThreads?.([]);
   }, [local.threads, publishThreads]);
+  useLayoutEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
+  useEffect(() => {
+    threadsRef.current = local.threads;
+  }, [local.threads]);
 
   function selectThread(id?: string) {
+    selectedIdRef.current = id;
     setSelectedId(id); setComposer(""); setSaved(false);
     router.replace(`${workbenchPath}?${locationQuery}${id ? `&thread=${encodeURIComponent(id)}` : ""}`, { scroll: false });
   }
-  function persist(next: LocalThread, savedNote = false) {
-    const threads = [next, ...local.threads.filter(thread => thread.id !== next.id)];
-    pendingIds.current.add(next.id);
+  /**
+   * Import what the owner can see, including notes whose local write failed, and
+   * keep any newer notes another tab saved. The import is one-way and the local
+   * copy stays, so preserving both is safe.
+   */
+  function pendingThreadForImport(thread: LocalThread, knownStored?: LocalThread | null): LocalThread {
+    let stored = knownStored;
+    if (stored === undefined) {
+      try {
+        const latest = readConversationThreads(window.localStorage, scope);
+        stored = latest.status === "ready" ? latest.threads.find(candidate => candidate.id === thread.id) ?? null : null;
+      } catch {
+        stored = null;
+      }
+    }
+    if (!stored) return thread;
+    // No unsaved edit: the persisted copy is authoritative (it may be newer
+    // from another tab). A pending edit is merged against its first-edit
+    // baseline so neither suffix is lost.
+    if (!pendingIds.current.has(thread.id)) return stored;
+    return mergeConversationThread(stored, thread, baselines.current.get(thread.id) ?? null);
+  }
+  /**
+   * Serializes this tab's saves behind `saveChain`, so a second edit queued
+   * while the first lock is still settling is written against the first save's
+   * acknowledged baseline instead of re-appending its notes.
+   */
+  async function flushPendingSaves(savedNote: boolean) {
+    if (!pendingIds.current.size) return;
+    const attempted = threadsRef.current.filter(thread => pendingIds.current.has(thread.id));
+    const baseline = [...baselines.current.entries()]
+      .filter(([id, thread]) => thread !== null && pendingIds.current.has(id))
+      .map(([, thread]) => thread as LocalThread);
     let result: ConversationSave;
-    try { result = saveConversationChanges(window.localStorage, scope, threads.filter(thread => pendingIds.current.has(thread.id))); }
+    try { result = await saveConversationChanges(window.localStorage, scope, attempted, baseline); }
     catch { result = { status: "unavailable" }; }
     if (result.status === "saved") {
-      pendingIds.current.clear();
-      setLocal({ status: "ready", threads: result.threads });
-    } else {
-      setLocal({ status: result.status === "corrupt" ? "corrupt" : local.status, threads });
+      const mergedWhileSaving = new Map<string, LocalThread>();
+      for (const thread of attempted) {
+        const saved = result.threads.find(candidate => candidate.id === thread.id);
+        if (!saved) continue;
+        const currentThread = threadsRef.current.find(candidate => candidate.id === thread.id);
+        if (currentThread === thread) {
+          pendingIds.current.delete(thread.id);
+          // No pending edit: keep no stale baseline. The next edit captures the
+          // refreshed thread again, including any note another tab saved.
+          baselines.current.delete(thread.id);
+        } else if (currentThread) {
+          // The thread was edited while this write was in flight. Rebase only
+          // the new suffix over the persisted result, using the attempted
+          // thread as the base so an interleaved foreign note cannot make the
+          // first pending note appear twice.
+          mergedWhileSaving.set(thread.id, mergeConversationThread(saved, currentThread, thread));
+          baselines.current.set(thread.id, saved);
+        }
+      }
+      if (mergedWhileSaving.size) threadsRef.current = threadsRef.current.map(thread => mergedWhileSaving.get(thread.id) ?? thread);
+      const resultById = new Map(result.threads.map(thread => [thread.id, thread]));
+      const nextThreads = threadsRef.current.map(thread => pendingIds.current.has(thread.id) ? thread : resultById.get(thread.id) ?? thread);
+      for (const thread of result.threads) if (!nextThreads.some(candidate => candidate.id === thread.id)) nextThreads.push(thread);
+      threadsRef.current = nextThreads;
+      if (mounted.current) setLocal({ status: "ready", threads: nextThreads });
+    } else if (mounted.current) {
+      setLocal(previous => ({ status: result.status === "corrupt" ? "corrupt" : previous.status, threads: threadsRef.current }));
     }
-    setSaved(savedNote && result.status === "saved");
-    setSaveError(result.status === "saved" || result.status === "corrupt" ? null : result.status === "invalid" ? "limit" : "unavailable");
+    if (mounted.current) {
+      setSaved(savedNote && result.status === "saved");
+      setSaveError(result.status === "saved" || result.status === "corrupt" ? null : result.status === "invalid" ? "limit" : "unavailable");
+    }
+  }
+  function persist(next: LocalThread, savedNote = false) {
+    const previous = threadsRef.current;
+    // Capture the pre-edit state once; every retry merges against this baseline.
+    if (!baselines.current.has(next.id)) baselines.current.set(next.id, previous.find(thread => thread.id === next.id) ?? null);
+    const threads = [next, ...previous.filter(thread => thread.id !== next.id)];
+    threadsRef.current = threads;
+    pendingIds.current.add(next.id);
+    // Optimistic state keeps the composer and later edits consistent while the
+    // locked merge runs; the persisted result replaces it when it arrives.
+    setLocal(previousState => ({ status: previousState.status, threads }));
+    const operation = saveChain.current.then(() => flushPendingSaves(savedNote));
+    saveChain.current = operation.then(() => undefined, () => undefined);
   }
   function saveNote(event: FormEvent) {
     event.preventDefault();
@@ -161,55 +295,141 @@ function ScopedConversation({ locale, timezone, workspaceSlug, workspaceName, lo
     persist(next);
   }
   async function continueInStudio() {
-    if (!selected || importing) return;
+    if (!selected || importing || !canImport) return;
+    const threadId = selected.id;
     setImporting(true);
     setImportError(false);
-    const result = await importStudioConversation(scope.workspaceId, {
-      locationId: scope.locationId === "all" ? null : scope.locationId,
-      title: selected.title,
-      notes: selected.notes,
-      documentVersionIds: selected.documentVersionIds?.slice(0, 5),
-    });
-    setImporting(false);
-    if (result.ok) {
-      try {
-        const saved = saveConversationImports(window.localStorage, scope, { [selected.id]: result.data.id });
-        if (saved) setImports(saved);
-      } catch { /* the mapping is a convenience; navigation still works */ }
+    setImportMappingFailed(false);
+    try {
+      // A local edit may still be committing; import the same state it persisted.
+      await saveChain.current;
+      if (!mounted.current) return;
+      const thread = threadsRef.current.find(candidate => candidate.id === threadId) ?? selected;
+      // The local thread id is the server's idempotency key: a second tab or a
+      // retried click resolves to the same deterministic conversation rather
+      // than creating a duplicate. A mapped id is reused directly.
+      const importsNow = readConversationImports(window.localStorage, scope, window.sessionStorage);
+      const existing = importsNow[thread.id];
+      if (existing) {
+        setImports(importsNow);
+        setImporting(false);
+        if (selectedIdRef.current === thread.id) router.push(`${base}/conversation?chat=${encodeURIComponent(existing)}&${locationQuery}`);
+        return;
+      }
+      const source = pendingThreadForImport(thread);
+      const result = await importStudioConversation(scope.workspaceId, {
+        locationId: scope.locationId === "all" ? null : scope.locationId,
+        title: source.title,
+        notes: source.notes,
+        documentVersionIds: source.documentVersionIds,
+        localThreadId: source.id,
+      });
+      if (!mounted.current) return;
+      setImporting(false);
+      if (!result.ok) {
+        setImportError(true);
+        return;
+      }
+      const saved = saveConversationImports(window.localStorage, scope, { [source.id]: result.data.id }, window.sessionStorage);
+      if (!saved) {
+        // The conversation exists on the server; retrying is idempotent. Stay
+        // on this thread so the owner can recover the mapping when storage works.
+        setImportMappingFailed(true);
+        return;
+      }
+      setImports(saved.imports);
+      setLimitedPersistence(saved.persistence === "session");
+      // A late response for a thread the owner already navigated away from must
+      // not steal the current selection; the mapping above still makes the
+      // persistent copy reachable when they return.
+      if (selectedIdRef.current !== thread.id) return;
       router.push(`${base}/conversation?chat=${encodeURIComponent(result.data.id)}&${locationQuery}`);
-    } else {
-      setImportError(true);
+    } catch {
+      if (mounted.current) {
+        setImporting(false);
+        setImportError(true);
+      }
     }
   }
   async function importAllToStudio() {
-    if (!studioEnabled || bulkImporting || !unimportedLocal.length) return;
+    if (!studioEnabled || !canImport || bulkImporting || !unimportedLocal.length) return;
     setBulkImporting(true);
     setBulkImportError(false);
+    setBulkImportMappingFailed(false);
     setBulkImportDone(false);
-    const result = await importStudioConversationsBulk(scope.workspaceId, {
-      locationId: scope.locationId === "all" ? null : scope.locationId,
-      threads: unimportedLocal.map(thread => ({
-        title: thread.title,
-        notes: thread.notes,
-        documentVersionIds: thread.documentVersionIds?.slice(0, 5),
-      })),
-    });
-    setBulkImporting(false);
-    if (!result.ok) {
-      setBulkImportError(true);
-      return;
-    }
-    const entries: ConversationImports = {};
-    unimportedLocal.forEach((thread, index) => {
-      const conversation = result.data.conversations[index];
-      if (conversation) entries[thread.id] = conversation.id;
-    });
     try {
-      const saved = saveConversationImports(window.localStorage, scope, entries);
-      if (saved) setImports(saved);
-    } catch { /* mapping is best-effort */ }
-    setImportedPersistent(current => [...result.data.conversations, ...current.filter(row => !result.data.conversations.some(imported => imported.id === row.id))]);
-    setBulkImportDone(true);
+      // A local edit may still be committing; import the same state it persisted.
+      await saveChain.current;
+      if (!mounted.current) return;
+      // Re-read the branch's current notes instead of importing the rendered
+      // snapshot; the server derives ids from these thread ids, so a retry or
+      // an overlapping tab is idempotent. Merge in-memory pending notes with
+      // the persisted copy against the same first-pending-edit baseline: a
+      // quota failure leaves notes visible but unpersisted, and those must be
+      // imported without dropping another tab's persisted notes.
+      const { threads: storedPending, imports: importsNow } = readUnimportedConversationThreads(window.localStorage, scope, window.sessionStorage);
+      const storedAll = readConversationThreads(window.localStorage, scope);
+      const storedById = new Map((storedAll.status === "ready" ? storedAll.threads : []).map(thread => [thread.id, thread]));
+      const chosen = new Map<string, LocalThread>();
+      for (const thread of threadsRef.current) {
+        if (!importsNow[thread.id]) chosen.set(thread.id, pendingThreadForImport(thread, storedById.get(thread.id) ?? null));
+      }
+      for (const thread of storedPending) {
+        if (!chosen.has(thread.id)) chosen.set(thread.id, pendingThreadForImport(thread, storedById.get(thread.id) ?? thread));
+      }
+      const pending = [...chosen.values()];
+      if (!pending.length) {
+        if (mounted.current) {
+          setBulkImporting(false);
+          setImports(importsNow);
+          setLimitedPersistence(hasSessionOnlyConversationImports(window.localStorage, scope, window.sessionStorage));
+        }
+        return;
+      }
+      const result = await importStudioConversationsBulk(scope.workspaceId, {
+        locationId: scope.locationId === "all" ? null : scope.locationId,
+        threads: pending.map((thread) => ({
+          title: thread.title,
+          notes: thread.notes,
+          documentVersionIds: thread.documentVersionIds,
+          localThreadId: thread.id,
+        })),
+      });
+      if (!mounted.current) return;
+      setBulkImporting(false);
+      if (!result.ok || result.data.conversations.length !== pending.length) {
+        setBulkImportError(true);
+        return;
+      }
+      const entries: ConversationImports = {};
+      pending.forEach((thread, index) => {
+        const conversation = result.data.conversations[index];
+        if (conversation) entries[thread.id] = conversation.id;
+      });
+      const saved = saveConversationImports(window.localStorage, scope, entries, window.sessionStorage);
+      const added = result.data.conversations.map((conversation) => ({
+        id: conversation.id,
+        title: conversation.title,
+        lastMessageAt: conversation.lastMessageAt,
+      }));
+      // Publish the real server import even when the permanent mapping write
+      // failed; sessionStorage still keeps the link usable in this tab.
+      setImportedPersistent((current) => [...added, ...current].filter((entry, index, list) => list.findIndex((candidate) => candidate.id === entry.id) === index));
+      if (!saved) {
+        // Keep the local threads and offer a retry: the deterministic ids make
+        // a repeated import resolve to these same conversations.
+        setBulkImportMappingFailed(true);
+        return;
+      }
+      setImports(saved.imports);
+      setLimitedPersistence(saved.persistence === "session");
+      setBulkImportDone(true);
+    } catch {
+      if (mounted.current) {
+        setBulkImporting(false);
+        setBulkImportError(true);
+      }
+    }
   }
   function citeDocument(id: string) {
     if (!selected || local.status === "corrupt" || selected.documentVersionIds?.includes(id)) return;
@@ -222,6 +442,13 @@ function ScopedConversation({ locale, timezone, workspaceSlug, workspaceName, lo
     } catch {
       return "failed" as const;
     }
+  }
+  function retryPersistence() {
+    const result = persistSessionConversationImports(window.localStorage, scope, window.sessionStorage);
+    if (!result) return;
+    setImports(result.imports);
+    setLimitedPersistence(result.persistence === "session");
+    if (result.persistence === "local") setBulkImportMappingFailed(false);
   }
   return <div className="conversation-page">
     <header className="conversation-intro">
@@ -253,8 +480,9 @@ function ScopedConversation({ locale, timezone, workspaceSlug, workspaceName, lo
             {studioEnabled && <div className="conversation-studio-bridge">
               {persistentId
                 ? <Link href={`${base}/conversation?chat=${encodeURIComponent(persistentId)}&${locationQuery}`}>{d.openPersistent}<ArrowRight aria-hidden="true" /></Link>
-                : <Button type="button" size="sm" onClick={() => void continueInStudio()} disabled={importing}>{importing ? d.importing : d.continueInStudio}</Button>}
+                : canImport && <Button type="button" size="sm" onClick={() => void continueInStudio()} disabled={importing}>{importing ? d.importing : d.continueInStudio}</Button>}
               {importError && <p role="alert">{d.importFailed}</p>}
+              {importMappingFailed && <p role="alert">{d.importMappingFailed}</p>}
             </div>}
             <div className="conversation-thread-links">
               <label htmlFor="conversation-action"><ListChecks aria-hidden="true" />{t.linkAction}</label>
@@ -288,11 +516,17 @@ function ScopedConversation({ locale, timezone, workspaceSlug, workspaceName, lo
         </section>
         {studioEnabled && <section className="conversation-threads conversation-persistent" aria-label={d.persistent}>
           <div className="conversation-section-heading"><h2>{d.persistent}</h2><div className="conversation-persistent-actions">
-            <Link href={`${base}/conversation?${locationQuery}`}>{d.newPersistent}</Link>
-            {unimportedLocal.length > 0 && <Button type="button" size="sm" variant="outline" onClick={() => void importAllToStudio()} disabled={bulkImporting}>{bulkImporting ? d.importingAll : `${d.importAll} (${unimportedLocal.length})`}</Button>}
+            <Link href={`${base}/conversation?new=1&${locationQuery}`}>{d.newPersistent}</Link>
+            {canImport && unimportedLocal.length > 0 && <Button type="button" size="sm" variant="outline" onClick={() => void importAllToStudio()} disabled={bulkImporting}>{bulkImporting ? d.importingAll : `${d.importAll} (${unimportedLocal.length})`}</Button>}
             <Link href={`${base}/conversation?${locationQuery}`}>{studioText(locale).header.openStudio}</Link>
           </div></div>
+          {!canImport && unimportedLocal.length > 0 && <p className="conversation-legacy-hint">{d.importRestricted}</p>}
+          {limitedPersistence && <div>
+            <p role="alert">{d.importLimitedStorage}</p>
+            <Button type="button" size="sm" variant="outline" onClick={retryPersistence}>{d.retrySave}</Button>
+          </div>}
           {bulkImportError && <p role="alert">{d.importAllFailed}</p>}
+          {bulkImportMappingFailed && <p role="alert">{d.importMappingFailed}</p>}
           {bulkImportDone && <p role="status">{d.importAllDone}</p>}
           {persistentConversations.length ? <ul>{persistentConversations.map(conversation => <li key={conversation.id}><MessagesSquare aria-hidden="true" /><Link href={`${base}/conversation?chat=${encodeURIComponent(conversation.id)}&${locationQuery}`}><span>{conversation.title || studioText(locale).rail.untitled}</span><small><time dateTime={conversation.lastMessageAt}>{formatDateTime(conversation.lastMessageAt, locale, timezone)}</time></small></Link><ArrowRight aria-hidden="true" /></li>)}</ul> : <p className="conversation-empty">{d.persistentEmpty}</p>}
         </section>}

@@ -6,10 +6,16 @@ import { instagramConnectionRepository, parseInstagramAccountRef } from "@/lib/r
 import { instagramInsightsRepository, type InstagramInsightScope } from "@/lib/repositories/instagram-insights";
 
 /**
- * What the Results page needs to show Instagram insights (P20.3): the stored
- * observations, their windows and observed times, and whether the account is
- * still connected with the insights scope. Plain data only: no token, no
- * account id, no Graph response.
+ * What the Results page needs to show Instagram insights (P20.3, fenced by
+ * 0026): the stored observations, their windows and observed times, and whether
+ * the account is still connected with the insights scope. Plain data only: no
+ * token, no account id, no Graph response.
+ *
+ * The read is generation-fenced: only observations written by the workspace's
+ * _active_ connection are returned. If there is no active connection, or the
+ * active one no longer carries the insights scopes, the panel returns no values
+ * at all (it never falls back to another account's or a revoked account's rows,
+ * even when a stale cleanup failed and left them on disk).
  *
  * `value: null` is an unavailable metric and always carries
  * `unavailableReason`; the UI must render "Unavailable" with that reason, never
@@ -42,12 +48,22 @@ export async function loadInstagramInsightsPanel(input: {
   if (!(input.enabled ?? instagramInsightsEnabled())) return null;
 
   try {
-    const rows = await instagramInsightsRepository().listLatest(input.workspaceId);
+    // The connection is resolved before any observation is read: an inactive
+    // connection has no readable generation, so revoked data stays invisible
+    // even if its delete failed.
     const connection = await instagramConnectionRepository().activeConnection(input.workspaceId);
+    const account = parseInstagramAccountRef(connection?.accountRef ?? null);
     const connectionActive = connection !== null
-      && parseInstagramAccountRef(connection.accountRef) !== null
+      && account !== null
       && INSTAGRAM_INSIGHTS_SCOPES.every((scope) => connection.scopes.includes(scope));
+    if (!connectionActive || !connection || !account) {
+      return { enabled: true, connectionActive: false, observedAt: null, values: [] };
+    }
 
+    const rows = await instagramInsightsRepository().listLatest(input.workspaceId, {
+      accountRef: account.id,
+      connectionId: connection.id,
+    });
     const values: InstagramInsightsValue[] = rows.map((row) => ({
       scope: row.scope,
       mediaRef: row.mediaRef,

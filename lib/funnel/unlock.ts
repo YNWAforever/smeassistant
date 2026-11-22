@@ -85,6 +85,7 @@ export interface UnlockPayload {
   marketing: boolean;
   idempotency_key: string;
   anonymous_session_id?: string;
+  consent_policy_version: string;
 }
 
 export function buildUnlockPayload(input: {
@@ -95,6 +96,7 @@ export function buildUnlockPayload(input: {
   values: UnlockFormValues;
   idempotencyKey: string;
   anonymousSessionId?: string;
+  consentPolicyVersion: string;
 }): UnlockPayload {
   const { values } = input;
   const contact = values.contact.trim();
@@ -108,6 +110,7 @@ export function buildUnlockPayload(input: {
     ...(recovery ? { recovery_email: recovery } : {}),
     locale: input.locale,
     report_delivery: true,
+    consent_policy_version: input.consentPolicyVersion,
     scan_discussion: values.scanDiscussion,
     marketing: values.marketing,
     idempotency_key: input.idempotencyKey,

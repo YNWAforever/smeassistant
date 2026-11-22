@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { readJsonObject } from "@/lib/http/json-object";
 import { getUser } from "@/lib/auth";
 import { accessRequestRepository } from "@/lib/repositories/access-requests";
 import { claimsRepository } from "@/lib/repositories/claims";
@@ -42,10 +43,8 @@ export async function POST(req: Request) {
   const decision = await enforceRateLimit({ req, scope: "access_request", identifiers: [user.id], failClosed: true });
   if (!decision.allowed) return NextResponse.json({ error: "rate_limited" }, { status: 429 });
 
-  let body: Record<string, unknown>;
-  try {
-    body = (await req.json()) as Record<string, unknown>;
-  } catch {
+  const body = await readJsonObject(req);
+  if (!body) {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
 

@@ -1670,11 +1670,15 @@ describe("offer promotion actions (P4.1)", () => {
     }
   });
 
-  it("keeps Export enabled for an approved version of a current, confirmed offer", () => {
+  it("shows Download beside Copy after confirming a current offer draft", () => {
     mountOffer({ latestVersionOfferRevision: 2, versions: [versionRow({ id: "ver-1", version_no: 1, approval_state: "approved", offerRevision: 2 })] });
     expect(screen.queryByTestId("offer-stale-banner")).toBeNull();
+    const download = screen.getByRole("button", { name: "Download text file" });
+    expect(download).toBeEnabled();
+    expect(download.closest("details")).toBeNull();
+    expect(within(download.closest(".delivery-card")! as HTMLElement).getByRole("button", { name: "Copy text" })).toBeEnabled();
     openWhy();
-    expect(screen.getAllByRole("button", { name: /^Download text file/ }).some((button) => !(button as HTMLButtonElement).disabled)).toBe(true);
+    expect(screen.getAllByRole("button", { name: "Download text file" })).toHaveLength(1);
   });
 
   it("maps an approve answering 409 offer_changed to the owner copy, never the code", async () => {

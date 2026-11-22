@@ -61,7 +61,7 @@ describe("PricingPage while billing is open", () => {
       it(`shows the Growth sign-up link and no not-open label in ${locale}`, () => {
         const root = markup(locale, market, OPEN)
         const links = Array.from(root.querySelectorAll("a")).map((a) => a.getAttribute("href"))
-        expect(links).toContain(`/${locale}/owner/sign-in?plan=growth`)
+        expect(links).toContain(`/${locale}/owner/sign-in?plan=growth&market=${market}`)
         expect(root.textContent).not.toContain(t(locale, "commercial.notOpen"))
       })
     }

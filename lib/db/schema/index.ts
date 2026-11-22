@@ -1,5 +1,6 @@
 export * from "./identity";
 export * from "./business";
+export * from "./billing";
 
 export * from "./conversation";
 

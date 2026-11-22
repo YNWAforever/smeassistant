@@ -18,7 +18,7 @@ function problem(ownerAction: OwnerAction, overrides: Partial<OwnerProblem> = {}
   };
 }
 
-const common = { locale: "en" as const, workspaceSlug: "kam-man-house", workspaceId: "ws-1", tier: "paid" as const, role: "owner" as const, consentPolicyVersion: "2026-07-28" };
+const common = { market: "hk" as const, locale: "en" as const, workspaceSlug: "kam-man-house", workspaceId: "ws-1", tier: "paid" as const, role: "owner" as const, consentPolicyVersion: "2026-07-28" };
 
 function html(node: ReactElement) {
   const root = document.createElement("div");

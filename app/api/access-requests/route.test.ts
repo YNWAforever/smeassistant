@@ -56,6 +56,14 @@ function ready({ eligible = true } = {}) {
 }
 
 describe("POST /api/access-requests", () => {
+  it.each([null, [], false])("rejects a non-object body before looking up the report (%j)", async (body) => {
+    ready();
+    const res = await post(body);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Invalid JSON" });
+    expect(jobBySlug).not.toHaveBeenCalled();
+  });
+
   it("files a request for an eligible job and records what was said", async () => {
     ready();
     const response = await post();
