@@ -1,7 +1,7 @@
 "use client"
 
 import { FileText, Paperclip, Search, Upload, X } from "lucide-react"
-import { useEffect, useId, useRef, useState } from "react"
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import type { PrototypeLocale } from "@/lib/copy"
@@ -25,6 +25,40 @@ const BRIEFS_URL = (workspaceId: string, locationId: string) =>
 
 function refKey(ref: StudioCitationRef): string {
   return ref.source === "document" ? `document:${ref.documentVersionId}` : `search_brief:${ref.searchBriefId}`
+}
+
+function readLibraryJson(response: Response): Promise<unknown> {
+  if (!response.ok) return Promise.reject(new Error(`library_http_${response.status}`))
+  return response.json().catch(() => Promise.reject(new Error("library_malformed_json")))
+}
+
+function parseDocumentLibrary(body: unknown): DocumentWire[] {
+  if (!body || typeof body !== "object" || !Array.isArray((body as { versions?: unknown }).versions)) {
+    throw new Error("library_malformed_documents")
+  }
+  return (body as { versions: unknown[] }).versions.filter((item): item is DocumentWire => {
+    if (!item || typeof item !== "object") return false
+    const candidate = item as { id?: unknown; title?: unknown }
+    return typeof candidate.id === "string" && typeof candidate.title === "string"
+  })
+}
+
+function parseBriefLibrary(body: unknown, locale: PrototypeLocale): Array<{ id: string; title: string }> {
+  if (!body || typeof body !== "object" || !Array.isArray((body as { records?: unknown }).records)) {
+    throw new Error("library_malformed_briefs")
+  }
+  return (body as { records: unknown[] }).records
+    .filter((item): item is BriefWire => {
+      if (!item || typeof item !== "object") return false
+      const candidate = item as { id?: unknown; approvedAt?: unknown; brief?: unknown }
+      return typeof candidate.id === "string" && typeof candidate.approvedAt === "string" && Boolean(candidate.brief) && typeof candidate.brief === "object"
+    })
+    .map((record) => {
+      const localized = record.brief?.[locale] ?? record.brief?.en ?? null
+      const title = localized && typeof localized.title === "string" ? localized.title : ""
+      return title ? { id: record.id, title } : null
+    })
+    .filter((item): item is { id: string; title: string } => item !== null)
 }
 
 /**
@@ -57,46 +91,79 @@ export function StudioEvidencePicker({
   const [documents, setDocuments] = useState<DocumentWire[]>([])
   const [briefs, setBriefs] = useState<Array<{ id: string; title: string }>>([])
   const [uploading, setUploading] = useState(false)
-  const [uploadError, setUploadError] = useState<string | null>(null)
+  const [uploadScope, setUploadScope] = useState<{ workspaceId: string; locationId: string | null } | null>(null)
+  const [uploadError, setUploadError] = useState<{ message: string; scope: { workspaceId: string; locationId: string | null } } | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
+  // Async uploads/loads may settle after React has moved on. These refs let the
+  // handlers detect an unmounted picker or a scope change and drop the result,
+  // and let a late upload append to the owner's *current* selection instead of
+  // a snapshot taken when the file input fired. They are updated in a layout
+  // effect (never during render) so a completion that lands after this commit
+  // already sees the new value.
+  const mounted = useRef(true)
+  const locationRef = useRef(locationId)
+  const selectedRef = useRef(selected)
+  const uploadAbort = useRef<AbortController | null>(null)
+  const uploadingRef = useRef(false)
+  const uploadSequence = useRef(0)
+  useLayoutEffect(() => {
+    locationRef.current = locationId
+    selectedRef.current = selected
+  })
+  // Invalidate in-flight uploads in the layout phase: a parent layout commit
+  // that switches workspace/location (or unmounts this picker) must abort before
+  // passive cleanup can run, otherwise a completion can land in the gap and
+  // attach old-scope evidence. The sequence guard also covers A -> B -> A.
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      uploadSequence.current += 1
+      uploadAbort.current?.abort()
+      uploadAbort.current = null
+      uploadingRef.current = false
+    }
+  }, [workspaceId, locationId])
   const panelId = useId()
   const atLimit = selected.length >= 5
   const briefLimit = selected.filter(ref => ref.source === "search_brief").length >= STUDIO_MAX_SEARCH_BRIEFS
+  // One identity per (workspace, location). A -> B -> A produces a fresh
+  // identity, so a stale upload indicator/error from the first A cannot
+  // reappear when the props come back; the async guards above drop the upload.
+  const scopeIdentity = useMemo(() => ({ workspaceId, locationId }), [workspaceId, locationId])
+  const uploadingHere = uploading && uploadScope === scopeIdentity
+  const uploadErrorHere = uploadError && uploadError.scope === scopeIdentity ? uploadError.message : null
 
   const loading = open && locationId !== null && loadedLocation !== locationId && failedLocation !== locationId
   const failed = locationId !== null && failedLocation === locationId
-  const ready = locationId !== null && loadedLocation === locationId
+  // A failed reload of an already loaded location must not keep rendering the
+  // previous success (including its empty message).
+  const ready = locationId !== null && loadedLocation === locationId && failedLocation !== locationId
 
   useEffect(() => {
     if (!open || !locationId) return
+    const requestLocation = locationId
     const controller = new AbortController()
     let active = true
+    const stillCurrent = () => active && mounted.current && !controller.signal.aborted && locationRef.current === requestLocation
+    // A failed or malformed library must not masquerade as "no evidence": the
+    // whole load fails so the panel can show the localized error instead of the
+    // empty state.
     Promise.all([
-      fetch(DOCUMENTS_URL(workspaceId, locationId), { credentials: "same-origin", signal: controller.signal })
-        .then(async (response) => (response.ok ? (await response.json()) as { versions?: unknown } : null))
-        .then((data) => (Array.isArray(data?.versions) ? (data!.versions as DocumentWire[]).filter((item) => item && typeof item.id === "string" && typeof item.title === "string") : [])),
-      fetch(BRIEFS_URL(workspaceId, locationId), { credentials: "same-origin", signal: controller.signal })
-        .then(async (response) => (response.ok ? (await response.json()) as { records?: unknown } : null))
-        .then((data) => (Array.isArray(data?.records) ? (data!.records as BriefWire[]) : []))
-        .then((records) => records
-          .filter((record) => record && typeof record.id === "string" && record.approvedAt && record.brief && typeof record.brief === "object")
-          .map((record) => {
-            const localized = record.brief?.[locale] ?? record.brief?.en ?? null
-            const title = localized && typeof localized.title === "string" ? localized.title : ""
-            return title ? { id: record.id, title } : null
-          })
-          .filter((item): item is { id: string; title: string } => item !== null)),
+      fetch(DOCUMENTS_URL(workspaceId, requestLocation), { credentials: "same-origin", signal: controller.signal }).then(readLibraryJson),
+      fetch(BRIEFS_URL(workspaceId, requestLocation), { credentials: "same-origin", signal: controller.signal }).then(readLibraryJson),
     ])
-      .then(([nextDocuments, nextBriefs]) => {
-        if (!active) return
-        setDocuments(nextDocuments)
-        setBriefs(nextBriefs)
-        setLoadedLocation(locationId)
+      .then(([documentsBody, briefsBody]) => {
+        if (!stillCurrent()) return
+        setDocuments(parseDocumentLibrary(documentsBody))
+        setBriefs(parseBriefLibrary(briefsBody, locale))
+        setLoadedLocation(requestLocation)
         setFailedLocation(null)
       })
-      .catch((error) => {
-        if (!active) return
-        if ((error as { name?: string }).name !== "AbortError") setFailedLocation(locationId)
+      .catch((error: unknown) => {
+        if (!stillCurrent()) return
+        if ((error as { name?: string }).name === "AbortError") return
+        setFailedLocation(requestLocation)
       })
     return () => { active = false; controller.abort() }
   }, [open, locationId, workspaceId, locale])
@@ -127,49 +194,85 @@ export function StudioEvidencePicker({
   }
 
   async function upload(file: File) {
-    if (!locationId || uploading) return
+    const uploadLocation = locationId
+    const uploadScopeIdentity = scopeIdentity
+    if (!uploadLocation || uploadingRef.current) return
+    function showUploadError(message: string) {
+      setUploadError({ message, scope: uploadScopeIdentity })
+    }
     const extension = file.name.split(".").pop()?.toLowerCase() ?? ""
     if (!UPLOAD_EXTENSIONS.includes(extension)) {
-      setUploadError(t.evidence.uploadNotText)
+      showUploadError(t.evidence.uploadNotText)
       return
     }
     if (file.size > UPLOAD_BYTES) {
-      setUploadError(t.evidence.uploadTooLarge)
+      showUploadError(t.evidence.uploadTooLarge)
       return
     }
+    const token = ++uploadSequence.current
+    const controller = new AbortController()
+    // `controller.signal.aborted` is part of the guard, so a layout cleanup that
+    // aborts this upload is authoritative even if the rejection is late.
+    const stillCurrent = () => mounted.current && !controller.signal.aborted && uploadSequence.current === token && locationRef.current === uploadLocation
+    uploadAbort.current?.abort()
+    uploadAbort.current = controller
+    uploadingRef.current = true
     setUploading(true)
+    setUploadScope(uploadScopeIdentity)
     setUploadError(null)
     try {
       const form = new FormData()
       form.set("file", file)
-      form.set("location_id", locationId)
+      form.set("location_id", uploadLocation)
       form.set("locale", locale)
       // The route takes the location from the multipart body; the URL keeps the
       // same shape as the GET so both calls are easy to audit together.
-      const response = await fetch(DOCUMENTS_URL(workspaceId, locationId), {
+      const response = await fetch(DOCUMENTS_URL(workspaceId, uploadLocation), {
         method: "POST",
         body: form,
         credentials: "same-origin",
+        signal: controller.signal,
       })
       if (!response.ok) {
-        setUploadError(response.status === 413 ? t.evidence.uploadTooLarge : response.status === 415 ? t.evidence.uploadNotText : t.evidence.uploadFailed)
+        if (stillCurrent()) {
+          showUploadError(response.status === 413 ? t.evidence.uploadTooLarge : response.status === 415 ? t.evidence.uploadNotText : t.evidence.uploadFailed)
+        }
         return
       }
-      const data = (await response.json()) as { version?: { id?: unknown; title?: unknown; truncated?: unknown } }
+      let data: { version?: { id?: unknown; title?: unknown; truncated?: unknown } }
+      try {
+        data = (await response.json()) as { version?: { id?: unknown; title?: unknown; truncated?: unknown } }
+      } catch {
+        if (stillCurrent()) showUploadError(t.evidence.uploadFailed)
+        return
+      }
       if (typeof data.version?.id !== "string" || typeof data.version.title !== "string") {
-        setUploadError(t.evidence.uploadFailed)
+        if (stillCurrent()) showUploadError(t.evidence.uploadFailed)
         return
       }
+      // Drop completions for an unmounted picker or another branch/chat scope:
+      // the parent clears/remounts evidence on those switches, so attaching here
+      // would resurrect a reference the owner can no longer see.
+      if (!stillCurrent()) return
       const wire: DocumentWire = { id: data.version.id, title: data.version.title, truncated: data.version.truncated === true }
+      const ref: StudioCitationRef = { source: "document", documentVersionId: wire.id, title: wire.title, truncated: wire.truncated }
       setDocuments((current) => [wire, ...current.filter((document) => document.id !== wire.id)])
-      setLoadedLocation(locationId)
-      if (selected.length < 5) {
-        onChange([...selected, { source: "document", documentVersionId: wire.id, title: wire.title, truncated: wire.truncated }])
-      }
-    } catch {
-      setUploadError(t.evidence.uploadFailed)
+      // Use the selection as it is *now*, not the snapshot from when the input
+      // fired: concurrent toggles/removals must not be overwritten.
+      const latest = selectedRef.current
+      if (latest.length >= 5) return
+      if (latest.some((item) => refKey(item) === refKey(ref))) return
+      onChange([...latest, ref])
+    } catch (error) {
+      if (!stillCurrent()) return
+      if ((error as { name?: string }).name === "AbortError") return
+      showUploadError(t.evidence.uploadFailed)
     } finally {
-      setUploading(false)
+      if (uploadSequence.current === token) {
+        uploadingRef.current = false
+        if (mounted.current) setUploading(false)
+      }
+      if (uploadAbort.current === controller) uploadAbort.current = null
     }
   }
 
@@ -212,7 +315,7 @@ export function StudioEvidencePicker({
                 type="file"
                 accept={UPLOAD_ACCEPT}
                 aria-label={t.evidence.upload}
-                disabled={disabled || uploading}
+                disabled={disabled || uploadingHere}
                 onChange={(event) => {
                   const file = event.target.files?.[0]
                   event.target.value = ""
@@ -224,15 +327,15 @@ export function StudioEvidencePicker({
                 size="sm"
                 variant="outline"
                 onClick={() => fileInput.current?.click()}
-                disabled={disabled || uploading}
+                disabled={disabled || uploadingHere}
               >
                 <Upload aria-hidden="true" />
-                {uploading ? t.evidence.uploading : t.evidence.upload}
+                {uploadingHere ? t.evidence.uploading : t.evidence.upload}
               </Button>
               <span className="studio-evidence-upload-hint">{t.evidence.uploadHint}</span>
             </div>
           )}
-          {uploadError && <p role="alert">{uploadError}</p>}
+          {uploadErrorHere && <p role="alert">{uploadErrorHere}</p>}
           {ready && documents.length === 0 && briefs.length === 0 ? <p>{t.evidence.empty}</p> : null}
           {ready && documents.length > 0 && (
             <section aria-label={t.evidence.documents}>

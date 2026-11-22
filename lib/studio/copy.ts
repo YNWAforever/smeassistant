@@ -104,6 +104,8 @@ export type StudioCopy = {
     retry: string
     checkResponse: string
     responsePending: string
+    ambiguousRecovery: string
+    historyLoadFailed: string
   }
   context: {
     title: string
@@ -308,6 +310,8 @@ const en: StudioCopy = {
     retry: "Try again",
     checkResponse: "Check response",
     responsePending: "The response may still be finishing. Check its status without sending your message again.",
+    ambiguousRecovery: "We couldn’t confirm that your message was sent. Another tab or a teammate may have sent the same question. Your draft is still here. Check the conversation before sending again.",
+    historyLoadFailed: "The answer is saved, but the earlier messages between turns could not be loaded. Choose Check response to try again.",
   },
   context: {
     title: "Workspace context",
@@ -487,6 +491,8 @@ const zhHK: StudioCopy = {
     retry: "再試一次",
     checkResponse: "查看回答",
     responsePending: "回答可能仍在處理中。你可以查看最新狀態，不用再次傳送訊息。",
+    ambiguousRecovery: "呢句可能已經喺另一個分頁或者由同事傳送過，所以未能確認今次係咪你嘅訊息。你嘅草稿已保留，請檢查對話再決定係咪再傳送。",
+    historyLoadFailed: "答案已經儲存，但中間嘅訊息暫時載入唔到。請揀「查看回答」再試。",
   },
   context: {
     title: "工作台資料",
@@ -666,6 +672,8 @@ const zhTW: StudioCopy = {
     retry: "再試一次",
     checkResponse: "查看回答",
     responsePending: "回答可能仍在處理中。你可以查看最新狀態，不用再次傳送訊息。",
+    ambiguousRecovery: "無法確認這次傳送是否成功。其他分頁或團隊成員也可能送出相同的問題。草稿已保留，請先查看對話紀錄再決定是否重送。",
+    historyLoadFailed: "答案已儲存，但中間的訊息暫時無法載入。請選擇「查看回答」再試。",
   },
   context: {
     title: "工作區資料",

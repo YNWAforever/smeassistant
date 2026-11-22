@@ -633,6 +633,16 @@ test.describe("Conversation Studio", () => {
     const history = await page.request.get(`/api/studio/conversations/${conversation.id}?workspaceId=${merchant.workspaceId}`);
     expect(history.status()).toBe(200);
     expect((await history.json()).messages).toEqual(expect.arrayContaining([expect.objectContaining({ role: "assistant", content: ANSWER })]));
+
+    await page.goto(`/en/owner/${merchant.slug}/conversation?location=other&chat=00000000-0000-4000-8000-000000000000`);
+    await expect(page).toHaveURL(new RegExp(`chat=${conversation.id}`));
+    await expect(page.getByRole("article", { name: copy.message.you, exact: true })).toContainText("What should we review?");
+    await waitForHydration(page);
+    await page.locator(".studio-header").getByRole("button", { name: copy.header.newChat, exact: true }).click();
+    await expect(page).toHaveURL(/new=1/);
+    await page.reload();
+    await expect(page.getByRole("heading", { name: copy.empty.title })).toBeVisible();
+    await expect(page.getByRole("article", { name: copy.message.you, exact: true })).toHaveCount(0);
   });
 
   test("shares a conversation with an accepted teammate and enforces viewer read-only", async ({ page, merchant, environment }) => {
