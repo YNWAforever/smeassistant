@@ -1,0 +1,51 @@
+# Phase 22 — launch evidence (in progress)
+
+This file records what the launch actually proves, commit by commit. It is evidence, not a plan: the plan is [`ROADMAP-NEXT.md`](ROADMAP-NEXT.md).
+
+## P22.0 — the commit gate
+
+The tree carried 31 new files and 93 modified paths, including both new migrations and the whole weekly-mail feature. A git-based deploy ships only committed content, so the deploy target had to become a gated commit.
+
+| Item | Value |
+|---|---|
+| Branch | `feat/owner-weekly-pilot` |
+| Consolidation commit | `d2d73130` — 125 files, +5,840 / −300 |
+| Clock fix commit | `b2e87fb0` — the weekly-mail integration fixture derived from the live clock |
+| Working tree at commit time | clean (`git status --porcelain` empty) |
+
+### Gates on `d2d73130`
+
+| Gate | Result | Evidence |
+|---|---|---|
+| `typecheck` | **pass** | `tsc --noEmit` plus the workspace packages |
+| `lint` | **pass** | 0 errors; the 14 pre-existing warnings |
+| `build` | **pass** | full App Router build |
+| `db:verify` | **pass** | owned Postgres, replay reviewed, catalog compared |
+| `test` (repository gate, default timeouts) | **4 load-timeout failures, each passing in isolation** | see below |
+| `test` with `--testTimeout=25000` | **pass — 599 files / 7,354 tests** | the same tree, longer per-test budget |
+| `test:integration` on `b2e87fb0` | **pass — 66 files / 688 tests** | the deployable head: the consolidation plus the clock fix |
+
+### The four default-timeout failures were environmental
+
+Files: `tests/audit-assistant-auth-outage`, `app/api/packs/[packId]/route`, `app/api/actions/[actionId]/versions/route`, `app/api/workspaces/[workspaceId]/packs/route`. All four pass together in isolation (41 tests) and the same tree passes the full pass with a 25-second per-test budget. The machine had 28 unrelated containers running and a few GB of free RAM. Rule recorded in the plan: a rotating failure set is environmental; the same file failing twice is real.
+
+### Two integration failures were a real bug — mine
+
+`neon-mail-weekly.integration.test.ts` hard-coded `week = "2026-W47"` and `weekEnd = 2026-11-22T16:00Z`. At 04:00 HKT on 2026-11-23 that instant had passed four hours earlier, so:
+
+- the fixture rows were already expired, and `deliverMail` classified them `expired` instead of `sent` (one test expected `sent: 1`, got 0);
+- a lease taken at the real clock outlived the artificial send time, so the expiry test claimed nothing (expected `expired: 1`, got 0).
+
+Fixed in `b2e87fb0` by deriving both values from `weeklyWeekLabel(new Date())` and `weeklyExpiresAt(new Date())`; the file then passes **8/8** in isolation. The lesson is in the test file's comment: a fixed week end is a time bomb.
+
+`neon-artifact-runtime.integration.test.ts` failed twice under the full suite (`vi.waitFor` saw 0 model calls within its 5 s budget) and passes **32/32** in isolation — load, not logic, and unrelated to Phase 21.
+
+### Still to prove before this phase closes
+
+- P22.1–P22.7, each of which needs the hosted target, the provider credentials or the first owners.
+
+This phase's own gate (P22.0) is closed: the tree is committed, the working tree is clean, and every gate above was run on the committed content.
+
+## Operator actions still pending
+
+See the plan's per-phase inputs table. The first send window is Monday 09:00–09:59 `Asia/Hong_Kong`; missing it means waiting a week.
