@@ -6,6 +6,7 @@ import { applyMigrations } from "../../scripts/neon/migrations";
 import { MAIL_TEMPLATES_VERSION } from "../../lib/mail/availability";
 import { deliverMail } from "../../lib/mail/deliver";
 import { sendWeeklyTaskMail } from "../../lib/mail/send-weekly-tasks";
+import { weeklyExpiresAt, weeklyWeekLabel } from "../../lib/mail/weekly-schedule";
 import { mailOutboxRepository, type OutboxInsert } from "../../lib/repositories/mail-outbox";
 import { weeklyTaskRepository } from "../../lib/repositories/weekly-tasks";
 import { startNeonDatabaseFixture, type NeonDatabaseFixture } from "./neon-database";
@@ -51,8 +52,12 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon weekly task mail", ()
     APP_ORIGIN: "https://fixture.example.test",
     MAIL_UNSUBSCRIBE_SECRET: "s".repeat(32),
   };
-  const week = "2026-W47";
-  const weekEnd = new Date("2026-11-22T16:00:00.000Z");
+  // Derived from the clock, never hard-coded. A fixed week end turns into a
+  // bomb the moment that Monday passes: the expiry check starts classifying
+  // the fixture rows as expired and two tests fail without any code changing.
+  const now = new Date();
+  const week = weeklyWeekLabel(now);
+  const weekEnd = weeklyExpiresAt(now);
 
   async function workspace(opts: { slug?: string; market?: string } = {}): Promise<string> {
     const slug = opts.slug ?? `ws-${randomUUID().slice(0, 8)}`;
