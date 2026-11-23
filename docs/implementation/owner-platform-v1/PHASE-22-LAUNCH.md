@@ -46,6 +46,41 @@ Fixed in `b2e87fb0` by deriving both values from `weeklyWeekLabel(new Date())` a
 
 This phase's own gate (P22.0) is closed: the tree is committed, the working tree is clean, and every gate above was run on the committed content.
 
+## G0 probe rehearsal — 23 November
+
+Before spending a hosted origin, the 13 public probes were run twice locally.
+
+### Against a bare `next start` of the production build — 10/13
+
+| Probe group | Result |
+|---|---|
+| Locale reachability, canonical, hreflang, magic-link, claim, Stripe, cron, scan validation | **10 passed** |
+| `robots.txt`, `sitemap.xml` | **failed** — the build had been produced without `NEXT_PUBLIC_SITE_URL`, so the site URL was baked as `http://localhost:3000` while the server answered on another origin |
+| Member mail preference | **500, not 401** — `identity_session_failed`: the build pointed at an unreachable Neon Auth host, so the identity call threw before the route could answer "unauthenticated" |
+
+Two deploy requirements fall out of that, and both belong in P22.1: **produce the build with `NEXT_PUBLIC_SITE_URL` (and `APP_ORIGIN`) set to the deployed origin**, and **point `NEON_AUTH_BASE_URL` at a reachable Auth endpoint** — the mail-preference probe doubles as an Auth reachability check.
+
+### Against the full acceptance environment — 13/13
+
+The same probe set run against a real Next server with the fixture identity, an owned Postgres and the deterministic LLM fixture:
+
+```
+PASSED  locale page zh-HK / en / zh-TW
+PASSED  canonical URL
+PASSED  hreflang alternates
+PASSED  robots.txt
+PASSED  sitemap.xml
+PASSED  magic-link input rejection
+PASSED  google claim start (hidden with the flag off)
+PASSED  stripe unsigned signature rejection
+PASSED  cron dispatch rejection
+PASSED  member mail preference rejection
+PASSED  scan invalid-market rejection
+All public checks passed
+```
+
+That run is the baseline G0 is measured against: the same exit-0 output from a hosted origin, with the two configuration requirements above satisfied. The rehearsal was a one-off script over `startEnvironment()` + `main()`; it is not kept in the tree.
+
 ## Operator actions still pending
 
 See the plan's per-phase inputs table. The first send window is Monday 09:00–09:59 `Asia/Hong_Kong`; missing it means waiting a week.
