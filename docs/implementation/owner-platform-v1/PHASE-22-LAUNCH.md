@@ -46,6 +46,17 @@ Fixed in `b2e87fb0` by deriving both values from `weeklyWeekLabel(new Date())` a
 
 This phase's own gate (P22.0) is closed: the tree is committed, the working tree is clean, and every gate above was run on the committed content.
 
+## P22.7 — commercial honesty and the primary metric (local half done)
+
+P22.7 asks that the closed-billing presentation and the primary metric still hold on the deploy candidate. The hosted read-through is still pending with P22.1, but the code-level claims were re-verified on `ee20c129`:
+
+| Suite | Result |
+|---|---|
+| `components/pricing-page.test.tsx`, `lib/commercial/{contract,contract-migration-drift,presentation}.test.ts`, `tests/value-report-{cli,week}.test.ts` | **7 files / 71 tests passed** — the Growth card shows the market price with the "not open yet" label while billing is closed, the allowance line reads the contract, and the migration's hard-coded lite allowance still agrees with it |
+| `test/integration/neon-value-report.integration.test.ts` | **13 tests passed** on owned PostgreSQL — the primary metric counts distinct locations with a `counted` delivery, excludes demo and internal, keeps workspaces separate, and every join hop is tenant-matched |
+
+What remains for this item is the same read-through on the hosted copy, which cannot happen before P22.1.
+
 ## G0 probe rehearsal — 23 November
 
 Before spending a hosted origin, the 13 public probes were run twice locally.
