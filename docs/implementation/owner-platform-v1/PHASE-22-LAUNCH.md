@@ -84,3 +84,5 @@ That run is the baseline G0 is measured against: the same exit-0 output from a h
 ## Operator actions still pending
 
 See the plan's per-phase inputs table. The first send window is Monday 09:00–09:59 `Asia/Hong_Kong`; missing it means waiting a week.
+
+The window on **23 November** closed at 09:59 with no hosted target, so no staged send was possible. The next window is **30 November 09:00 HKT**; reaching it needs P22.1–P22.4 done beforehand, which needs the hosting target and the provider credentials.

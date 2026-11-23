@@ -130,6 +130,10 @@ ROLLBACK;
      ```
 
   2. Save the printed result list (it contains no secrets).
+- **Reading a failure (from the 23 Nov rehearsal):**
+  - `robots.txt`, `sitemap.xml`, canonical or hreflang failing while the locale pages pass means the **deployment was built** with a different `NEXT_PUBLIC_SITE_URL` than the origin you are probing. Rebuild with the deployed origin; probing a different origin from the one baked into the build cannot pass.
+  - The member mail preference returning `500` instead of `401 unauthenticated` means the deployment cannot reach its **Neon Auth** endpoint (`identity_session_failed`); this probe doubles as an Auth reachability check.
+  - All 13 probes pass against the full acceptance environment (real server, fixture identity, owned Postgres); the exit-0 output there is the baseline this step is compared with.
 - **Evidence:** the time; each probe's name and `passed` / `failed` / `blocked`; the exit code.
 - **Pass:** exit 0 and every probe `passed`. **Fail:** any `failed`. A `429` is `blocked` (rate limited), not a pass; wait and rerun.
 - **Fill in:** §5 row "Candidate `launch:check`".
