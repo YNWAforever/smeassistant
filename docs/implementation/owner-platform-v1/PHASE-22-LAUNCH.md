@@ -92,6 +92,16 @@ All public checks passed
 
 That run is the baseline G0 is measured against: the same exit-0 output from a hosted origin, with the two configuration requirements above satisfied. The rehearsal was a one-off script over `startEnvironment()` + `main()`; it is not kept in the tree.
 
+## Operator-command rehearsal (inconclusive, recorded to avoid repeating it)
+
+The three commands P22.2 and P22.6 will run — `neon:readiness`, `report:pilot-enroll`, `report:pilot --pack` — were attempted end to end against a freshly migrated owned Postgres. Result:
+
+- **`neon:readiness` requires `NEXT_PUBLIC_SITE_URL`** in addition to the database and Auth names; without it the command correctly refuses with `not_ready/configuration`. With it supplied, the command reached its connection stage against the fixture, but did not report ready — the fixture's app-role/auth setup differs from the acceptance harness the readiness integration test uses (23/23 there).
+- **`report:pilot-enroll`'s importer works on a migrated database**: `importEnrollments` created one row against the runtime role and the 0028 grants.
+- **`report:pilot` failed at its query stage** under the same fixture, while the same query passes in `neon-value-report` and `owner-pilot-report` integration suites, which use the harness's role setup.
+
+Conclusion: this rehearsal cannot validate readiness or the report against an ad-hoc fixture, and it is **not evidence of a defect**. The honest next test of those two commands is the hosted staging in P22.2, where the role/Auth shape matches production. What it did confirm is the readiness command's required-name set, which `.env.example` already documents.
+
 ## Operator actions still pending
 
 See the plan's per-phase inputs table. The first send window is Monday 09:00–09:59 `Asia/Hong_Kong`; missing it means waiting a week.
