@@ -362,6 +362,14 @@ Both features are built and ship disabled in code; nothing is applied to any hos
 - **Rollback:** unset the two flags (and, to close all mail, `APPLICATION_MAIL_APPROVED`, or `MAIL_PAUSED=true`).
 - **Limits:** `invitation_resend` 3/day per member and `report_recovery` 1 per 10 min per email|slug, both counted across all source IPs (no request fingerprint in the key); `report_recovery_ip` 20/h; `report_redeem` 30/h. Audit events `member.invitation_resent`, `report.recovery_requested`, `report.recovery_redeemed`.
 
+## Private storage and the operator probe (required before assets or evidence)
+
+Owner assets and report evidence are stored in a **private Vercel Blob store**. Nothing is written to another store, and the code refuses a mismatched configuration rather than writing somewhere else.
+
+- **Required for storage:** `BLOB_READ_WRITE_TOKEN` (the `vercel_blob_rw_…` token) and `BLOB_STORE_ID` (`store_…`) for the **same** private store. Both are read at request time by `lib/storage/private-blob.ts`; without them the feature fails closed (`private_blob_not_configured`), and a token from a different store fails with `private_blob_store_mismatch`. Store both as Sensitive in Vercel. Setup and the hosting check are in `docs/integration/neon-private-storage.md` and hosted checklist §9.
+- **Optional operator probe:** `STUDIO_HEALTH_TOKEN` gates `POST /api/ops/studio-health`, which exercises one classifier call and one streamed answer through this deployment's `LLM_*` values. Without the variable, or with a wrong bearer token, the route answers 404 — it fails closed, so leaving it unset is safe. When deliberately probing, use a random value of at least 32 bytes and remove it afterwards.
+- **Not a secret and not optional for a cutover:** `NEXT_PUBLIC_SITE_URL` is baked into the **build**, so it must hold the final deployed origin before the build that serves it. A build produced without it disagrees with its own robots, sitemap and canonical URLs — the 23 Nov rehearsal showed exactly that failure in `launch:check`.
+
 ## Kinnso conversation (migration 0021, flags off by default)
 
 Kinnso is the owner's single persistent chat at `/{locale}/owner/{workspaceSlug}/conversation` and a primary workspace destination. The old `…/conversation/studio` URL permanently redirects to it; browser-only notes remain at `…/conversation/notes`. The chat has its own immersive frame (no global sidebar/mobile bar); approval and delivery still happen only on the task page.
