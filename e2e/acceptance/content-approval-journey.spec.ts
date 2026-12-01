@@ -115,7 +115,10 @@ test("manual draft save remains retryable when saving fails", async ({ page, mer
     status: 503, contentType: "application/json", body: JSON.stringify({ error: "temporarily_unavailable" }),
   }));
   await save.click();
-  await expect(page.locator(".draft-editor-card").getByRole("status")).toContainText("Save failed; your content is retained.");
+  const editor = page.locator(".draft-editor-card");
+  await expect(editor.getByRole("status")).toContainText("Kinnso couldn’t confirm the save. Your edits are still here.");
+  await editor.getByRole("button", { name: "Load latest safely", exact: true }).click();
+  await expect(editor.getByRole("status").filter({ hasText: "If no newer draft appears" })).toBeVisible();
   await expect(save).toBeEnabled();
   await expect(page.locator("#draft-content")).toHaveValue(/Thank you again\./);
   expect(versionCount(environment, merchant)).toBe("1");

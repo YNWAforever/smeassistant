@@ -37,7 +37,12 @@ let bundle = "", css = "";
 base.beforeAll(async () => {
   const result = await viteRequire("esbuild").build({ stdin: { contents: entry, loader: "tsx", resolveDir: root }, bundle: true,
     platform: "browser", format: "iife", write: false, jsx: "automatic", tsconfig: resolve(root, "tsconfig.json"),
-    alias: { "next/link": resolve(root, "test/offline/owner-home-navigation.tsx"), "next/navigation": resolve(root, "test/offline/owner-home-navigation.tsx") },
+    alias: {
+      // esbuild wraps next/image's CommonJS entry in a second default export in this browser bundle.
+      "next/image": require.resolve("next/dist/esm/shared/lib/image-external.js"),
+      "next/link": resolve(root, "test/offline/owner-home-navigation.tsx"),
+      "next/navigation": resolve(root, "test/offline/owner-home-navigation.tsx"),
+    },
     define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" } });
   bundle = result.outputFiles[0].text;
   // Compile the actual app styles independently of .next and the owned acceptance stack.
