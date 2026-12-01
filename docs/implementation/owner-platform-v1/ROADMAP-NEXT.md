@@ -1,6 +1,6 @@
-# Coming development plan — from 23 November 2026
+# Kinnso OS development plan from the first ten shops to 100,000 active owners
 
-Estimates are ranges. Each phase identifies the inputs and evidence it needs before the next one begins.
+The immediate decision is whether independent Hong Kong café and restaurant owners return to deliver a second useful task. The first ten observations guide the next product change. The first 100 eligible owners determine whether to fund a larger channel test. Estimates below start when their named inputs are available.
 
 ---
 
@@ -31,7 +31,7 @@ Allow one to two working weeks from hosting, mail and recruitment authorization 
 
 ### From the first ten shops to a decision on 100 owners
 
-Use the first ten sessions to choose the next owner-facing change. Record each owner’s opportunity to encounter the step, the help they received and their outcome. For an obstacle seen in at least three sessions, add a regression check and observe subsequent owners attempting the same step. Record whether more owners finish unaided and how long it takes. Keep the original observations with the dated change.
+Use the first observed onboarding session from each of the first ten consenting enrolled shops to choose the next owner-facing change. If the ten span enrolment weeks, keep the dated worksheet sets and bring those ten records together for the decision. Record each owner’s opportunity to encounter the step, the help they received and their outcome. Keep follow-up observations after a fix in a separate set. For an obstacle seen in at least three sessions, add a regression check and observe subsequent owners attempting the same step. Record whether more owners finish unaided and how long it takes. Keep the original observations with the dated change.
 
 Recruit in two Hong Kong districts through approved opt-in channels. Each week, save the cohort report at an exact UTC cutoff with the [acquisition and staff-time figures](../../ux/owner-weekly-pilot.md#add-the-acquisition-figures-to-a-weekly-pack). These show first deliveries and qualifying repeats alongside the work required to recruit and verify each group, including time spent on unsuccessful invitations. Preserve the separate observation minutes and any documented cost allocation. Earlier weekly packs stay available when the product or recruitment mix changes.
 
@@ -43,7 +43,7 @@ At day 30 for the hundredth eligible owner, record G2 using the fixed decision b
 |---|---|---|---|
 | **G0 Hosted** | Does it behave the same outside localhost? | Hosted acceptance matrix passes once against a real origin and database, with migrations through `0031` applied and readiness green | Hosted acceptance checklist, signed with origin and date; `neon:readiness` output |
 | **G1 Staged mail** | Does one weekly email arrive, correctly? | One weekly send from the Monday enqueue window, with a matching provider receipt recorded within the week, one arrival at the approved staff address, correct locale, working unsubscribe, and expected hold outcomes | Completed [staff send record](../../operations/weekly-task-email.md#record-the-staff-send-g1) and dispatch response |
-| **G2 Pilot decision** | Do independently onboarded owners return and deliver another task? | ≥40 of the first 100 matured, independently onboarded HK owners deliver a **different** task ≥168 h after the first, before day 30. Denominator frozen at the first 100 matured; exclusions recorded | `report:pilot` output plus the weekly decision pack |
+| **G2 Pilot decision** | Do independently onboarded owners return and deliver another task? | At least 40 of the first 100 eligible, verified, independently onboarded HK owners deliver a **different** task at least 168 hours after the first delivery and before day 30 from enrolment. Decide once all 100 have matured. Owners with zero deliveries stay in the denominator. | `report:pilot` output plus the weekly decision pack and exclusion counts |
 | **G3 Scale** | Does it hold at 10×? | 1,000 active owners with no per-owner manual work, budgets green under load, support queue bounded | Load report, budget run, support sample |
 | **G4 Integration** | Can a shop get an image *inside* Kinnso? | One verified provider run: submitted, stored privately, costed, recoverable after failure, bound to an approved version, no duplicate paid submission | Provider run record + cost line + storage audit |
 
@@ -55,7 +55,7 @@ Estimates are engineering days unless stated. “Verify” names the real comman
 
 | ID | Work | Acceptance | Verify | Days |
 |---|---|---|---|---|
-| P22.0 | **Commit the reviewed tree before deploying.** The 23 Nov consolidation passed its local gates. The 24 Nov working tree passed the unit, PostgreSQL, migration and production checks with migration `0030` and the later pilot fixes. | Clean `git status` and a passing gate matrix on the authorized deployment commit | `git status --porcelain` and the target SHA in the [launch evidence](PHASE-22-LAUNCH.md#current-local-regression-on-the-pilot-working-tree) | Pending for the current tree |
+| P22.0 | Select the reviewed commit for deployment and run the release matrix on that commit. | Clean working tree and release evidence naming the authorized SHA | `git status --porcelain` and the [candidate evidence](PHASE-22-LAUNCH.md#current-handoff). The 1 December matrix covers `d077936a`. Later acquisition reporting has its own regression evidence. | At candidate selection |
 | P22.1 | Choose the hosted target and database; deploy the committed tree **built with `NEXT_PUBLIC_SITE_URL`/`APP_ORIGIN` set to the deployed origin** and a reachable `NEON_AUTH_BASE_URL` (both proven necessary by the 23 Nov rehearsal) | Origin serves the app; environment variables from `.env.example` reviewed and set | Hosted smoke of sign-in and one owner page; `tests/env-example-parity.test.ts` proves every direct runtime env read is documented (private Blob storage included) | 1–2 |
 | P22.2 | Hosted schema: apply pending migrations through `0031` with the migration runner, then run readiness and missing-columns checks | `schema:ready` with expected host/database; no missing columns | `neon:readiness`; `db:missing-columns-sql` output against hosted | 0.5 |
 | P22.3 | Hosted acceptance matrix, including the routes Phase 21 changed (cron dispatch, my-mail-preferences, notifications) | Matrix passes once; findings fixed | Sign the [hosted acceptance matrix](../../audits/acceptance-matrix.md) for the candidate. Run `launch:check --origin <origin> --expect-closed-billing` for 14 public probes, including unsigned cron, anonymous mail preferences and closed Growth billing. | 1–2 |
@@ -68,7 +68,7 @@ Estimates are engineering days unless stated. “Verify” names the real comman
 
 **Exit:** G0 and G1 passed; the first readout produced from the real database.
 
-**Needs from you:** hosting target, database, mail provider credentials, the first 10 owners, and a decision on whether the pilot's first send is staff-only or staff-plus-founder.
+The launch owner selects the staging origin, database and Auth target. The mail operator needs an approved sender and one allowlisted staff inbox. Recruitment starts after G0, G1 and recruitment approval.
 
 ### P23 — Run the cohort and read the decision (weeks 1–8, mostly operations)
 
@@ -127,6 +127,16 @@ The remaining work is grouped into three shippable slices, with the decisions th
 - **P29 Second market and sectors:** Taiwan QA (locale, currency, LINE) then non-food sectors; measured decision, not an assumption.
 - **P30 100k architecture:** cost per active owner, support automation, data lifecycle, provider failover, abuse controls. An architecture programme, not a feature.
 
+### Expansion decisions after G2
+
+For expansion, count a verified person once across their shops when they complete a qualifying task in the preceding 30 days. Report active locations and paying workspaces separately. The first-100 G2 cohort keeps its own fixed repeat definition. [Owner metric and channel economics](../../ux/owner-weekly-pilot.md#what-makes-each-distribution-stage-affordable)
+
+| Target | Development and field work | Evidence for the next investment |
+|---|---|---|
+| 1,000 active owners | After G2 passes, compare direct recruitment with one opt-in partner using the same offer. Engineering exercises P25 at the observed workload and operations records actual support demand. | Product and operations review mature returns per 100 distinct invitations where reach is known, HK dollars and staff minutes per qualifying repeat, the support queue, and G3 load results. Seek a second independent partner to reproduce the economics before projecting network-wide reach. |
+| 10,000 active owners | Repeat the channel in additional districts. Test one adjacent sector or Taiwan cohort at a time with its own verification, language, pricing and channel baseline. | Product and finance review deduplicated reach, 30/60/90-day retention, paid conversion, contribution margin and staff capacity by cohort. Fund the next rollout where the observed economics and capacity support it. |
+| 100,000 active owners | Use measured channel overlap and churn to forecast monthly new and reactivated owners. Engineering tests peak task queues, approval and delivery retries, provider spend limits and recovery against that workload. | Reconcile the rolling 30-day owner count with delivered work. Operations and finance compare forecast and actual acquisition, churn, support hours and contribution. If a channel falls short, size the next cohort to the demonstrated capacity. |
+
 ## 4. Audit register — what is actually closed
 
 | Item | Disposition | Where recorded |
@@ -159,7 +169,7 @@ The remaining work is grouped into three shippable slices, with the decisions th
 | Hosting target and database | Not chosen | None — blocks G0 | `docs/integration/DEPLOY.md` |
 | Mail provider approval and sender identity | Not approved | Mail stays shut (two flags) | runbook |
 | Pilot recruitment channel and incentive | Not decided | None — owner's call | pilot doc |
-| Whether the first send includes the founder | Not decided | Staff-only allowlist | runbook |
+| First weekly send | One approved staff recipient in the Hong Kong Monday window | Record a separate approval before widening recipient scope | [Staff send record](../../operations/weekly-task-email.md#record-the-staff-send-g1) |
 | Instagram publishing authorization | Not granted | Publishing stays disabled; export only | DEC-13/DEC-14; Phase 20 plan |
 | Fimmick commercial terms for generations | Unknown | Per-owner cap, metered, no unmetered path | this document, P26 |
 
@@ -173,22 +183,22 @@ The remaining work is grouped into three shippable slices, with the decisions th
 | Before any deploy | all of the above plus the hosted acceptance matrix |
 | Mail change | `test:integration` (weekly file), runbook queries on a fixture |
 
-## 8. First ten working days after hosted work is authorized
+## 8. Pilot execution and decision owners
 
-| Day | Work |
-|---|---|
-| 1 | P22.0: review and commit the tree, run the gates on the commit; choose hosting and database; deploy the commit |
-| 2 | Migrations through `0031` applied, readiness and missing-columns green on hosted, hosted acceptance matrix verified |
-| 3 | Provider setup, staff allowlist, one Monday send observed and audited |
-| 4 | Enrol 10 owners; first `report:pilot` from the real database; P22.7 confirmation |
-| 5 | First observed onboarding sessions (log each in `docs/operations/pilot-observation-log.md`); fix the repeatable ones |
-| 6–10 | Cohort continues with the weekly readout, repeatable defect fixes and the first decision-pack entry |
+| When | Accountable role | Work and completion evidence |
+|---|---|---|
+| When the 錦汶館 owner and facilitator agree a time | Facilitator | Run the laptop practice with consent. Check the private worksheet, including help and the last step the owner completed. Keep practice in its own set. |
+| First 1–2 working days after the staging target and deployment are approved | Release engineer | Verify the selected SHA, deploy to the chosen origin, apply migrations through `0031`, and sign the G0 matrix against the expected database and Auth target. Include the signed-in owner’s first copy and a replay that leaves usage unchanged. |
+| First approved Hong Kong Monday window after G0 | Mail operator and staff recipient | Record the provider receipt, inbox arrival, locale, task link, unsubscribe result and control holds for G1. If the window is missed, use the next approved Monday. |
+| After G1 and recruitment approval | Pilot operator | Use the [shared Cantonese invitation](../../ux/owner-weekly-pilot.md#cantonese-invitation-for-the-live-pilot) in two chosen districts. Preview and apply each verified enrolment before the first delivery. Save a dated pack each week. |
+| At ten observed enrolled sessions | Facilitator, product owner and engineer | Count each obstacle once per session. At three or more of ten, choose the recurring step, ship a regression-tested fix and observe subsequent owners who encounter it. Compare unaided completions, opportunities and elapsed times. Below three, record the findings and continue observing. |
+| When the hundredth eligible owner reaches day 30 | Product owner | Sign the G2 decision using the frozen cohort, original cutoff, qualifying repeats, help, staff minutes and acquisition costs. Follow the met or missed branch in P24. Earlier weekly readouts stay provisional. |
 
 ## 9. Capacity and cost assumptions
 
-- Engineering: P22 3–5 days, P23 2–3 days across eight weeks, P25 10–15 days, P26 8–12 days after inputs. Total to G3: roughly 6–8 weeks of calendar time with a part-time engineer.
-- Operations: 2–3 hours a week during the cohort (readout, support, enrolment checks).
-- Mail: one message per opted-in owner per week, capped by the batch setting; the pilot cost is negligible at 100 owners.
+- Estimated engineering effort is 3–5 days for P22, 2–3 days spread across the cohort for P23, and 10–15 days for P25 once G2 passes. P26 adds 8–12 days after its provider inputs arrive. Set a G3 date from measured recruitment and retention at the first 100. The 100th eligible owner needs a full 30 days before the P25 decision.
+- Budget 2–3 operator hours per week initially for readouts, support and enrolment checks. Compare the estimate with recorded recruitment and follow-up minutes each week. Record observation time separately.
+- Budget weekly mail from eligible recipients with actionable tasks, the batch cap and the provider’s actual rate. The staff send supplies the first delivery receipt.
 - Generations: unknown until Fimmick's terms are confirmed; P26 does not start without a metered cap.
 
 ## 10. Change control and definition of done
@@ -222,3 +232,4 @@ The remaining work is grouped into three shippable slices, with the decisions th
 | v10 (23 Nov) | P22.7 local half: 71 pricing, commercial and metric unit tests and 13 Neon value-report integration tests passed on the deploy commit. The Growth card shows closed billing, the allowance matches the contract and the primary metric keeps its definition. The hosted read-through remains with P22.1. |
 | v11 (24 Nov) | The next milestone is a local session with a consenting shop owner. The facilitator can check the machine before the session with `pilot:local --preflight`. |
 | v12 (24 Nov) | Migration `0030` records when new mail assignments take effect. Reports keep earlier mail and unknown assignment timing visible outside arm totals. |
+| v13 (2 Dec) | Finished the first-ten and first-100 execution plan, aligned the staff send with its Monday window, and specified the evidence for the 1,000, 10,000 and 100,000 active-owner decisions. The acquisition pack reports matched staff minutes per qualifying repeat. |

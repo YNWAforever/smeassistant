@@ -23,10 +23,12 @@ The 1 December candidate passed 728 PostgreSQL integration cases across 68 files
 - `pilot:local --check` passes end to end: 14 public probes, both approved text downloads, the weekly preference on and off, the decision pack, the observation files and teardown.
 - A driven headed session reaches **錦汶館 → 今日**, prints the Hong Kong handoff and session-window times, and exits cleanly. Every launcher mode has been exercised on the current tree: default, mobile at 375 px, preflight, the automated check, and the three worksheet commands in the order the guide gives them.
 - Launching a second session while one runs is refused with the overlap message the guide documents, and the first session keeps working and ends cleanly.
-- The guarded production build, credential scan and route budgets pass on the current tree: 112 public artifacts scanned with no secret exposure, and all 45 measured routes within their first-load budget, the largest being 283 of 300 KB.
+- The guarded production build and credential scan on `d077936a` covered 112 public artifacts. All 45 measured routes met their first-load budget. The largest used 283 of 300 KB.
 - A test keeps the documented probe count and migration count equal to the code and the migration folder, so the operator instructions cannot quietly go stale.
 
 The candidate passed 129 default merchant acceptance cases. All 21 cases intentionally skipped in that configuration passed in the enabled configuration. The matching public and offline suites passed 40 and 52 cases respectively. The [launch record](../implementation/owner-platform-v1/PHASE-22-LAUNCH.md#current-handoff) identifies the candidate used for these results.
+
+On 2 December, the reporting change committed as `295597d9` passed 18 acquisition checks and 19 pilot database integration cases. The application suite passed 7,615 tests, the isolated media suite passed 62 and the workspace packages passed 525. Typechecking, the guarded production build, route budgets and repository boundary checks passed. Lint reported zero errors and 13 warnings. The disposable fixture recorded 300 recruitment and onboarding minutes, 60 observation minutes, 100 verified owners and 40 qualifying repeats. The JSON report and dated pack agreed on 7.5 staff minutes per qualifying repeat, 3 minutes per verified owner and HK$30 per qualifying repeat. [Acquisition measures and input format](../ux/owner-weekly-pilot.md#add-the-acquisition-figures-to-a-weekly-pack)
 
 ## What blocks the launch
 

@@ -180,12 +180,10 @@ The terminal then prints **Session window** with the ready and end times in `Asi
 
 ## If the record was not written the same day
 
-A local practice record is only evidence if it was written during the session. If a session happened and the record is still blank, do not fill it in from memory afterwards: the timings would be reconstructions, and a set built on them would overstate what was observed.
+If the worksheet is blank after a session, use observations recorded at the time. Transcribe a stopwatch reading as `mm:ss`. Use `unfinished`, `not reached` or `not shown` only when the notes establish that outcome. Record when the notes were transcribed and why in **Session ended**.
 
-- **Notes exist** (a stopwatch, photos of the worksheet, messages to yourself during the session): fill the record and mark each value that is not a direct reading, for example `~06:30 (reconstructed)`. The check accepts it, and the tally counts the session, but say so when you discuss the set.
-- **No notes:** the session cannot join the set. Run the observation again with the same or another owner, and keep the blank record where it is as a reminder of what was missed.
+If a completed milestone has only an estimated time, keep the estimate in a private note. The checker requires a recorded time for that milestone. Leave its time cell empty and keep the incomplete worksheet out of the tally. If no contemporaneous notes exist, the facilitator can arrange a fresh observation and give it its own worksheet.
 
-Either way, record why it was late in **Session ended**, so a reader of the set can tell a same-day record from a reconstructed one.
 ## After ten sessions
 
 Review local practice and enrolled sessions in separate sets. Use one worksheet per consented session, identified by the owner code and handoff time. A retry inside that session belongs to the same worksheet. P23.3 uses the enrolled onboarding sessions. A record has to pass `--worksheet-check` before it joins a set, so the tally is built from complete records rather than from whatever was written.
