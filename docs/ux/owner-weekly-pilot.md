@@ -23,6 +23,18 @@ A result of 40/100 has a roughly 31–50% Wilson 95% interval under simple indep
 
 For an observation on the operator’s laptop, [start the local practice workspace and follow the session prompts](../operations/pilot-observation-log.md#local-practice-session). Use these sessions to find usability issues before enrolment.
 
+### Cantonese invitation for the live pilot
+
+Once recruitment is approved, choose the two districts and fill in the reply channel for each distributor. Use the same invitation for direct outreach and partner distribution. The reply channel or recruitment code identifies the source. The [local practice invitation](../operations/pilot-observation-log.md#invite-the-owner) covers a separate session on the facilitator’s laptop.
+
+> 你係咪喺【地區】經營獨立餐廳或咖啡店，平時會親自覆評論或者處理舖頭宣傳？我哋想邀請你用自己部手機試 Kinnso OS。有合適嘅 Google 評論時，你可以揀一則未覆嘅評論，睇吓草稿，改好、確認，再複製去 Google。由你決定幾時貼出。
+>
+> 登記之後嘅 30 日，我哋想了解你第一次做到邊一步、之後會唔會再用佢做另一件舖頭嘅事，同埋過程中有冇需要幫手。登記前會講清楚會記錄咩、點樣用。如果想了解詳情，可以經【回覆方法】聯絡我哋。想唔想有人喺旁邊觀察，同埋想唔想參加每週任務電郵測試，我哋會分開問你。
+
+Record replies from interested owners privately. A reply opens a conversation. Before enrolment, explain the data use, verify the owner’s role and agree any observation separately. Record a missing usable review even if the owner completes verification. Weekly email has its own opt-in and assignment.
+
+For a partner broadcast, record the distribution date and source code. Enter **distinct owners invited** only when the direct and partner logs support a deduplicated count for that group. A mailing-list size or group membership count can include several people from one shop and people reached directly. If unique invitations cannot be established, leave `invited` unavailable and enter the acceptance and verification figures the logs support. [Weekly acquisition figures](#add-the-acquisition-figures-to-a-weekly-pack)
+
 ## What the owner sees
 
 1. An unlocked report with applicable evidence offers **Prepare a review reply**. A verified claim opens the matching task in the right shop. If the original task is gone, the owner lands on that shop’s Today page. An existing scan choice also survives the handoff.

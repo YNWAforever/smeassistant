@@ -19,6 +19,10 @@ Ask one owner in person, before the day, and be plain about what they are agreei
 - **What you will not record.** Customer names, orders, payments, screenshots of their own phone, or anything from a channel they did not open in front of you.
 - **How they are identified.** A practice code stands in for their name and shop. Choose a code they are comfortable with, such as `practice-01`, not the shop’s real name.
 
+The facilitator can use this Cantonese invitation when arranging the practice in person.
+
+> 想約你試用 Kinnso OS，喺我部手提電腦用練習資料做兩件舖頭平時會做嘅事：整理一張相，同埋覆一則 Google 評論。你照自己習慣做就得。我會坐喺旁邊計時，記低邊一步要搵耐啲、邊度要幫手。我哋用你同意嘅代號做記錄，記錄留喺呢部電腦。你可以隨時叫停。如果你有興趣，邊日邊個時段方便？
+
 Confirm three answers and write them under **Consent to observe** and **Owner code** in the [session header](#session-header): they agree to be observed, the practice code may stand in for them, and they know the record stays on this laptop. If any answer is no, do not run the session. The record check requires the consent value `yes`; a refusal is a normal outcome, not a failed session.
 
 ## Start the local practice
