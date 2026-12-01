@@ -6,7 +6,7 @@ import { collectValueReport, type ValueReport } from "./value-queries";
 import { formatText } from "./format";
 
 type Env = Record<string, string | undefined>;
-export type ReportFailure = "configuration" | "target" | "query_failed" | "future_cutoff";
+export type ReportFailure = "configuration" | "target" | "query_failed" | "future_cutoff" | "acquisition_file" | "acquisition_format" | "acquisition_scope";
 
 /**
  * Fixed categories, no connection strings or SQL in the message. The cause is

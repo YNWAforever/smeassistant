@@ -11,12 +11,12 @@ The owner platform and the weekly task email are built and verified locally. The
 | Owner flows (Today, Tasks, photo round trip, caption and review delivery) | Built; exercised in local Chromium rehearsals |
 | Weekly task email | Built behind a closed flag; checks and runbook ready; never sent |
 | Observation tooling for the first session | Complete: worksheet export, record check, set tally, session-time cues |
-| Release candidate | Local candidate authorized on 1 December from the reviewed pilot tree based on `5463eda8`. Match the full candidate SHA to its release-check results before deployment. |
+| Release candidate | Local candidate `d077936aee5cdacaf0e0418205a2061c9f1a3d2d` passed its release matrix. The acquisition reporting change follows this candidate. |
 | Hosted acceptance, staff mail, enrolment, G2 | Not started |
 
 ## Local verification
 
-On 1 December all 728 PostgreSQL integration cases across 68 files passed after five suites were updated for migration `0031`. Docker removed every fixture created by the run. The application rerun passed the identity, practice-launcher and source-hygiene suites that had timed out earlier. The working tree also passed lint, typecheck, migration replay, the guarded production build and the route budgets. The release matrix still needs to pass on the authorized commit.
+The 1 December candidate passed 728 PostgreSQL integration cases across 68 files. Its local verification record and per-command logs are under `work/release-checks/d077936aee5cdacaf0e0418205a2061c9f1a3d2d` in the pilot checkout. The adjacent Markdown record identifies the candidate and the sources used for each browser run.
 
 - The 1 December follow-up passed 7,597 application tests across 618 files, 62 isolated media tests and 525 workspace package tests.
 - Disposable PostgreSQL applies all 28 migrations through `0031` and verifies 52 tables and 612 columns with zero pending on replay.
@@ -26,15 +26,14 @@ On 1 December all 728 PostgreSQL integration cases across 68 files passed after 
 - The guarded production build, credential scan and route budgets pass on the current tree: 112 public artifacts scanned with no secret exposure, and all 45 measured routes within their first-load budget, the largest being 283 of 300 KB.
 - A test keeps the documented probe count and migration count equal to the code and the migration folder, so the operator instructions cannot quietly go stale.
 
-The release gates still have to run on the commit that is authorised. This build verifies the working tree, not a deployment.
+The candidate passed 129 default merchant acceptance cases. All 21 cases intentionally skipped in that configuration passed in the enabled configuration. The matching public and offline suites passed 40 and 52 cases respectively. The [launch record](../implementation/owner-platform-v1/PHASE-22-LAUNCH.md#current-handoff) identifies the candidate used for these results.
 
 ## What blocks the launch
 
 | Blocker | Evidence needed | Whose action |
 |---|---|---|
 | The first observed session | The 27 November 2026 worksheet is blank. A fresh 錦汶館 session has been selected and its worksheet prepared. The owner and facilitator still need to agree a time. Check and tally the worksheet after the session | You and one owner |
-| A release candidate | An authorised commit SHA with the gate matrix passed on that SHA | Engineering (local commit authorized) |
-| G0 hosted acceptance | A chosen origin and database, migrations through `0031`, readiness green, a signed-in owner journey, `launch:check --origin` | Your hosting choice, then engineering |
+| G0 hosted acceptance | A chosen staging origin, Neon database and Auth target, migrations through `0031`, readiness green, a signed-in owner journey, `launch:check --origin` | Your hosting choice, then engineering |
 | G1 staff send | Approved recipient scope, provider credentials, one Monday window, a matching receipt and inbox arrival | Your credentials and approval |
 | Enrolment and G2 | The first owners imported, weekly readouts, then weeks of real cohort activity | Recruitment, then time |
 
@@ -42,9 +41,9 @@ The release gates still have to run on the commit that is authorised. This build
 
 1. Run one local practice session: `pilot:local --observation-template "<file>"`, then `--preflight`, then `pilot:local`. Record elapsed times and help under a practice code.
 2. Check and count the record: `pilot:local --worksheet-check "<file>"`, then `pilot:local --worksheet-tally "<folder>"`.
-3. Record the authorized release commit and the local gate results for its exact SHA.
-4. Choose the hosted target, apply migrations and sign the hosted acceptance matrix.
-5. Open application mail for the staff address only, observe one Monday send, then enrol the first owners.
+3. Choose the hosted target and confirm the selected release SHA against its verification record. Once authorised, apply migrations and sign the hosted acceptance matrix.
+4. Open application mail for the approved staff address and observe one Monday send.
+5. Enrol the first owners after recruitment approval. Include the dated [acquisition figures](../ux/owner-weekly-pilot.md#add-the-acquisition-figures-to-a-weekly-pack) with their first cohort readout.
 
 ## What has not happened
 

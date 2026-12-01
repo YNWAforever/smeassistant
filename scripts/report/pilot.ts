@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { acquisitionReview, readAcquisition, type AcquisitionReview } from "./pilot-acquisition";
 import { Pool } from "pg";
 import { assertDatabaseUrl, assertTarget } from "../neon/target";
 import { lastCompleteWeek, parseIsoWeek, parseZonedTimestamp, weekCloseCutoff, type ReportWeek } from "./week";
@@ -19,6 +20,7 @@ export interface PilotConfig {
   /** Directory for the weekly decision pack, or null when not requested. */
   pack: string | null;
   force: boolean;
+  acquisition?: string;
 }
 
 const COHORT = /^[a-z0-9][a-z0-9-]{1,39}$/;
@@ -61,9 +63,16 @@ export function configurePilot(env: Env, argv: string[], now: Date = new Date())
   let json = false;
   let pack: string | null = null;
   let force = false;
+  let acquisition: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--") continue;
+    if (arg === "--acquisition") {
+      const file = argv[++i];
+      if (acquisition || !file?.trim() || file.startsWith("--")) throw new ReportError("configuration");
+      acquisition = file;
+      continue;
+    }
     if (arg === "--json") {
       json = true;
       continue;
@@ -107,21 +116,23 @@ export function configurePilot(env: Env, argv: string[], now: Date = new Date())
   // default to the current observation time and leave week-close reporting for later.
   const week = requestedWeek ?? lastCompleteWeek(now);
   const asOf = explicitAsOf ?? (now < week.end ? nowIso : weekCloseCutoff(week.end));
-  return { url: url.href, target: { host, database, port }, cohort, week, asOf, json, pack, force };
+  return { url: url.href, target: { host, database, port }, cohort, week, asOf, json, pack, force, ...(acquisition && { acquisition }) };
 }
 
 export async function runPilotReport(
   config: PilotConfig,
   connect: (url: string) => Pick<Pool, "connect" | "end"> = (url) =>
     new Pool({ connectionString: url, max: 1, connectionTimeoutMillis: 5000, query_timeout: 30_000 }),
-): Promise<PilotReport> {
+): Promise<PilotReport & { acquisition?: AcquisitionReview }> {
+  const input = config.acquisition ? await readAcquisition(config.acquisition, config) : null;
   const pool = connect(config.url);
   try {
     const client = await pool.connect();
     try {
       await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
       await assertReportDatabase(client, config.target.database);
-      return await collectPilotReport(client, { cohort: config.cohort, asOf: config.asOf, week: config.week });
+      const report = await collectPilotReport(client, { cohort: config.cohort, asOf: config.asOf, week: config.week });
+      return input ? { ...report, acquisition: acquisitionReview(input, report.gate) } : report;
     } finally {
       await client.query("ROLLBACK").catch(() => {});
       client.release();
@@ -147,6 +158,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         asOf: config.asOf,
         generatedAt: new Date(),
         target: config.target,
+        acquisitionSha256: report.acquisition?.sha256,
       }, summary, { force: config.force });
       // stderr keeps stdout a clean report for pipes and `--json` consumers.
       console.error(`pack: ${path}`);

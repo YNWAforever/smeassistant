@@ -29,6 +29,14 @@ Run P22 and the opening weeks of P23 as one pilot. Start with an unanswered revi
 
 Allow one to two working weeks from hosting, mail and recruitment authorization to the first hosted readout. Each owner’s 30-day window starts at enrolment. The first ten inform usability and operating cost. G2 uses the first 100 eligible owners who reach day 30. [Pilot measures and decision record](../../ux/owner-weekly-pilot.md#record-the-g2-decision)
 
+### From the first ten shops to a decision on 100 owners
+
+Use the first ten sessions to choose the next owner-facing change. Record each owner’s opportunity to encounter the step, the help they received and their outcome. For an obstacle seen in at least three sessions, add a regression check and observe subsequent owners attempting the same step. Record whether more owners finish unaided and how long it takes. Keep the original observations with the dated change.
+
+Recruit in two Hong Kong districts through approved opt-in channels. Each week, save the cohort report at an exact UTC cutoff with the [acquisition and staff-time figures](../../ux/owner-weekly-pilot.md#add-the-acquisition-figures-to-a-weekly-pack). These show first deliveries and qualifying repeats alongside the work required to recruit and verify each group, including time spent on unsuccessful invitations. Preserve the separate observation minutes and any documented cost allocation. Earlier weekly packs stay available when the product or recruitment mix changes.
+
+At day 30 for the hundredth eligible owner, record G2 using the fixed decision below. If it passes, scope one opt-in partner comparison for the 1,000-owner pilot using measured cost and staff time per return. If it misses, interview five to eight consenting owners across first-delivery and repeat outcomes. Record the next intervention and give any follow-up cohort its own dates. [G2 decision record](../../ux/owner-weekly-pilot.md#record-the-g2-decision)
+
 ## 2. Gates
 
 | Gate | Question | Pass condition | Evidence artifact |

@@ -1,4 +1,5 @@
 import { PILOT_LATER_TASK_MIN_DAYS, type PilotMailOutcomes, type PilotReport, type PilotSplit, type PilotTimedMailOutcomes } from "./pilot-queries";
+import { acquisitionLines, type AcquisitionReview } from "./pilot-acquisition";
 import { pilotCutoffLabel } from "./week";
 
 const pad = (value: string | number, width: number) => String(value).padEnd(width);
@@ -37,7 +38,7 @@ function gateDecisionNote(gate: PilotReport["gate"], enrolled: number): string {
 }
 
 /** Counts only. No owner user ids, contact identifiers or business names. */
-export function formatPilotText(report: PilotReport): string {
+export function formatPilotText(report: PilotReport & { acquisition?: AcquisitionReview }): string {
   const { gate, rollup, enrollment, captionPaths, earlyCaptionPaths, weekActivity } = report;
   const eligibleEnrolments = gate.eligibleBeforeLimit + gate.exclusions.notMatured;
   const additionalEnrolments = Math.max(0, gate.limit - eligibleEnrolments);
@@ -171,6 +172,7 @@ export function formatPilotText(report: PilotReport): string {
         .map(value => line(`  ${value.key}`, `${value.enrolled}`, split(value))),
     ]),
     "",
+    ...(report.acquisition ? [...acquisitionLines(report.acquisition), ""] : []),
     "LIMITATIONS",
     ...report.limitations.map(text => `  - ${text}`),
     "",

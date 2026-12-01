@@ -510,6 +510,41 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("owner pilot cohort report"
     const met = await report(metCohort);
     expect(met.gate).toMatchObject({ selected: 100, numerator: 40, rate: 0.4, decision: "met", exclusions: { outsideFirst100: 1 } });
 
+    const directory = await mkdtemp(join(tmpdir(), "pilot-acquisition-it-"));
+    try {
+      const file = join(directory, "private aggregate.json");
+      await writeFile(file, JSON.stringify({ cohort: metCohort, asOf: AS_OF, market: "hk", currency: "HKD",
+        channels: [{ source: "direct", sourceRef: "allocation-02", costsMatchSelectedGroup: true,
+          invited: 125, accepted: 105, verified: 100, verificationFailures: 5,
+          recruitmentMinutes: 200, onboardingMinutes: 100, observationMinutes: 60,
+          spendHkd: 600, partnerFeesHkd: 0, hourlyRateHkd: 120 }] }));
+      const run = (cutoff: string) => promisify(execFile)(process.execPath, [
+        "--require", "./test/e2e/transport-guard.cjs", "--import", "tsx", "scripts/report/pilot.ts", "--cohort", metCohort,
+        "--as-of", cutoff, "--week", WEEK.label, "--acquisition", file, "--json", "--pack", directory,
+      ], { cwd: fileURLToPath(new URL("../../", import.meta.url)), windowsHide: true,
+        env: { NODE_ENV: "test", SystemRoot: process.env.SystemRoot, DATABASE_URL: runtimeUrl,
+          VALUE_REPORT_HOST: "127.0.0.1", VALUE_REPORT_DATABASE: fixture.databaseName } });
+      const { stdout } = await run(AS_OF);
+      const { gate, acquisition } = JSON.parse(stdout);
+      expect(gate).toMatchObject({ selected: 100, numerator: 40, decision: "met" });
+      expect(acquisition.channels).toMatchObject([
+        { source: "direct", selected: 100, firstDeliveries: 40, qualifyingRepeats: 40,
+          staffMinutesPerVerified: { value: 3 }, costHkdPerRepeat: { value: 30 } },
+        { source: "partner", selected: 0 }, { source: "unknown", selected: 0, costHkdPerRepeat: { value: null } },
+      ]);
+      const packPath = join(directory, `pilot-${metCohort}-${WEEK.label}-as-of-2026-03-01T00-00-00.000Z.md`);
+      const original = await readFile(packPath, "utf8");
+      expect(original).toContain("Staff minutes per verified owner 3.00. HKD per qualifying repeat 30.00.");
+      expect(original).toContain(acquisition.sha256);
+      expect(original).toContain('--acquisition "$env:ACQUISITION_FILE"');
+      expect(original).not.toContain(file);
+      await expect(run(AS_OF)).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("failed: exists") });
+      await expect(run("2026-03-01T00:00:00.000001Z")).rejects.toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("acquisition_scope") });
+      expect(await readFile(packPath, "utf8")).toBe(original);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+
     for (const result of [pending, missed, met]) {
       const { selected, decision, numerator, rate } = result.gate;
       const pack = renderPack({

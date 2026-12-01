@@ -47,6 +47,7 @@ export interface PackMetadata {
   week: ReportWeek;
   asOf: Date | string;
   generatedAt: Date;
+  acquisitionSha256?: string;
   target: { host: string; database: string; port: number };
 }
 
@@ -149,11 +150,12 @@ export function renderPack(meta: PackMetadata, text: string): string {
     "Set `DATABASE_URL` in your environment for the host, database and port listed above, then use the block for your shell.",
     "If the URL omits a port, the command uses `PGPORT` when set and otherwise uses 5432. A port mismatch stops the replay before connecting.",
     "",
+    ...(meta.acquisitionSha256 ? [`Set ACQUISITION_FILE to the original private aggregate file. Its SHA-256 is ${meta.acquisitionSha256}. Verify the digest before comparing a replay.`, ""] : []),
     "```bash",
     `DATABASE_URL="$DATABASE_URL" \\`,
     `VALUE_REPORT_HOST="${meta.target.host}" \\`,
     `VALUE_REPORT_DATABASE="${meta.target.database}" \\`,
-    replay,
+    meta.acquisitionSha256 ? replay + ' --acquisition "${ACQUISITION_FILE:?Set ACQUISITION_FILE}"' : replay,
     "```",
     "",
     "```powershell",
@@ -163,7 +165,7 @@ export function renderPack(meta: PackMetadata, text: string): string {
     "  try {",
     `    $env:VALUE_REPORT_HOST = '${meta.target.host}'`,
     `    $env:VALUE_REPORT_DATABASE = '${meta.target.database}'`,
-    `    ${replay}`,
+    `    ${replay}${meta.acquisitionSha256 ? ' --acquisition "$env:ACQUISITION_FILE"' : ""}`,
     "  } finally {",
     "    $env:VALUE_REPORT_HOST = $reportHost",
     "    $env:VALUE_REPORT_DATABASE = $reportDatabase",

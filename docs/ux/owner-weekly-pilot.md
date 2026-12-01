@@ -115,6 +115,40 @@ Use the recruitment log for invitation and verification figures and the dated fi
 
 For staff minutes per verified owner, divide the two staff-minute columns combined by verified owners for the same recruitment group. Once G2 has a decision, divide matched spend, fees and labour cost by the number of selected owners with a qualifying repeat. Record the hourly labour rate and any allocation used. Keep that pilot repeat measure distinct from monthly retention or paid-workspace payback. Record the decision, evidence and any follow-up alongside the original pack.
 
+### Add the acquisition figures to a weekly pack
+
+Pass `--acquisition <file>` to `report:pilot` to combine the aggregate recruitment log with the report’s source counts. The option works with text, `--json` and `--pack`. Use the same cohort and exact cutoff for both inputs. A week-close cutoff includes the final microsecond of the week. For example, with the report database target already configured, run this command against a private aggregate file and an existing private pack directory.
+
+```sh
+corepack pnpm report:pilot --cohort hk-food --week 2026-W09 --as-of 2026-03-01T15:59:59.999999Z --acquisition "private/acquisition.json" --pack "private/packs"
+```
+
+This fictional input shows the required shape. Deduplicate people across all sources before entering counts. Use `unknown` for an unrecorded recruitment source. Omit a channel or use `null` for a missing figure. Enter `0` only when the log confirms zero. `sourceRef` is a short private log or allocation code using letters, digits, periods, underscores or hyphens. Keep names, contacts and individual records in the source log.
+
+```json
+{
+  "cohort": "hk-food",
+  "asOf": "2026-03-01T15:59:59.999999Z",
+  "market": "hk",
+  "currency": "HKD",
+  "channels": [
+    {
+      "source": "direct",
+      "invited": 125, "accepted": 105, "verified": 100, "verificationFailures": 5,
+      "spendHkd": 600, "partnerFeesHkd": 0, "hourlyRateHkd": 120,
+      "recruitmentMinutes": 200, "onboardingMinutes": 100, "observationMinutes": 60,
+      "costsMatchSelectedGroup": true, "sourceRef": "direct-allocation-02"
+    },
+    { "source": "partner" },
+    { "source": "unknown" }
+  ]
+}
+```
+
+`spendHkd` covers non-labour recruitment spend exclusive of partner fees. `recruitmentMinutes` includes verification work through dropout. `onboardingMinutes` includes follow-up. Keep observation minutes separate from both. Set `costsMatchSelectedGroup` to `true` only when the reference documents that the spend, fees and labour cover recruitment for the selected group at this cutoff, including its share of unsuccessful invitations. If the recruitment group also served owners outside the selected group, retain its total effort for staff minutes per verified owner. Leave `costsMatchSelectedGroup` false or unset. To calculate cost per qualifying repeat, add a `selectedCosts` object containing the allocated `spendHkd`, `partnerFeesHkd`, `hourlyRateHkd`, `recruitmentMinutes`, `onboardingMinutes` and its own `sourceRef`. Keep the allocation unavailable until the logs support it. The report reads first delivery and repeat counts directly from the cohort query.
+
+In this example, 300 staff minutes for 100 verified owners gives 3 minutes per verified owner. If the cohort has matured and 40 selected direct owners qualify, HK$600 in spend plus HK$600 in labour gives HK$30 per repeat. The pack records the input digest. Keep the original aggregate file for replay. A second write to the same dated pack requires the existing explicit correction procedure.
+
 ## Record the G2 decision
 
 Save a copy of this record with the original decision pack and acquisition summary. Record the meeting time with its time zone and the exact UTC cutoff used by the pack. Keep owner details in the private observation and interview notes and reference those notes by pseudonymous code where needed.
