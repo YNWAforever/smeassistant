@@ -49,6 +49,8 @@ it("keeps the recorded migration count and latest file equal to the folder's", a
   const launch = await readFile(resolve(repoRoot, "docs/implementation/owner-platform-v1/PHASE-22-LAUNCH.md"), "utf8");
   const regression = launch.split("### 25 November regression")[1]?.split("\n### ")[0] ?? "";
   expect(regression).toContain(`Applied ${files.length} migrations through \`${latest.slice(0, 4)}\``);
+  const architecture = await readFile(resolve(repoRoot, "docs/integration/ARCHITECTURE.md"), "utf8");
+  expect(architecture).toContain(`${files.length} migrations through \`${latest.slice(0, 4)}\``);
 });
 
 // Documents that tell an operator which command to run. Dated phase reports are

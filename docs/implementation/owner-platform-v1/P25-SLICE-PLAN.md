@@ -27,11 +27,11 @@ Goal: an operator (or a scheduler) gets one verdict, and the query plans behind 
 | A2. One consolidated status — **built** | `ops:status --host --database --period` runs the existing checks and prints one line per finding plus an overall exit code; no query is duplicated, it composes the modules that already exist | 1 |
 | A3. Alert wiring note — **built** | The runbook gives the direct-invocation cron line, the exit-code table and the warning that the package-script wrapper normalises codes; wiring itself stays blocked on hosting | 0.5 |
 | A4. Failure-path tests — **built** | Spawned-process tests assert exit 2 for a missing target, a mismatched URL and an invalid period; the exit-code mapping has its own unit test. Writing them exposed that the documented commands crashed on import, which is fixed | 1 |
-| A5. Guard reliability — **part built** | A serial scan hit its 30-second deadline on 1 December. The guard now reads in batches of 16 with a 60-second test budget. It detected an inserted debugger statement at its exact line and completed a clean isolated scan in 365 ms. The full suite under load remains to verify | 1 |
+| A5. Guard reliability — **verified locally** | After a serial scan timed out on 1 December, the guard switched to batches of 16 with a 60-second budget. It detected an inserted debugger statement at its exact line. The clean scan took 365 ms in isolation and 173 ms during the 2 December application run, which passed all 7,615 tests across 619 files | 1 |
 
 Exit: A2 is the only command an operator needs, its exit code is trustworthy, and the plan review has either fixed a scan or explained it.
 
-**Slice A status: delivered.** A1 through A4 have local verification. A5 now has a reproduced timeout and an isolated verification of the batched scan. What Slice A deliberately did not do: wire a scheduler (blocked on hosting) and seed the owner-list page at 100,000 actions rather than 2,000.
+**Slice A is verified locally.** A1 through A5 have local evidence. The next operational step is to connect the status command to the scheduler after a hosting target is chosen. The measured owner-list dataset contains 2,000 actions.
 
 ## Slice B — teams and scope under load
 

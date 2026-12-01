@@ -146,7 +146,7 @@ For expansion, count a verified person once across their shops when they complet
 | E1 offers / promotion workflow | **Closed** | `IMPLEMENTATION-TRACEABILITY.md` P4.1 |
 | E3 (F-30) Fix Pack card without a generator | **Closed** — replaced by the work-packs path; `agent_runs` never written | `IMPLEMENTATION-TRACEABILITY.md` P4.2 |
 | E4 publishing connector | **Built behind a decision**, not started operationally | `PHASE-20-INSTAGRAM-GRAPH-PLAN.md`; DEC-13/DEC-14 |
-| E5 stale `ARCHITECTURE.md` / Supabase prose | **Closed 23 Nov** — the doc was still describing the 2026-09 shared-Supabase design. It now states the Neon Postgres migration path, Neon Auth, private Vercel Blob, the `sme_app_runtime` + `server_application` isolation, and carries a historical note that `supabase/` is evidence only. Remaining check: confirm `CLAUDE.md`'s legacy sections read as history (they are labelled so by its own contract) | `docs/integration/ARCHITECTURE.md`; plan P22.5 |
+| E5 historical database instructions | **Verified 2 Dec.** The architecture records 28 migrations through `0031`, Neon Auth, private Vercel Blob and the runtime database role. The operating contract marks the earlier database instructions as historical. The documentation tests check the migration count and both legacy section banners. | [Architecture](../../integration/ARCHITECTURE.md) and P22.5 |
 
 ## 5. Risks
 
