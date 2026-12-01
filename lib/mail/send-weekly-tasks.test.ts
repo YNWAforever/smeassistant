@@ -77,6 +77,26 @@ describe("sendWeeklyTaskMail", () => {
     expect(d.tasks.optIns).not.toHaveBeenCalled();
   });
 
+  it.each(["owner selection", "task lookup", "member lookup"] as const)("defers when the window closes during %s", async (stage) => {
+    let now = new Date("2026-11-16T01:59:59.999Z");
+    const close = () => { now = new Date("2026-11-16T02:00:00.000Z"); };
+    const d = deps();
+    if (stage === "owner selection") {
+      d.tasks.optIns.mockImplementationOnce(async () => { close(); return [{ userId: "user-1", locale: "en" }]; });
+    } else if (stage === "task lookup") {
+      d.tasks.pickFor.mockImplementationOnce(async () => { close(); return { choice: CHOICE, locale: "en" }; });
+    } else {
+      d.repo.memberFacts.mockImplementationOnce(async () => { close(); return { accepted: true, kindAllowed: true, optedIn: true, address: "owner@example.test" }; });
+    }
+
+    expect(await sendWeeklyTaskMail({ ...d, now: () => now })).toEqual({
+      state: "ran", considered: stage === "owner selection" ? 0 : 1, enqueued: 0, held: 0, failed: 0, deferred: true,
+    });
+    expect(d.tasks.pickFor).toHaveBeenCalledTimes(stage === "owner selection" ? 0 : 1);
+    expect(d.repo.memberFacts).toHaveBeenCalledTimes(stage === "member lookup" ? 1 : 0);
+    expect(d.insert).not.toHaveBeenCalled();
+  });
+
   it("enqueues one row per owner, not one per shop, and skips owners with no open task", async () => {
     const d = deps({
       optIns: [
@@ -114,6 +134,24 @@ describe("sendWeeklyTaskMail", () => {
     expect(await sendWeeklyTaskMail(d)).toEqual({ state: "ran", considered: 1, enqueued: 1, held: 1, failed: 0, deferred: false });
     const [row] = d.insert.mock.calls[0]![0] as OutboxInsert[];
     expect(row).toMatchObject({ state: "held", hold_reason: "experiment_control", dedupe_key: "2026-W47" });
+  });
+
+  it("defers a due pass before selecting owners when the enqueue budget is exhausted", async () => {
+    const d = deps({ budget: { remainingMs: () => 750, signal: new AbortController().signal } });
+    expect(await sendWeeklyTaskMail(d)).toEqual({ state: "ran", considered: 0, enqueued: 0, held: 0, failed: 0, deferred: true });
+    expect(d.tasks.optIns).not.toHaveBeenCalled();
+    expect(d.insert).not.toHaveBeenCalled();
+  });
+
+  it("defers a due pass when candidate selection hits its deadline", async () => {
+    const controller = new AbortController();
+    const d = deps({ budget: { remainingMs: () => 5000, signal: controller.signal } });
+    d.tasks.optIns.mockImplementationOnce(async () => {
+      controller.abort();
+      throw new Error("fixture statement cancelled");
+    });
+    expect(await sendWeeklyTaskMail(d)).toEqual({ state: "ran", considered: 0, enqueued: 0, held: 0, failed: 0, deferred: true });
+    expect(d.tasks.pickFor).not.toHaveBeenCalled();
   });
 
   it("stops between owners when the tick budget is nearly spent, rather than starving delivery", async () => {

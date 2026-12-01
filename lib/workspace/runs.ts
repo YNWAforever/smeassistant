@@ -211,7 +211,7 @@ export async function socialAssetSatisfied(
     typeof provided.asset_id === "string" ? provided.asset_id : null;
   if (!assetId) return false;
   const asset = await assets.get(workspaceId, assetId);
-  if (asset?.rights_status !== "approved") return false;
+  if (asset?.kind !== "image" || asset.rights_status !== "approved") return false;
   // Approved is not the whole rule: an id posted straight to the run route
   // could name another location's photo, or one an out-of-scope manager
   // cannot see. The picker applies the same predicate, but the picker is not

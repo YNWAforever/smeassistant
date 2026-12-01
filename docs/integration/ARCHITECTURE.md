@@ -7,7 +7,7 @@ integration playbook (`CLAUDE.md` §2) and are not re-litigated per phase.
 
 > **Historical note.** This document began as the 2026-09 integration design, when the app shared a Supabase project with the
 > legacy service. The current operating contract is the Neon one at the top of `CLAUDE.md`: migrations live in `neon/migrations`
-> (26 files, 0001–0029 with historical gaps) and are applied by `scripts/neon/*`. The `supabase/` directory is retained as
+> (27 files, 0001–0030 with historical gaps) and are applied by `scripts/neon/*`. The `supabase/` directory is retained as
 > historical evidence only; no runtime path reads it, and `test:no-supabase` enforces that.
 
 ## Decisions
@@ -15,7 +15,7 @@ integration playbook (`CLAUDE.md` §2) and are not re-litigated per phase.
 | # | Decision | Why |
 |---|---|---|
 | D1 | Upstream's packages are vendored verbatim as workspace packages: `packages/scoring`, `packages/region`, `packages/scan-engine` (+ `VENDOR.md` with the pinned SHA `b9b4151f`). | Byte-compatibility with the executor that writes the shared database. |
-| D2 | **Neon Postgres**, one database for the whole application. Owner tables are created and evolved only by `neon/migrations` (additive and re-runnable, 0001–0029 with historical gaps) through `scripts/neon/migrations.ts`; `db:verify` replays them against an owned Docker Postgres. Never recreate a table an existing migration defines. | One backend, one database, one migration history (guardrail 16). |
+| D2 | **Neon Postgres**, one database for the whole application. Owner tables are created and evolved only by `neon/migrations` (additive and re-runnable, 0001–0030 with historical gaps) through `scripts/neon/migrations.ts`; `db:verify` replays them against an owned Docker Postgres. Never recreate a table an existing migration defines. | One backend, one database, one migration history (guardrail 16). |
 | D3 | `packages/contracts` holds the upstream type files scan-engine reaches into; the vendored engine's relative type imports point there. | This repo has no `apps/web`. |
 | D4 | Standard Next.js 16 App Router on Vercel; request interception in `proxy.ts`; the four `@sme-scanner/*` packages are transpiled. | Upstream packages ship raw TypeScript. |
 | D5 | Root app plus `packages/*`, pnpm 9.12.0 via corepack, Node ≥ 22.13 (`.nvmrc` 24). | Minimal churn from the prototype. |
@@ -59,7 +59,7 @@ flowchart LR
     LAPP["apps/web on Vercel (HK + TW)<br/>staff console · lifecycle"]
     CFS["Cloudflare scheduler<br/>dispatch 01:00 · run-queued */5"]
   end
-  subgraph Neon["Neon Postgres (this app, 26 migrations)"]
+  subgraph Neon["Neon Postgres (this app, 27 migrations)"]
     LEG["upstream-lineage tables<br/>audit_jobs · audit_findings · leads · scan_events<br/>report_access_grants · consent_records · report_evidence"]
     UP["workspace tables<br/>workspaces · workspace_members · oauth_connections<br/>scan_schedules · scan_diffs · agent_runs · aeo_surface_snapshots"]
     NEW["Workspace layer (this repo)<br/>locations · scan_snapshots · actions · action_runs · output_versions<br/>deliveries · action_measurements · brand_profiles · assets<br/>audit_events · workspace_notifications"]

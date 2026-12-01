@@ -17,8 +17,8 @@ export function PageIntro({ eyebrow, title, description, actions }: { eyebrow?: 
 }
 
 
-export function SectionCard({ children, className = "", as: Tag = "section" }: { children: ReactNode; className?: string; as?: "section" | "article" | "div" }) {
-  return <Tag className={`section-card ${className}`}>{children}</Tag>
+export function SectionCard({ children, className = "", as: Tag = "section", id }: { children: ReactNode; className?: string; as?: "section" | "article" | "div"; id?: string }) {
+  return <Tag id={id} className={`section-card ${className}`}>{children}</Tag>
 }
 
 export const workspaceIcons = {

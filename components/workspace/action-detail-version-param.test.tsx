@@ -62,15 +62,19 @@ function versionRow(id: string, versionNo: number, body: string): ActionDetail["
 // Newest first, as the page loads them.
 const VERSIONS = [versionRow("ver-2", 2, "second body"), versionRow("ver-1", 1, "first body")];
 
-function mount(opts: { initialVersionId?: string | null; missingInputs?: string[]; locale?: "en" | "zh-HK"; studioHandoff?: boolean; studioReturn?: { conversationId: string; locationSlug: string } | null } = {}) {
+type TestProps = Pick<React.ComponentProps<typeof ActionDetailClient>, "initialVersionId" | "locale" | "studioHandoff" | "studioReturn" | "embedded" | "panelNavigation" | "queueReturn">;
+
+function versionElement({ locale = "en", missingInputs, ...props }: Partial<TestProps> & { missingInputs?: string[] } = {}) {
   const value: ActionDetail = { action: overview(), offerId: null, versions: VERSIONS, runs: [], measurements: [], scanInputs: [], businessContext: [], faqQuestions: [] };
-  if (opts.missingInputs) {
+  if (missingInputs) {
     value.action.actionState = "needs_input";
-    value.action.missingInputs = opts.missingInputs;
+    value.action.missingInputs = missingInputs;
   }
-  return render(
-    <ActionDetailClient locale={opts.locale ?? "en"} workspaceSlug="kam-man-house" workspaceId="ws-1" timezone="Asia/Hong_Kong" role="owner" inScope location="yik-yam" detail={value} auditRows={[]} locations={[{ slug: "yik-yam", name: "Yik Yam" }]} approvedAssets={[]} initialVersionId={opts.initialVersionId} studioHandoff={opts.studioHandoff} studioReturn={opts.studioReturn} />,
-  );
+  return <ActionDetailClient locale={locale} workspaceSlug="kam-man-house" workspaceId="ws-1" timezone="Asia/Hong_Kong" role="owner" inScope location="yik-yam" detail={value} auditRows={[]} locations={[{ slug: "yik-yam", name: "Yik Yam" }]} approvedAssets={[]} {...props} />;
+}
+
+function mount(opts?: Parameters<typeof versionElement>[0]) {
+  return render(versionElement(opts));
 }
 
 const draft = () => (document.querySelector("#draft-content") as HTMLTextAreaElement).value;
@@ -162,7 +166,7 @@ describe("the action page's version landing (P4.3)", () => {
     expect(screen.queryByRole("link")).toBeNull();
     expect(document.querySelector("[data-retained-action-editor]")).toHaveAttribute("inert");
     fireEvent.click(screen.getByRole("button", { name: "Return to the previous view" }));
-    expect(router.replace).toHaveBeenCalledWith("/en/owner/kam-man-house/actions/act-1?version=ver-1&location=yik-yam");
+    expect(router.replace).toHaveBeenCalledWith("/en/owner/kam-man-house/actions/act-1?version=ver-1&location=yik-yam", { scroll: false });
     rerenderWith(view, "ver-1");
     expect(draft()).toBe("Unsaved owner text");
   });
@@ -173,9 +177,35 @@ describe("the action page's version landing (P4.3)", () => {
     fireEvent.change(document.querySelector("#draft-content")!, { target: { value: "Unsaved owner text" } });
     rerenderWith(view, "ver-nope");
     fireEvent.click(screen.getByRole("button", { name: "Return to the previous view" }));
-    expect(router.replace).toHaveBeenCalledWith("/en/owner/kam-man-house/actions/act-1?version=ver-1&from=studio&chat=chat-1&location=yik-yam");
+    expect(router.replace).toHaveBeenCalledWith("/en/owner/kam-man-house/actions/act-1?version=ver-1&from=studio&chat=chat-1&location=yik-yam", { scroll: false });
     rerenderWith(view, "ver-1");
     expect(draft()).toBe("Unsaved owner text");
+  });
+
+  it("recovers the same filtered preview without discarding locally edited text", () => {
+    const closeHref = "/en/owner/kam-man-house/actions?location=yik-yam&q=reviews&pageSize=5&cursor=page-token";
+    const panelNavigation = {
+      closeHref,
+      previewHref: `${closeHref}&open=act-1`,
+      fullHref: "/en/owner/kam-man-house/actions/act-1?location=yik-yam",
+    };
+    const element = (initialVersionId: string) => versionElement({ initialVersionId, embedded: true, panelNavigation });
+    const view = render(element("ver-1"));
+    fireEvent.change(document.querySelector("#draft-content")!, { target: { value: "Unsaved preview text" } });
+    view.rerender(element("ver-nope"));
+    expect(screen.queryByRole("textbox", { name: /^Draft$/ })).toBeNull();
+    expect(screen.getByRole("heading", { level: 2, name: "This saved version is unavailable" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Return to the previous view" }));
+    expect(router.replace).toHaveBeenCalledExactlyOnceWith(`${panelNavigation.previewHref}&version=ver-1`, { scroll: false });
+    view.rerender(element("ver-1"));
+    expect(draft()).toBe("Unsaved preview text");
+    expect(screen.getByRole("link", { name: "Close details" })).toHaveAttribute("href", closeHref);
+  });
+
+  it("offers the scoped queue after a cold full-page error from a filtered queue", () => {
+    mount({ initialVersionId: "ver-nope", queueReturn: "q=reviews&location=other&open=other-task" });
+    expect(screen.getByRole("link", { name: "Back to Tasks" })).toHaveAttribute("href", "/en/owner/kam-man-house/actions?location=yik-yam&q=reviews");
+    expect(document.querySelector("#draft-content")).toBeNull();
   });
 
   it("uses the ordinary Kinnso entry when the server supplies no authorized return", () => {

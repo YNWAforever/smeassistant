@@ -1,5 +1,33 @@
 import { describe, expect, it } from "vitest";
-import { basisLabel, buildExportText, comparisonReasonText, formatDateTime, numericOrNull, ordinal, signed } from "./format";
+import { localized } from "@/lib/domain";
+import { actionDescription, basisLabel, buildExportText, comparisonReasonText, formatDateTime, numericOrNull, ordinal, signed } from "./format";
+
+const captionAction = {
+  title: localized("Write an Instagram caption", "寫一段 Instagram 帖文", "寫一則 Instagram 貼文"),
+  summary: localized("Caption a photo", "幫張相配文"),
+  evidence: {
+    source: "Owner objective",
+    factType: "Recommended" as const,
+    detail: localized("下星期介紹午市雞飯", "下星期介紹午市雞飯"),
+    value: "",
+    observedAt: "2026-11-24T06:00:00Z",
+    freshness: localized("Today", "今日"),
+  },
+};
+
+it("shows the owner’s recorded objective in their original language", () => {
+  expect(actionDescription(captionAction, "en")).toBe("下星期介紹午市雞飯");
+});
+
+it("keeps the generic description when the saved objective repeats another locale’s title", () => {
+  const action = { ...captionAction, evidence: { ...captionAction.evidence, detail: localized("寫一段 Instagram 帖文", "寫一段 Instagram 帖文") } };
+  expect(actionDescription(action, "en")).toBe("Caption a photo");
+});
+
+it("keeps scan findings out of the objective description", () => {
+  const action = { ...captionAction, evidence: { ...captionAction.evidence, factType: "Observed" as const } };
+  expect(actionDescription(action, "zh-HK")).toBe("幫張相配文");
+});
 
 describe("formatDateTime", () => {
   it.each([

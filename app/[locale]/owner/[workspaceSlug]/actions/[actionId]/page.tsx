@@ -30,5 +30,6 @@ export default async function ActionDetailRoute(props: OwnerPageProps) {
   const studioHandoff = (Array.isArray(rawFrom) ? rawFrom[0] : rawFrom) === "studio";
   if (!detail) notFound();
   const studioReturn = await resolveStudioReturn(page, detail.detail.action.location);
-  return <ActionDetailView {...detail} studioHandoff={studioHandoff} studioReturn={studioReturn} />;
+  return <ActionDetailView {...detail} studioHandoff={studioHandoff} studioReturn={studioReturn}
+    initialCaptionPhotoId={page.query?.photo} queueReturn={page.query?.queue} />;
 }

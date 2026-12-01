@@ -3,7 +3,7 @@
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useState } from "react"
-import { AlertTriangle, Check, CloudOff } from "lucide-react"
+import { AlertTriangle, Check, CloudOff, Maximize2, X } from "lucide-react"
 import { toast } from "sonner"
 
 import { RoleNotice } from "@/components/states/role-notice"
@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { copy, homeReviewCopy } from "@/lib/copy"
 import { withLocation } from "@/lib/workspace/format"
+import { returnToActionQueueHref } from "@/lib/workspace/action-queue-links"
 import { EvidenceTab } from "@/components/workspace/action-detail/evidence-tab"
 import { OwnerSteps, editorStep } from "@/components/workspace/action-detail/owner-steps"
 import { WorkflowTab } from "@/components/workspace/action-detail/workflow-tab"
@@ -30,6 +31,38 @@ export function ActionDetailClient(props: ActionDetailClientProps) {
   return <VersionBoundActionDetail key={`${props.workspaceId}:${props.detail.action.id}`} {...props} />
 }
 
+function withSavedVersion(href: string, versionId?: string | null) {
+  if (versionId == null) return href
+  return `${href}${href.includes("?") ? "&" : "?"}version=${encodeURIComponent(versionId)}`
+}
+
+function PanelNavigation({ locale, navigation, versionId }: {
+  locale: ActionDetailClientProps["locale"]
+  navigation: NonNullable<ActionDetailClientProps["panelNavigation"]>
+  versionId?: string | null
+}) {
+  const text = copy[locale].shell.panel
+  const { closeHref, fullHref } = navigation
+  return <div className="action-side-panel-bar">
+    <Link href={closeHref} scroll={false}><X aria-hidden="true" />{text.close}</Link>
+    <Link href={withSavedVersion(fullHref, versionId)}><Maximize2 aria-hidden="true" />{text.fullPage}</Link>
+  </div>
+}
+
+function editorRestoreHref(props: ActionDetailClientProps): string {
+  if (props.panelNavigation) return withSavedVersion(props.panelNavigation.previewHref, props.initialVersionId)
+
+  const query = new URLSearchParams()
+  if (props.initialVersionId != null) query.set("version", props.initialVersionId)
+  if (props.queueReturn) query.set("queue", props.queueReturn)
+  if (props.studioHandoff) {
+    query.set("from", "studio")
+    if (props.studioReturn) query.set("chat", props.studioReturn.conversationId)
+  }
+  const base = `/${props.locale}/owner/${props.workspaceSlug}/actions/${props.detail.action.id}`
+  return withLocation(`${base}${query.size ? `?${query}` : ""}`, props.location)
+}
+
 function VersionBoundActionDetail(props: ActionDetailClientProps) {
   const router = useRouter()
   const invalid = props.initialVersionId != null && !props.detail.versions.some(version => version.id === props.initialVersionId)
@@ -39,23 +72,18 @@ function VersionBoundActionDetail(props: ActionDetailClientProps) {
   if (!invalid && lastValidProps !== props) setLastValidProps(props)
   const editorProps = invalid ? lastValidProps : props
   const text = homeReviewCopy[props.locale]
-  const restoreQuery = new URLSearchParams()
-  if (editorProps?.initialVersionId != null) restoreQuery.set("version", editorProps.initialVersionId)
-  if (editorProps?.studioHandoff) {
-    restoreQuery.set("from", "studio")
-    if (editorProps.studioReturn) restoreQuery.set("chat", editorProps.studioReturn.conversationId)
-  }
-  const restoreHref = editorProps ? withLocation(
-    `/${editorProps.locale}/owner/${editorProps.workspaceSlug}/actions/${editorProps.detail.action.id}${restoreQuery.size ? `?${restoreQuery}` : ""}`,
-    editorProps.location,
-  ) : null
+  const base = `/${props.locale}/owner/${props.workspaceSlug}`
+  const Heading = props.embedded ? "h2" : "h1"
+  const fallbackHref = props.queueReturn
+    ? returnToActionQueueHref(base, props.location, props.queueReturn)
+    : withLocation(base, props.location)
   return <>
+    {invalid && props.panelNavigation && <PanelNavigation locale={props.locale} navigation={props.panelNavigation} versionId={props.initialVersionId} />}
     {invalid && <section className="section-card" data-testid="invalid-action-version" role="alert">
-      <h1>{text.missingVersion}</h1>
+      <Heading>{text.missingVersion}</Heading>
       <p>{text.missingVersionHelp}</p>
-      {restoreHref
-        ? <Button type="button" variant="outline" onClick={() => router.replace(restoreHref)}>{text.restoreVersion}</Button>
-        : <Button asChild variant="outline"><Link href={withLocation(`/${props.locale}/owner/${props.workspaceSlug}`, props.location)}>{text.returnHome}</Link></Button>}
+      {editorProps ? <Button type="button" variant="outline" onClick={() => router.replace(editorRestoreHref(editorProps), { scroll: false })}>{text.restoreVersion}</Button>
+        : !props.panelNavigation && <Button asChild variant="outline"><Link href={fallbackHref}>{props.queueReturn ? copy[props.locale].action.toolbar.back : text.returnHome}</Link></Button>}
     </section>}
     {editorProps && <div hidden={invalid} inert={invalid} data-retained-action-editor>
       <ActionDetailEditor {...editorProps} />
@@ -73,7 +101,8 @@ function ActionDetailEditor(props: ActionDetailClientProps) {
   } = ed
   return (
     <div className="action-detail-page">
-      <DetailHeader ed={ed} />
+      {props.panelNavigation && <PanelNavigation locale={locale} navigation={props.panelNavigation} versionId={ed.selectedVersion?.id} />}
+      <DetailHeader ed={ed} queueReturn={props.queueReturn} />
 
 
 
@@ -100,7 +129,7 @@ function ActionDetailEditor(props: ActionDetailClientProps) {
 
       {action.delivery !== "checklist" && <OwnerSteps locale={locale} index={editorStep(ed)} />}
 
-      <Tabs defaultValue="draft" className="action-detail-tabs">
+      <Tabs value={ed.activeTab} onValueChange={ed.setActiveTab} className="action-detail-tabs">
         <TabsList variant="line" className="detail-tab-list"><TabsTrigger value="draft">{ac.tabs.draft}</TabsTrigger><TabsTrigger value="history">{ac.tabs.history}</TabsTrigger></TabsList>
 
         <TabsContent value="draft">

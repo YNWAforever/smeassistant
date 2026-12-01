@@ -12,6 +12,10 @@ export function invitationMailEnabled(env: Env = process.env): boolean {
   return isTrue(env.INVITATION_MAIL_ENABLED);
 }
 
+export function weeklyTaskMailEnabled(env: Env = process.env): boolean {
+  return env.WEEKLY_TASK_MAIL_ENABLED?.trim() === "1";
+}
+
 export function reportRecoveryEnabled(env: Env = process.env): boolean {
   return isTrue(env.REPORT_RECOVERY_ENABLED);
 }

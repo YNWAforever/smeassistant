@@ -1,5 +1,7 @@
 import { MARKETS, type Market, type MarketPricing } from "@sme-scanner/region";
 
+import { DELIVERY_ALLOWANCE } from "./allowance";
+
 // Type-only: `WorkspaceTier` is erased at compile time, so importing it here
 // does not create a runtime cycle with `lib/workspace/entitlement.ts`, which
 // imports `COMMERCIAL_CONTRACT` (a value) from this module.
@@ -32,8 +34,8 @@ export const COMMERCIAL_CONTRACT = {
   version: "2026-09-baseline",
   period: "calendar_month_workspace_timezone",
   tiers: {
-    lite: { deliveryAllowance: 3, rescans: false, seats: null },
-    paid: { deliveryAllowance: null, rescans: true, seats: null },
+    lite: { deliveryAllowance: DELIVERY_ALLOWANCE.lite, rescans: false, seats: null },
+    paid: { deliveryAllowance: DELIVERY_ALLOWANCE.paid, rescans: true, seats: null },
   },
   prices: { hk: MARKETS.hk.pricing, tw: MARKETS.tw.pricing },
 } as const satisfies {

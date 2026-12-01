@@ -1,29 +1,41 @@
-# Coming development plan (v2) — from 23 November 2026
+# Coming development plan — from 23 November 2026
 
-For review before any of it starts. Estimates are ranges, not commitments. Every phase names the input it cannot start without and the gate it must pass before the next begins.
-
-> **v2 correction.** v1 of this document listed B7, D7 and E3 as open carry-over debt. They were closed during Phases 3 and 4 and are recorded in `PHASE-3-REPORT.md` and the traceability register. The only documentation item still open is E5, and it is narrower than v1 said: `docs/integration/ARCHITECTURE.md` still names `supabase/migrations` as the database path and a stale migration count, while the repository's contract is `neon/migrations` (26 files). Details in §4.
+Estimates are ranges. Each phase identifies the inputs and evidence it needs before the next one begins.
 
 ---
 
 ## 1. Where we actually are
 
+The next milestone is one observed local practice session with a consenting shop owner. Start with `corepack pnpm pilot:local --preflight`, then use `corepack pnpm pilot:local` for the handoff. Use `--mobile` to show the phone-width layout on the operator’s laptop. Record the practice under a pseudonym outside the live cohort. Hosted deployment and staff mail are deferred until separately authorized. [Facilitator guide](../../operations/pilot-observation-log.md#local-practice-session) · [Launch evidence and handoff](PHASE-22-LAUNCH.md#current-handoff) · [Pilot readiness brief](../../operations/pilot-readiness.md)
+
 | Fact | Evidence |
 |---|---|
 | Phase 21 is built and locally verified: weekly owner task email behind a closed flag, pilot email arm, photo round-trip and per-arm mail facts in the pilot report | `PHASE-21-REPORT.md` |
 | The AIGC pilot path is one verified tool — the Fimmick photo editor — opened in the owner's language, with a manual return to the shop's assets | `docs/ux/pocket-agents-n8n.md` |
-| A real shop journey passes in a browser: 錦汶館 (food industry, zh-HK) turns the weekly switch on, the preference persists, and no mail is enqueued while the pass is off | `e2e/acceptance/pilot-shop-weekly-email.spec.ts` |
+| A local browser rehearsal using a 錦汶館 fixture verifies that the zh-HK weekly preference persists and the closed weekly pass creates zero mail rows | `e2e/acceptance/pilot-shop-weekly-email.spec.ts` |
 | The pilot has **not** launched: no hosted deployment, no owner enrolled, no mail ever sent | Phase 21 report; `launch:check` requires `--origin` |
 | Blocked on other people: Fimmick API execution (no credential or run contract), poster designer (its form never renders), Instagram publishing (no Meta app; `PHASE-20-INSTAGRAM-GRAPH-PLAN.md` records the separate authorization) | same docs |
 | The September audit's blocking items were closed across Phases 1–4 | `IMPLEMENTATION-TRACEABILITY.md`; §4 below |
+
+### Next delivery milestone — the first ten Hong Kong shops
+
+Run P22 and the opening weeks of P23 as one pilot. Start with an unanswered review in the owner’s shop. Follow the journey from verified sign-in through editing, approval and first copy or export. In subsequent weeks, record whether the owner returns to deliver a different task and how much help it takes.
+
+| Deliverable | Acceptance evidence |
+|---|---|
+| A releasable candidate | The release matrix passes on the authorized commit. The hosted check confirms the owner reaches their own shop and a repeated export counts once. |
+| A working weekly pilot | One approved staff email reaches its inbox. Ten eligible Hong Kong owners are enrolled through the existing importer with stable assignments. The first dated decision pack records the cohort and cutoff. |
+| A product decision from the first 30 days | Review deliveries, missing task evidence, time to first delivery, and staff effort alongside the observed sessions. When the same obstacle occurs in at least three of ten sessions, fix that step and verify it with subsequent owners. Otherwise continue collecting observations. |
+
+Allow one to two working weeks from hosting, mail and recruitment authorization to the first hosted readout. Each owner’s 30-day window starts at enrolment. The first ten inform usability and operating cost. G2 uses the first 100 eligible owners who reach day 30. [Pilot measures and decision record](../../ux/owner-weekly-pilot.md#record-the-g2-decision)
 
 ## 2. Gates
 
 | Gate | Question | Pass condition | Evidence artifact |
 |---|---|---|---|
-| **G0 Hosted** | Does it behave the same outside localhost? | Hosted acceptance matrix passes once against a real origin and database, with `0029` applied and readiness green | Hosted acceptance checklist, signed with origin and date; `neon:readiness` output |
-| **G1 Staged mail** | Does one weekly email arrive, correctly? | One Monday send to a staff address, with the runbook queries showing one `sent` row, correct locale, working unsubscribe, and nothing held for the wrong reason | Completed runbook table + the dispatch response |
-| **G2 Pilot decision** | Do owners come back unprompted? | ≥40 of the first 100 matured, independently onboarded HK owners deliver a **different** task ≥168 h after the first, before day 30. Denominator frozen at the first 100 matured; exclusions recorded | `report:pilot` output plus the weekly decision pack |
+| **G0 Hosted** | Does it behave the same outside localhost? | Hosted acceptance matrix passes once against a real origin and database, with migrations through `0031` applied and readiness green | Hosted acceptance checklist, signed with origin and date; `neon:readiness` output |
+| **G1 Staged mail** | Does one weekly email arrive, correctly? | One weekly send from the Monday enqueue window, with a matching provider receipt recorded within the week, one arrival at the approved staff address, correct locale, working unsubscribe, and expected hold outcomes | Completed [staff send record](../../operations/weekly-task-email.md#record-the-staff-send-g1) and dispatch response |
+| **G2 Pilot decision** | Do independently onboarded owners return and deliver another task? | ≥40 of the first 100 matured, independently onboarded HK owners deliver a **different** task ≥168 h after the first, before day 30. Denominator frozen at the first 100 matured; exclusions recorded | `report:pilot` output plus the weekly decision pack |
 | **G3 Scale** | Does it hold at 10×? | 1,000 active owners with no per-owner manual work, budgets green under load, support queue bounded | Load report, budget run, support sample |
 | **G4 Integration** | Can a shop get an image *inside* Kinnso? | One verified provider run: submitted, stored privately, costed, recoverable after failure, bound to an approved version, no duplicate paid submission | Provider run record + cost line + storage audit |
 
@@ -35,14 +47,14 @@ Estimates are engineering days unless stated. “Verify” names the real comman
 
 | ID | Work | Acceptance | Verify | Days |
 |---|---|---|---|---|
-| P22.0 | **Commit the working tree before deploying.** At 23 Nov it held 31 new files (including `0028`/`0029`, the weekly-mail modules and the pack script) and 93 modified paths; a git-based deploy ships only committed files | Clean `git status`; the full gate matrix run on the **commit** | `git status --porcelain` empty; gates on `d2d73130` + `b2e87fb0`, recorded in `PHASE-22-LAUNCH.md` | **done 23 Nov** |
+| P22.0 | **Commit the reviewed tree before deploying.** The 23 Nov consolidation passed its local gates. The 24 Nov working tree passed the unit, PostgreSQL, migration and production checks with migration `0030` and the later pilot fixes. | Clean `git status` and a passing gate matrix on the authorized deployment commit | `git status --porcelain` and the target SHA in the [launch evidence](PHASE-22-LAUNCH.md#current-local-regression-on-the-pilot-working-tree) | Pending for the current tree |
 | P22.1 | Choose the hosted target and database; deploy the committed tree **built with `NEXT_PUBLIC_SITE_URL`/`APP_ORIGIN` set to the deployed origin** and a reachable `NEON_AUTH_BASE_URL` (both proven necessary by the 23 Nov rehearsal) | Origin serves the app; environment variables from `.env.example` reviewed and set | Hosted smoke of sign-in and one owner page; `tests/env-example-parity.test.ts` proves every direct runtime env read is documented (private Blob storage included) | 1–2 |
-| P22.2 | Hosted schema: apply `0029` (and `0028` if absent) through the migration runner; then readiness and missing-columns | `schema:ready` with expected host/database; no missing columns | `neon:readiness`; `db:missing-columns-sql` output against hosted | 0.5 |
-| P22.3 | Hosted acceptance matrix, including the routes Phase 21 changed (cron dispatch, my-mail-preferences, notifications) | Matrix passes once; findings fixed | `docs/audits/acceptance-matrix.md` executed and signed; `launch:check --origin` now proves the cron route and member mail preferences are closed without credentials (13 probes as of 23 Nov) | 1–2 |
+| P22.2 | Hosted schema: apply pending migrations through `0031` with the migration runner, then run readiness and missing-columns checks | `schema:ready` with expected host/database; no missing columns | `neon:readiness`; `db:missing-columns-sql` output against hosted | 0.5 |
+| P22.3 | Hosted acceptance matrix, including the routes Phase 21 changed (cron dispatch, my-mail-preferences, notifications) | Matrix passes once; findings fixed | Sign the [hosted acceptance matrix](../../audits/acceptance-matrix.md) for the candidate. Run `launch:check --origin <origin> --expect-closed-billing` for 14 public probes, including unsigned cron, anonymous mail preferences and closed Growth billing. | 1–2 |
 | P22.4 | Staged mail: approval `2026-11-mail-v3`, provider variables, staff-only allowlist, one Monday observation | One audited send; no widening | Checklist §23 plus `docs/operations/weekly-task-email.md` queries | 0.5 + wait |
 | P22.5 | Documentation correction recorded in §4: point `ARCHITECTURE.md` at `neon/migrations` and the current count | Doc matches the repo | Diff reviewed; link check | **done 23 Nov** |
-| P22.6 | Enrol the first cohort with the CSV importer; arms assigned once | 10 enrolled owners visible, gate query runs | `report:pilot-enroll`; `report:pilot` | 0.5 |
-| P22.7 | Confirm closed-billing presentation and the primary metric still hold | Pricing page shows the honest closed state; metric definition unchanged | Pricing page + commercial suites and `neon-value-report` re-run on the deploy commit (**local half done 23 Nov**; hosted read-through still needs P22.1) | 0.5 |
+| P22.6 | Enrol the first cohort with the CSV importer; arms assigned once | 10 enrolled owners visible, gate query runs | `report:pilot-enroll --preview` shows the CSV line, the proposed outcome, changed fields, arms and G2 enrolment criteria. Then `--apply` and `report:pilot`. Both import modes were verified on disposable PostgreSQL. | 0.5 |
+| P22.7 | Confirm closed-billing presentation and the primary metric still hold | Pricing page shows the honest closed state; metric definition unchanged | Run `launch:check --expect-closed-billing` against the authorized candidate after P22.1. `pilot:local --check` exercises the same pricing probe locally. Repeat the commercial and value-report checks on the deploy commit. | 0.5 |
 
 **Out of scope:** new features, publishing, anything from P26 onward.
 
@@ -54,34 +66,37 @@ Estimates are engineering days unless stated. “Verify” names the real comman
 
 | ID | Work | Acceptance | Verify | Days |
 |---|---|---|---|---|
-| P23.1 | Weekly readout: gate progress, arm comparison, round-trip funnel, exclusions | One readout per week, same definition, dated | `report:pilot` | 0.5 total |
-| P23.2 | Weekly decision pack: one dated file per week with numbers and the query that produced them | A decision is reviewable from the pack alone | `report:pilot --pack <dir>` (**tooling built 23 Nov**; the weekly runs still need the cohort) | 0.5 total |
-| P23.3 | Observe 10 onboarding sessions; log every hesitation; fix only repeatable defects | Defect list with repeat counts; fixes evidenced | `docs/operations/pilot-observation-log.md` (template with the repeat rule); a spec or test per fix | 1–2 |
-| P23.4 | Mail discipline: no widening without a recorded reason; monitor held rows and dead letters | Allowlist changes each have a written reason | Runbook log | ongoing |
-| P23.5 | Correct any deviation from the enrolment contract (arm frozen once set, no re-import moves an owner) | Gate denominator unchanged | Enrolment CLI output + gate query | 0.25 |
+| P23.1 | Weekly readout: named-week activity, cumulative gate progress, arm comparison, round-trip funnel, exclusions | One readout per week, same definition, dated | `report:pilot` | 0.5 total |
+| P23.2 | Weekly decision pack: one dated file per week with numbers and the query that produced them | A decision is reviewable from the pack alone | `report:pilot --pack <dir>` includes the source queries, bind values and an aggregate replay for G2 and named-week activity. It reconciles the selected denominator with the four exclusion counts and breaks out first deliveries without qualifying repeats. Weekly runs still need the cohort. | 0.5 total |
+| P23.3 | Observe 10 enrolled onboarding sessions, record hesitations and fix repeatable defects | Defect list with opportunity and repeat counts, plus verification for each fix | [Observation tally](../../operations/pilot-observation-log.md#after-ten-sessions) and a spec or test per fix. `pilot:local --worksheet-check <file>` checks each record against the current guide before it joins a set, and `pilot:local --worksheet-tally <folder>` fills the reviewed, available, unavailable and unknown columns per set. | 1–2 |
+| P23.4 | Record a reason before widening and monitor holds, dead letters and pending claims | Allowlist changes each have a written reason | [Weekly outbox check](../../operations/check-weekly-task-mail.sql) and [allowlist change record](../../operations/weekly-task-email.md#record-an-allowlist-change) | ongoing |
+| P23.5 | Keep assigned arms and the first 100 matured owners fixed across imports | Re-imports preserve enrolment order and arm. New eligible rows cannot displace the first 100 after maturity. | Enrolment CLI output and gate query. Concurrent-import rehearsal verified locally. | 0.25 |
 
 **Exit:** denominator matured; decision pack completed against G2; decision meeting held.
+
+Use the [acquisition and staff-time summary](../../ux/owner-weekly-pilot.md#acquisition-review-for-the-decision-meeting) to review costs and operator effort alongside the decision pack.
 
 **Needs from you:** recruitment channels, operator hours, the decision meeting date.
 
 ### P24 — Act on the decision (branches, 1–3 weeks)
 
 - **G2 met →** P25 starts with the decision pack attached.
-- **G2 missed →** diagnosis before building: first-task abandonment, time-to-first-delivery, text-only versus photo path, and 5–8 qualitative interviews. Fix one or two causes; do not expand the cohort.
+- **G2 missed →** diagnose before building. Use the decision pack’s breakdowns of owners without a qualifying first delivery or repeat, the time to first qualifying delivery, the photo-backed and text-only caption counts, and 5–8 qualitative interviews. The repeat breakdown separates a single recorded delivery, further deliveries of the same task, and a different task delivered before 168 hours. The timing section shows how many first deliveries left no qualifying slot before day 30. Verify one or two fixes and preserve the original first-100 result at its saved cutoff. Record any proposed follow-up measurement with its own cohort, dates and approval before considering expansion.
 
-**Exit:** a written decision naming the next phase and the evidence for it.
+**Exit:** a written decision naming the next phase and the evidence for it. Use the [G2 decision record and interview prompts](../../ux/owner-weekly-pilot.md#record-the-g2-decision).
 
 ### P25 — Scale readiness: 1,000 owners without heroics (3–4 weeks)
 
 Precondition: G2 met.
+The remaining work is grouped into three shippable slices, with the decisions that gate them named: [P25 slice plan](P25-SLICE-PLAN.md).
 
 | ID | Work | Acceptance | Verify | Days |
 |---|---|---|---|---|
-| P25.1 | Commercial contract at 1,000: allowance enforcement, billing reconciliation, refund/comp paths | No drift between contract, migration literal and UI | `lib/commercial/contract-migration-drift.test.ts`; billing integration tests | 2–3 |
+| P25.1 | Commercial contract at 1,000: allowance enforcement, billing reconciliation, refund/comp paths | No drift between contract, migration literal and UI | `lib/commercial/contract-migration-drift.test.ts`; `ops:check-allowances --host` `--database` and `--period` flag usage rows recorded past the plan allowance and rows whose stored allowance no longer matches the contract, exiting non-zero on attention; refund and comp paths still need a written policy | 2–3 |
 | P25.2 | Teams and multi-location under load: seats, scope enforcement, invite acceptance | Scope violations rejected under concurrent load | Existing integration suites plus a load run | 3–4 |
-| P25.3 | Operations without per-owner work: enrolment automation, scheduled reports, alerting on dead mail and stuck runs | 1,000 owners with no per-owner manual step | Ops runbook dry run | 3–4 |
+| P25.3 | Operations without per-owner work: enrolment automation, scheduled reports, alerting on dead mail and stuck runs | 1,000 owners with no per-owner manual step | `ops:run-health --host` and `--database` read dead mail, retries that used their budget, an outbox that has not moved in 24 hours and open runs past the reaper threshold, exiting non-zero on attention; the ops runbook dry run still needs hosted wiring | 3–4 |
 | P25.4 | Performance: JS budgets, list pagination, index review against real query plans | Budgets and p95 queries within target | `build`; `test:js-budget`; `EXPLAIN ANALYZE` review | 2 |
-| P25.5 | E5 completion check: confirm `CLAUDE.md`'s legacy sections read as historical evidence, not instructions (the `ARCHITECTURE.md` rewrite itself was done on 23 Nov, P22.5) | A new reader is not misdirected | Review against the Neon operating contract | 0.25 |
+| P25.5 | E5 completion check: confirm `CLAUDE.md`'s legacy sections read as historical evidence, not instructions (the `ARCHITECTURE.md` rewrite itself was done on 23 Nov, P22.5) | A new reader is not misdirected | Part B and the Supabase migration section now open with a banner naming the Neon operating contract and the retired steps; `tests/docs-claims.test.ts` fails if either banner disappears or moves below the first phase | 0.25 |
 
 **Exit:** G3 passed.
 
@@ -113,7 +128,7 @@ Precondition: G2 met.
 | E1 offers / promotion workflow | **Closed** | `IMPLEMENTATION-TRACEABILITY.md` P4.1 |
 | E3 (F-30) Fix Pack card without a generator | **Closed** — replaced by the work-packs path; `agent_runs` never written | `IMPLEMENTATION-TRACEABILITY.md` P4.2 |
 | E4 publishing connector | **Built behind a decision**, not started operationally | `PHASE-20-INSTAGRAM-GRAPH-PLAN.md`; DEC-13/DEC-14 |
-| E5 stale `ARCHITECTURE.md` / Supabase prose | **Closed 23 Nov** — the doc was still describing the 2026-09 shared-Supabase design. It now states the Neon Postgres/26-migration reality, Neon Auth, private Vercel Blob, the `sme_app_runtime` + `server_application` isolation, and carries a historical note that `supabase/` is evidence only. Remaining check: confirm `CLAUDE.md`'s legacy sections read as history (they are labelled so by its own contract) | `docs/integration/ARCHITECTURE.md`; plan P22.5 |
+| E5 stale `ARCHITECTURE.md` / Supabase prose | **Closed 23 Nov** — the doc was still describing the 2026-09 shared-Supabase design. It now states the Neon Postgres migration path, Neon Auth, private Vercel Blob, the `sme_app_runtime` + `server_application` isolation, and carries a historical note that `supabase/` is evidence only. Remaining check: confirm `CLAUDE.md`'s legacy sections read as history (they are labelled so by its own contract) | `docs/integration/ARCHITECTURE.md`; plan P22.5 |
 
 ## 5. Risks
 
@@ -150,16 +165,16 @@ Precondition: G2 met.
 | Before any deploy | all of the above plus the hosted acceptance matrix |
 | Mail change | `test:integration` (weekly file), runbook queries on a fixture |
 
-## 8. First ten working days (if approved)
+## 8. First ten working days after hosted work is authorized
 
 | Day | Work |
 |---|---|
 | 1 | P22.0: review and commit the tree, run the gates on the commit; choose hosting and database; deploy the commit |
-| 2 | `0029` applied; readiness and missing-columns green on hosted; hosted acceptance matrix |
+| 2 | Migrations through `0031` applied, readiness and missing-columns green on hosted, hosted acceptance matrix verified |
 | 3 | Provider setup, staff allowlist, one Monday send observed and audited |
 | 4 | Enrol 10 owners; first `report:pilot` from the real database; P22.7 confirmation |
 | 5 | First observed onboarding sessions (log each in `docs/operations/pilot-observation-log.md`); fix the repeatable ones |
-| 6–10 | Cohort continues; weekly readout; defect batch; first decision-pack entry; P22.5 doc correction merged |
+| 6–10 | Cohort continues with the weekly readout, repeatable defect fixes and the first decision-pack entry |
 
 ## 9. Capacity and cost assumptions
 
@@ -196,5 +211,6 @@ Precondition: G2 met.
 | v7 (23 Nov) | Added **P22.0**, a commit gate: the tree holds 31 new files and 93 modified paths, and a git-based deploy would ship only committed content — so the deploy target must be a gated commit, not the directory. Added the observation-log template (`docs/operations/pilot-observation-log.md`) P23.3 needed, with a repeat rule that keeps single observations from becoming fixes, and moved it into the opening ten days. |
 | v8 (23 Nov) | P22.0 closed: committed the tree as `d2d73130` (125 files after a clean `git status`) and fixed a real time bomb the gate exposed — the weekly-mail integration fixture hard-coded a week whose Monday had passed, so its rows were already expired; `b2e87fb0` derives week and expiry from the clock. Gates on the committed content: typecheck, lint, build, `db:verify`, 599 files / 7,354 tests with a 25s budget (the default 5s run's four failures were load-only and pass in isolation), and 66 files / 688 integration tests. Evidence: `PHASE-22-LAUNCH.md`. |
 | v9 (23 Nov) | G0 rehearsed before paying for a hosted origin: 13 public probes ran **13/13** against the full acceptance environment (real Next server, fixture identity, owned Postgres), and 10/13 against a bare `next start` of the production build. The three gaps were configuration, and two are now P22.1 requirements: build with `NEXT_PUBLIC_SITE_URL`/`APP_ORIGIN` set to the deployed origin, and point `NEON_AUTH_BASE_URL` at a reachable Auth endpoint (the mail-preference probe doubles as an Auth reachability check). Evidence: `PHASE-22-LAUNCH.md`. |
-| v10 (23 Nov) | P22.7 local half: on the deploy commit, 71 pricing/commercial/metric unit tests and 13 
-eon-value-report integration tests pass — closed billing is presented honestly on the Growth card, the allowance line reads the contract, the migration's lite literal still agrees with it, and the primary metric keeps its definition. The hosted read-through remains with P22.1. |
+| v10 (23 Nov) | P22.7 local half: 71 pricing, commercial and metric unit tests and 13 Neon value-report integration tests passed on the deploy commit. The Growth card shows closed billing, the allowance matches the contract and the primary metric keeps its definition. The hosted read-through remains with P22.1. |
+| v11 (24 Nov) | The next milestone is a local session with a consenting shop owner. The facilitator can check the machine before the session with `pilot:local --preflight`. |
+| v12 (24 Nov) | Migration `0030` records when new mail assignments take effect. Reports keep earlier mail and unknown assignment timing visible outside arm totals. |

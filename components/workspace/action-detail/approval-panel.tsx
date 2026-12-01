@@ -1,4 +1,5 @@
 import Link from "next/link"
+import { useEffect, useId, useRef, useState, type Ref } from "react"
 import { Copy, Download, LoaderCircle } from "lucide-react"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog"
 import { Label } from "@/components/ui/label"
@@ -18,22 +19,61 @@ import type { ActionEditor } from "./use-action-editor"
 
 /** Both page and sticky controls open this single exact-version confirmation. */
 export function ConfirmVersionDialog({ ed }: { ed: ActionEditor }) {
-  const { ac, action, locale, versionName, confirmOpen, setConfirmOpen, approveDraft, canApproveCurrent } = ed
-  return <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}><DialogContent><DialogHeader>
-    <DialogTitle>{ac.approval.dialogTitle}</DialogTitle><DialogDescription>{fill(ac.approval.dialogBody, { version: versionName })}</DialogDescription>
-    </DialogHeader><p>{resolveText(action.title, locale)}</p><DialogFooter>
-    <DialogClose asChild><Button variant="outline">{ac.approval.keepReviewing}</Button></DialogClose>
-    <DialogClose asChild><Button disabled={!canApproveCurrent} onClick={() => void approveDraft()}>{fill(ac.approval.approve, { version: versionName })}</Button></DialogClose>
-  </DialogFooter></DialogContent></Dialog>
+  const { ac, action, locale, confirmationVersion, confirmPhase, setConfirmPhase, confirmTriggerRef, approveDraft, canApproveCurrent, interruptedApprovalId } = ed
+  const titleRef = useRef<HTMLHeadingElement>(null)
+  const selectedVersionId = ed.selectedVersion?.id
+  useEffect(() => {
+    if (confirmPhase !== "closed" || !canApproveCurrent || interruptedApprovalId !== selectedVersionId) return
+    const trigger = confirmTriggerRef.current
+    if (trigger?.isConnected && !trigger.disabled && trigger.ownerDocument.activeElement === trigger.ownerDocument.body) trigger.focus()
+  }, [canApproveCurrent, confirmPhase, confirmTriggerRef, interruptedApprovalId, selectedVersionId])
+  if (!confirmationVersion) return null
+  const versionName = ed.versionLabel(confirmationVersion.number)
+  const versionChanged = confirmationVersion.id !== ed.selectedVersion?.id || confirmationVersion.id !== ed.versions[0]?.id
+  return (
+    <Dialog open={confirmPhase === "open"} onOpenChange={open => setConfirmPhase(open ? "open" : "closing")}>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain"
+        onOpenAutoFocus={event => {
+          const title = titleRef.current
+          if (!title) return
+          // Keep the version details in view before focus moves to the actions.
+          event.preventDefault()
+          title.focus()
+        }}
+        onCloseAutoFocus={event => {
+          event.preventDefault()
+          const trigger = confirmTriggerRef.current
+          if (trigger?.isConnected && !trigger.disabled && trigger.ownerDocument.activeElement === trigger.ownerDocument.body) trigger.focus()
+          setConfirmPhase(phase => phase === "closing" ? "closed" : phase)
+        }}>
+        <DialogHeader>
+          <DialogTitle ref={titleRef} tabIndex={-1}>{ac.approval.dialogTitle}</DialogTitle>
+          <DialogDescription>{fill(ac.approval.dialogBody, { version: versionName })}</DialogDescription>
+        </DialogHeader>
+        <p>{resolveText(action.title, locale)}</p>
+        {versionChanged && <p role="alert" className="text-sm text-destructive">{ac.approval.versionChanged}</p>}
+        <DialogFooter>
+          <DialogClose asChild><Button variant="outline">{ac.approval.keepReviewing}</Button></DialogClose>
+          <DialogClose asChild><Button disabled={!canApproveCurrent || versionChanged} onClick={() => void approveDraft(confirmationVersion.id)}>{fill(ac.approval.approve, { version: versionName })}</Button></DialogClose>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
 }
 
-export function StepPrimary({ ed }: { ed: ActionEditor }) {
+export function StepPrimary({ ed, copyButtonRef }: { ed: ActionEditor; copyButtonRef?: Ref<HTMLButtonElement> }) {
   const step = editorStep(ed)
   if (ed.effectiveRole === "viewer") return <Button disabled>{copy[ed.locale].shell.access.askOwnerAction}</Button>
-  if (step === 2) return <Button disabled={!ed.canDeliver} onClick={() => void ed.deliver("copy")}><Copy /> {ed.ac.delivery.copyText}</Button>
-  if (step === 1) return <Button disabled={!ed.canApproveCurrent} onClick={() => ed.setConfirmOpen(true)}>{fill(ed.ac.approval.approve, { version: ed.versionName })}</Button>
+  if (step === 2) return <Button ref={copyButtonRef} disabled={!ed.canDeliver && ed.busy !== "copy"}
+    aria-disabled={ed.busy === "copy" || undefined} className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
+    aria-describedby={ed.copyInterrupted && ed.activeTab === "draft" ? "copy-interrupted" : undefined}
+    onClick={event => void ed.deliver("copy", event.currentTarget)}><Copy /> {ed.ac.delivery.copyText}</Button>
+  if (step === 1) return <Button disabled={!ed.canApproveCurrent} onClick={event => ed.openConfirm(event.currentTarget)}>{fill(ed.ac.approval.approve, { version: ed.versionName })}</Button>
+  if (ed.changingCaptionPhoto) return null
   return ed.dirty
-    ? <Button disabled={!ed.canEdit} onClick={() => void ed.saveDraft()}>{ed.ac.editor.saveManual}</Button>
+    ? <Button disabled={!ed.canEdit && ed.busy !== "save"} aria-disabled={ed.busy === "save" || undefined}
+        className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
+        onClick={event => void ed.saveDraft(event.currentTarget)}>{ed.ac.editor.saveManual}</Button>
     : <Button disabled={!ed.canGenerate || ed.showInputForm} onClick={() => void ed.generate()}>{ed.selectedVersion ? ed.ac.editor.regenerate : ed.ac.editor.generate}</Button>
 }
 
@@ -46,8 +86,45 @@ function reviewLine(review: { rating: number | null; excerpt: string }, ratingOn
 }
 
 export function ApprovalPanel({ ed }: { ed: ActionEditor }) {
-  const { ac, canApprove, dirty, selectedVersion, setEditingVersionId, publishPanel, instagramPublishPanel, locale, allowanceBlocked, base, versionName } = ed
+  const { ac, canApprove, dirty, editSelectedVersion, selectedVersion, publishPanel, instagramPublishPanel, locale, allowanceBlocked, base, versionName } = ed
+  const { canDeliver, clipboardFailed, confirmPhase, confirmTriggerRef, copyAfterApprovalRef, downloadAfterCopyRef, reviewAfterSaveRef } = ed
+  const reviewHeadingRef = useRef<HTMLHeadingElement>(null)
+  const copyButtonRef = useRef<HTMLButtonElement>(null)
+  const downloadButtonRef = useRef<HTMLButtonElement>(null)
   const step = editorStep(ed)
+  const versionId = selectedVersion?.id
+  useEffect(() => {
+    const heading = reviewHeadingRef.current
+    const request = reviewAfterSaveRef.current
+    if (!canApprove || !heading || !request || request.versionId !== versionId) return
+    reviewAfterSaveRef.current = null
+    const { activeElement, body } = heading.ownerDocument
+    if (activeElement === body || activeElement === request.trigger) {
+      heading.scrollIntoView?.({ block: "center" })
+      heading.focus({ preventScroll: true })
+    }
+  }, [canApprove, reviewAfterSaveRef, step, versionId])
+  useEffect(() => {
+    const button = copyButtonRef.current
+    if (confirmPhase !== "closed" || !canDeliver || !button || !versionId || copyAfterApprovalRef.current !== versionId) return
+    copyAfterApprovalRef.current = null
+    const { activeElement, body } = button.ownerDocument
+    if (activeElement === body || activeElement === confirmTriggerRef.current) {
+      button.scrollIntoView({ block: "center" })
+      button.focus({ preventScroll: true })
+    }
+  }, [canDeliver, confirmPhase, confirmTriggerRef, copyAfterApprovalRef, step, versionId])
+  useEffect(() => {
+    const button = downloadButtonRef.current
+    const request = downloadAfterCopyRef.current
+    if (!canDeliver || !clipboardFailed || !button || !request || request.versionId !== versionId) return
+    downloadAfterCopyRef.current = null
+    const { activeElement, body } = button.ownerDocument
+    if (activeElement === body || activeElement === request.trigger) {
+      button.scrollIntoView?.({ block: "center" })
+      button.focus({ preventScroll: true })
+    }
+  }, [canDeliver, clipboardFailed, downloadAfterCopyRef, step, versionId])
   if (ed.checklistSteps || step === 0) return null
   const isReview = ed.action.templateKey === "review-response"
   // The selection is mutable task input, not evidence bound to this version.
@@ -65,7 +142,9 @@ export function ApprovalPanel({ ed }: { ed: ActionEditor }) {
   const connectedGoogle = publishPanel?.enabled && publishPanel.connectionActive
   const connectedInstagram = instagramPublishPanel?.enabled && instagramPublishPanel.connectionActive
   return <div className="approval-panel"><SectionCard className={step === 2 ? "delivery-card" : undefined}>
+    {step === 1 && versionId === ed.interruptedApprovalId && <p role="alert" className="text-sm text-destructive">{fill(ac.approval.interrupted, { version: versionName })}</p>}
     {step === 1 ? <ReviewSheet
+      headingRef={reviewHeadingRef}
       eyebrow={ac.approval.eyebrow}
       title={resolveText(ed.action.title, locale)}
       versionName={versionName}
@@ -76,9 +155,7 @@ export function ApprovalPanel({ ed }: { ed: ActionEditor }) {
       note={`${ac.approval.safeDecision} · ${ac.approval.scope}`}
       footer={<>
         <StepPrimary ed={ed} />
-        <Button variant="outline" disabled={!canApprove || dirty} onClick={() => {
-          if (selectedVersion) setEditingVersionId(selectedVersion.id)
-        }}>{ac.approval.editDraft}</Button>
+        <Button variant="outline" disabled={!canApprove || dirty} onClick={event => editSelectedVersion(event.currentTarget)}>{ac.approval.editDraft}</Button>
         <details className="review-sheet-decision">
           <summary>{ac.approval.requestChanges}</summary>
           <Button variant="ghost" disabled={!canApprove || dirty || ed.approval === "changes_requested"} onClick={() => void ed.setDecision("changes_requested")}>{ac.approval.recordChanges}</Button>
@@ -91,7 +168,10 @@ export function ApprovalPanel({ ed }: { ed: ActionEditor }) {
           ? copy[locale].workspace.instagramPublish.deliveryIntro
           : ac.delivery.noConnector}</p>
       {allowanceBlocked && <div role="alert"><strong>{ac.delivery.allowanceTitle}</strong><p>{ac.delivery.allowanceBody}</p><Link href={`${base}/settings/plan`}>{ac.delivery.billing}</Link></div>}
-      <StepPrimary ed={ed} />
+      <StepPrimary ed={ed} copyButtonRef={copyButtonRef} />
+      {ed.copyInterrupted && <p id="copy-interrupted" role="alert" className="text-sm text-destructive">{fill(ac.delivery.copyInterrupted, { version: versionName })}</p>}
+      {ed.clipboardCopied && <p>{fill(ac.delivery.copyConfirmed, { version: versionName })}</p>}
+      {clipboardFailed && <DownloadVersionButton ed={ed} label={ac.delivery.exportApproved} ref={downloadButtonRef} />}
       <PublishControls ed={ed} />
     </>}
   </SectionCard></div>
@@ -104,11 +184,37 @@ export function VersionDetails({ ed }: { ed: ActionEditor }) {
     <p className="action-detail-badges">{resolveText(ed.action.displayPhase, ed.locale)} · {priorityLabel(ed.action.priority, ed.locale)}</p>
     <CapabilityBadge value={ed.action.capability} context="action" />
     {ed.selectedVersion && <div className="approved-state version-approval-record"><strong>{ed.isApprovedCurrent ? fill(ac.approval.approvedTitle, { version: ed.versionName }) : ed.approvalText(ed.approval)}</strong><span>{formatDateTime(ed.selectedVersion.approved_at, ed.locale, ed.timezone)}{ed.selectedVersion.reviewer_comment ? ` · ${ed.selectedVersion.reviewer_comment}` : ""}</span></div>}
-    {ed.isApprovedCurrent && ed.selectedVersion && <Button variant="ghost" disabled={!ed.canEdit} onClick={() => ed.setEditingVersionId(ed.selectedVersion!.id)}>{ac.ownerSteps.edit}</Button>}
+    {ed.isApprovedCurrent && ed.selectedVersion && (ed.activeTab !== "draft" || ed.editingVersionId !== ed.selectedVersion.id) && <Button variant="ghost" disabled={!ed.canEdit} onClick={event => ed.editSelectedVersion(event.currentTarget)}>{ac.ownerSteps.edit}</Button>}
     {editorStep(ed) !== 2 && ed.selectedVersion && ed.publishPanel?.deliveries.some((row) => row.versionId === ed.selectedVersion!.id) && <PublishControls ed={ed} />}
     {ed.selectedVersion && !ed.isApprovedCurrent && <div className="field-stack"><Label htmlFor="reviewer-comment">{ac.approval.comment}</Label><Textarea id="reviewer-comment" value={ed.comment} onChange={(event) => ed.setComment(event.target.value)} disabled={!ed.canApprove} rows={3} /></div>}
     {ed.selectedVersion && !ed.isApprovedCurrent && <details><summary>{ac.approval.requestChanges}</summary><Button disabled={!ed.canApprove || ed.dirty || ed.approval === "changes_requested"} onClick={() => void ed.setDecision("changes_requested")}>{ac.approval.recordChanges}</Button><details><summary>{ac.approval.reject}</summary><AlertDialog><AlertDialogTrigger asChild><Button variant="ghost" disabled={!ed.canApprove || ed.dirty || ed.approval === "rejected"}>{ac.approval.reject}</Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{ac.approval.rejectTitle}</AlertDialogTitle><AlertDialogDescription>{ac.approval.rejectBody}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{ac.approval.cancel}</AlertDialogCancel><AlertDialogAction onClick={() => void ed.setDecision("rejected")}>{ac.approval.rejectVersion}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog></details></details>}
-    {ed.isApprovedCurrent && <Button variant="outline" disabled={!ed.canDeliver} onClick={() => void ed.deliver("export")}>{ed.busy === "export" ? <LoaderCircle /> : <Download />} {ed.exported ? ac.delivery.exportAgain : ac.delivery.exportApproved}</Button>}
+    {ed.isApprovedCurrent && (
+      <DownloadVersionButton ed={ed} label={ed.exported ? ac.delivery.exportAgain : ac.delivery.exportApproved} />
+    )}
+  </>
+}
+
+function DownloadVersionButton({ ed, label, ref }: { ed: ActionEditor; label: string; ref?: Ref<HTMLButtonElement> }) {
+  const errorId = useId()
+  const [interruptedVersionId, setInterruptedVersionId] = useState<string | null>(null)
+  const versionId = ed.selectedVersion?.id
+  const interrupted = interruptedVersionId === versionId
+  const pending = ed.busy === "export"
+
+  async function download() {
+    if (!ed.canDeliver || !versionId) return
+    const result = await ed.deliver("export")
+    if (result === "download-interrupted") setInterruptedVersionId(versionId)
+    if (result === "download-started") setInterruptedVersionId(null)
+  }
+
+  return <>
+    <Button ref={ref} variant="outline" disabled={!ed.canDeliver && !pending}
+      aria-disabled={pending || undefined} aria-describedby={interrupted ? errorId : undefined}
+      className="aria-disabled:pointer-events-none aria-disabled:opacity-50" onClick={() => void download()}>
+      {pending ? <LoaderCircle /> : <Download />} {label}
+    </Button>
+    {interrupted && <p id={errorId} role="alert" className="text-sm text-destructive">{fill(ed.ac.delivery.downloadInterrupted, { version: ed.versionName })}</p>}
   </>
 }
 

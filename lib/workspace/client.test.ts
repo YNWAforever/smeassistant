@@ -98,12 +98,14 @@ describe("mutation helpers", () => {
   it("uploads assets as multipart and patches rights as JSON", async () => {
     fetchMock.mockResolvedValue(reply(201, { assetId: "as1", signedUrl: "https://signed" }));
     const file = new File([new Uint8Array([1, 2, 3])], "lunch.jpg", { type: "image/jpeg" });
-    const upload = await uploadAsset("ws", { file, kind: "image", location_id: "loc", alt_text: "Lunch set" });
+    const uploadKey = "36ad2974-5b2d-41c3-9e9b-2baae1894068";
+    const upload = await uploadAsset("ws", { file, kind: "image", location_id: "loc", alt_text: "Lunch set", upload_key: uploadKey });
     expect(upload).toEqual({ ok: true, data: { assetId: "as1", signedUrl: "https://signed" } });
     const form = lastCall().init.body as FormData;
     expect(form).toBeInstanceOf(FormData);
     expect(form.get("kind")).toBe("image");
     expect(form.get("location_id")).toBe("loc");
+    expect(form.get("upload_key")).toBe(uploadKey);
     expect((form.get("file") as File).name).toBe("lunch.jpg");
 
     fetchMock.mockResolvedValue(reply(200, { ok: true, rights_status: "approved", rights_confirmed_at: "2026-09-03T00:00:00Z" }));

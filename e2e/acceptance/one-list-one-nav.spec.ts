@@ -83,6 +83,10 @@ for (const item of [
     await expect(visualTools.getByRole("link").nth(0)).toHaveAttribute("href", `https://aip.fimmick.com/${portal}/agents/ai-image-editor-PRO-multi-photo`);
     const upload = visualTools.getByRole("link").nth(1);
     await upload.click();
+    await expect(page).toHaveURL(`${environment.app}${base}/business/assets?upload=photo&location=primary`);
+    await expect(page.getByRole("dialog").locator("#asset-file")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page).toHaveURL(`${environment.app}${base}/business/assets?location=primary`);
     await page.goBack();
     await expect(page.locator(".goal-card:visible")).toHaveCount(3);

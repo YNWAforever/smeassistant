@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceContext } from "@/lib/workspace/queries";
 import { buildActionOverview, type ActionRow } from "@/lib/workspace/overview";
 import type { ActionListScope, ActionListProjection } from "@/lib/repositories/action-list";
+import { objectiveDedupeKey } from "@/lib/workspace/objective-key";
 
 type Row = Record<string, unknown>;
 
@@ -482,12 +483,43 @@ describe("page repository boundaries", () => {
   });
 
   it("shows the selected asset's rights status for an asset-requiring template, sourced from the same row socialAssetSatisfied checks", async () => {
-    state.actions = [actionRow({ id: "a2", template_key: "social-post", provided_inputs: { asset_id: "asset-1" } })];
-    state.asset = { filename: "storefront.jpg", rights_status: "approved" };
+    state.actions = [actionRow({ id: "a2", template_key: "social-post", provided_inputs: { asset_id: "asset-1", alt_text: "Shop entrance beside a blue sign" } })];
+    state.asset = { filename: "storefront.jpg", rights_status: "approved", kind: "image", location_id: "loc-1" };
     const detail = await getAction(ctx, "a2");
     const assetRow = detail?.businessContext.find((row) => row.key === "asset_rights");
     expect(assetsMock.get).toHaveBeenCalledWith("ws-1", "asset-1");
     expect(assetRow?.value.en).toBe("storefront.jpg · Approved");
+    expect(detail?.savedCaptionSource).toEqual({
+      kind: "photo", id: "asset-1", filename: "storefront.jpg", description: "Shop entrance beside a blue sign",
+    });
+    state.asset = { ...state.asset, location_id: "loc-2" };
+    expect(await getAction(ctx, "a2")).toMatchObject({ captionPhotoUnavailable: true, savedCaptionSource: undefined });
+    state.asset = { ...state.asset, location_id: "loc-1", rights_status: "rejected" };
+    expect(await getAction(ctx, "a2")).toMatchObject({ captionPhotoUnavailable: true, savedCaptionSource: undefined });
+  });
+
+  it("restores a pending caption photo for editors and uses a later saved selection first", async () => {
+    const photoId = "9e1dc200-a57b-40dc-910f-922ea55464e0";
+    const row = actionRow({ id: "a2", template_key: "social-post", source: "owner_objective",
+      dedupe_key: objectiveDedupeKey("ws-1", "loc-1", "social-post", "Share lunch", photoId) });
+    state.actions = [row];
+    state.asset = { filename: "lunch.jpg", rights_status: "approved", kind: "image", location_id: "loc-1", alt_text: "Chicken and rice" };
+    expect(await getAction(ctx, "a2")).toMatchObject({ savedCaptionSource: {
+      kind: "photo", id: photoId, filename: "lunch.jpg", description: "Chicken and rice",
+    } });
+
+    assetsMock.get.mockClear();
+    const viewer = { ...ctx, membership: { ...ctx.membership, role: "viewer" as const } };
+    const otherBranch = { ...ctx, membership: { ...ctx.membership, role: "manager" as const, locationScope: ["loc-2"] } };
+    for (const reader of [viewer, otherBranch]) {
+      expect((await getAction(reader, "a2"))?.savedCaptionSource).toBeUndefined();
+    }
+    expect(assetsMock.get).not.toHaveBeenCalled();
+
+    state.actions = [{ ...row, provided_inputs: { asset_id: "other-photo", alt_text: "Owner's revision" } }];
+    expect(await getAction(ctx, "a2")).toMatchObject({ savedCaptionSource: { id: "other-photo", description: "Owner's revision" } });
+    state.actions = [{ ...row, provided_inputs: { text_only: true } }];
+    expect(await getAction(ctx, "a2")).toMatchObject({ savedCaptionSource: { kind: "text_only" } });
   });
 
   it("says no asset is selected yet rather than silently omitting the row", async () => {
@@ -502,6 +534,7 @@ describe("page repository boundaries", () => {
     const detail = await getAction(ctx, "a2");
     const assetRow = detail?.businessContext.find((row) => row.key === "asset_rights");
     expect(assetRow?.value.en).toBe("Text-only post; no asset attached");
+    expect(detail?.savedCaptionSource).toEqual({ kind: "text_only" });
   });
 
   describe("faqQuestions (P2.3 item 11)", () => {

@@ -139,17 +139,18 @@ export function retractApplied(actionId: string): Promise<ClientResult<RetractAp
   return request(`/api/actions/${encodeURIComponent(actionId)}/applied`, { method: "DELETE", headers: JSON_HEADERS });
 }
 
-export function createObjectiveAction(body: { workspace_id: string; template_key: TemplateKey; location_id?: string | null; objective: string; inputs?: Record<string, unknown>; run?: boolean }): Promise<ClientResult<CreateObjectiveActionResult>> {
+export function createObjectiveAction(body: { workspace_id: string; template_key: TemplateKey; location_id?: string | null; objective: string; inputs?: Record<string, unknown>; run?: boolean; caption_photo_id?: string }): Promise<ClientResult<CreateObjectiveActionResult>> {
   return post("/api/actions", body);
 }
 
-export function uploadAsset(workspaceId: string, input: { file: File | Blob; kind: "image" | "document" | "menu"; location_id?: string | null; alt_text?: string; filename?: string }): Promise<ClientResult<UploadAssetResult>> {
+export function uploadAsset(workspaceId: string, input: { file: File | Blob; kind: "image" | "document" | "menu"; location_id?: string | null; alt_text?: string; filename?: string; upload_key?: string }): Promise<ClientResult<UploadAssetResult>> {
   const form = new FormData();
   const filename = input.filename ?? (input.file instanceof File ? input.file.name : "asset");
   form.set("file", input.file, filename);
   form.set("kind", input.kind);
   if (input.location_id) form.set("location_id", input.location_id);
   if (input.alt_text) form.set("alt_text", input.alt_text);
+  if (input.upload_key) form.set("upload_key", input.upload_key);
   return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/assets`, { method: "POST", body: form });
 }
 
@@ -158,7 +159,7 @@ export function markNotificationsRead(workspaceId: string, ids?: string[]): Prom
   return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/notifications`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(ids ? { ids } : {}) });
 }
 
-export function setAssetRights(workspaceId: string, assetId: string, body: { rights_status: "approved" | "rejected"; alt_text?: string }): Promise<ClientResult<SetAssetRightsResult>> {
+export function setAssetRights(workspaceId: string, assetId: string, body: { rights_status: "approved" | "rejected"; alt_text?: string; decision_key?: string }): Promise<ClientResult<SetAssetRightsResult>> {
   return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(assetId)}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body) });
 }
 

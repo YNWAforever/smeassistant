@@ -1,7 +1,7 @@
 "use client"
 
 import { useRouter } from "next/navigation"
-import { useState } from "react"
+import { useId, useRef, useState } from "react"
 import Link from "next/link"
 import { Check, LoaderCircle } from "lucide-react"
 import { toast } from "sonner"
@@ -19,6 +19,7 @@ import { markNotificationsRead, saveMyMailPreferences, saveNotificationPreferenc
 
 export type EmailPreferences = { rescanComplete: boolean; regressionAlert: boolean; monthlyDigest: boolean }
 export type MyEmailPreferences = { rescanComplete: boolean; regressionAlert: boolean; weeklyTask: boolean }
+const memberPreferenceKeys = ["rescanComplete", "regressionAlert", "weeklyTask"] as const
 
 /**
  * The workspace's "allow these emails" gates (docs/superpowers/specs/2026-
@@ -78,7 +79,7 @@ export function WorkspaceMailSwitchesForm({ locale, workspaceId, initial, disabl
 }
 
 /**
- * Any member's own two mail opt-ins (docs/superpowers/specs/2026-09-27-
+ * Any member's own mail opt-ins (docs/superpowers/specs/2026-09-27-
  * mail-outbox-design.md §6): PATCHes /my-mail-preferences with the current
  * page locale on every save, whatever role the caller holds -- the workspace
  * gate above decides whether the *kind* may be mailed at all; this decides
@@ -92,22 +93,35 @@ export function MyMailPreferencesForm({ locale, workspaceId, initial, workspaceG
   const [prefs, setPrefs] = useState(initial)
   const [saved, setSaved] = useState(initial)
   const [busy, setBusy] = useState(false)
-  const dirty = prefs.rescanComplete !== saved.rescanComplete || prefs.regressionAlert !== saved.regressionAlert || prefs.weeklyTask !== saved.weeklyTask
+  const pending = useRef(false)
+  const statusId = useId()
+  const [uncertainKeys, setUncertainKeys] = useState<Array<keyof MyEmailPreferences>>([])
+  const [feedback, setFeedback] = useState<{ kind: "error" | "success"; text: string } | null>(null)
+  // A lost response may have changed the server value even if the owner now switches back.
+  const changedKeys = memberPreferenceKeys.filter(key => prefs[key] !== saved[key] || uncertainKeys.includes(key))
+  const dirty = changedKeys.length > 0
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!dirty || busy) return
+    if (!dirty || pending.current) return
+    pending.current = true
     setBusy(true)
-    const result = await saveMyMailPreferences(workspaceId, {
-      ...(prefs.rescanComplete !== saved.rescanComplete ? { rescanComplete: prefs.rescanComplete } : {}),
-      ...(prefs.regressionAlert !== saved.regressionAlert ? { regressionAlert: prefs.regressionAlert } : {}),
-      ...(prefs.weeklyTask !== saved.weeklyTask ? { weeklyTask: prefs.weeklyTask } : {}),
-      locale,
-    })
+    const patch: Partial<MyEmailPreferences> = {}
+    for (const key of changedKeys) patch[key] = prefs[key]
+    const result = await saveMyMailPreferences(workspaceId, { ...patch, locale })
+    pending.current = false
     setBusy(false)
-    if (!result.ok) { toast.error(result.error === "offline" || result.error === "network" ? c.network : c.failed); return }
+    if (!result.ok || result.data?.ok !== true) {
+      const uncertain = result.ok || result.error === "network" || result.status >= 500
+      if (uncertain) setUncertainKeys(changedKeys)
+      setFeedback({ kind: "error", text: uncertain || uncertainKeys.length
+        ? t(locale, "mail.preferencesUnconfirmed")
+        : result.error === "offline" ? c.network : c.failed })
+      return
+    }
     setSaved(prefs)
-    toast.success(c.saved)
+    setUncertainKeys([])
+    setFeedback({ kind: "success", text: c.saved })
     router.refresh()
   }
 
@@ -121,7 +135,10 @@ export function MyMailPreferencesForm({ locale, workspaceId, initial, workspaceG
       <div className="switch-list">
         {rows.map((row) => (
           <Label key={row.id} htmlFor={row.id}>
-            <Switch id={row.id} checked={prefs[row.key]} disabled={busy} onCheckedChange={(checked) => setPrefs((current) => ({ ...current, [row.key]: checked }))} />
+            <Switch id={row.id} checked={prefs[row.key]} disabled={busy} onCheckedChange={checked => {
+              setPrefs(current => ({ ...current, [row.key]: checked }))
+              setFeedback(current => current?.kind === "success" ? null : current)
+            }} />
             <span>
               <strong>{row.title}</strong>
               {/* The weekly task email is the member's own choice; no workspace gate applies. */}
@@ -133,7 +150,13 @@ export function MyMailPreferencesForm({ locale, workspaceId, initial, workspaceG
         ))}
       </div>
       <div className="plan-actions">
-        <Button type="submit" disabled={!dirty || busy}>{busy ? <LoaderCircle className="animate-spin" /> : <Check />} {c.save}</Button>
+        <Button type="submit" disabled={!dirty} aria-disabled={busy || undefined}
+          aria-describedby={feedback ? statusId : undefined}
+          className="aria-disabled:pointer-events-none aria-disabled:opacity-50">
+          {busy ? <LoaderCircle className="animate-spin" /> : <Check />} {c.save}
+        </Button>
+        {feedback && <p id={statusId} role={feedback.kind === "error" ? "alert" : "status"}
+          className={feedback.kind === "error" ? "text-sm text-destructive" : "text-sm"}>{feedback.text}</p>}
       </div>
     </form>
   )

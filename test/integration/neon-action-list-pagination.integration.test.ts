@@ -187,6 +187,46 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("bounded action list SQL (T
     await expect(listActions(ctx, { cursor: Buffer.from(JSON.stringify(impossible)).toString("base64url") })).rejects.toThrow("invalid_action_cursor");
   });
 
+  it("matches saved owner objectives with the same scope for rows and counts", async () => {
+    const { scope } = await seed(0);
+    const { rows: locations } = await runtime.query(
+      "INSERT INTO locations(workspace_id,slug,name) VALUES($1,'main','Main'),($1,'branch','Branch') RETURNING id,slug",
+      [scope.workspaceId],
+    );
+    const main = locations.find(location => location.slug === "main")!.id;
+    const branch = locations.find(location => location.slug === "branch")!.id;
+    const foreign = (await runtime.query(
+      "INSERT INTO workspaces(slug,market,timezone) VALUES('foreign-objective','hk','UTC') RETURNING id",
+    )).rows[0].id;
+    const { rows: actions } = await runtime.query<{ id: string; dedupe_key: string }>(`INSERT INTO actions(workspace_id,location_id,template_key,source,source_finding_keys,title,summary,evidence,priority,priority_score,priority_factors,effort_minutes,capability,dedupe_key)
+      SELECT workspace_id,location_id,'social-post',source,finding_keys,'{"en":"Write an Instagram caption"}','{}',
+        jsonb_build_object('source','Owner objective','factType','Recommended','detail',jsonb_build_object('en',objective,'zh-HK',objective)),
+        'medium',50,'[]',5,'Live',id
+      FROM (VALUES
+        ($1::uuid,$2::uuid,'main','owner_objective','{}'::text[],$5::text),
+        ($1,$2,'other-objective','owner_objective','{}','今日介紹晚市雞飯'),
+        ($1,$3,'branch','owner_objective','{}',$5),
+        ($4,NULL,'other-workspace','owner_objective','{}',$5),
+        ($1,$2,'refreshed-finding','owner_objective',ARRAY['gbp.owner_response_low'],$5),
+        ($1,$2,'system','system','{}',$5)
+      ) AS entries(workspace_id,location_id,id,source,finding_keys,objective)
+      RETURNING actions.id,dedupe_key`,
+      [scope.workspaceId, main, branch, foreign, "下星期介紹午市 100%_Special"],
+    );
+
+    const repository = actionListRepository(runtime);
+    const search = async (filtered: ActionListScope, expected: string[]) => {
+      const [page, counts] = await Promise.all([repository.page(filtered, "all", 25, null), repository.counts(filtered)]);
+      expect(page.map(row => row.id).sort()).toEqual(expected.map(key => actions.find(action => action.dedupe_key === key)!.id).sort());
+      expect(counts.all).toBe(expected.length);
+    };
+    const searchScope = { ...scope, q: "午市 100%_special" };
+    await search({ ...searchScope, locationId: main }, ["main"]);
+    await search({ ...searchScope, allowedLocationIds: [main] }, ["main"]);
+    await search(searchScope, ["branch", "main"]);
+    await search({ ...searchScope, q: "午市 100xxspecial" }, []);
+  });
+
   it("searches visible fields literally, filters assignee and resolves due dates in IANA zones", async () => {
     const { scope } = await seed(4); const repository = actionListRepository(runtime);
     const ids = (await runtime.query("SELECT id FROM actions WHERE workspace_id=$1 ORDER BY id", [scope.workspaceId])).rows.map(r => r.id);

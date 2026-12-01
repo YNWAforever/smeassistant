@@ -3,6 +3,7 @@ import { beforeAll, afterAll, beforeEach, describe, expect, it, vi } from "vites
 import { applyMigrations } from "../../scripts/neon/migrations";
 import { startNeonDatabaseFixture, type NeonDatabaseFixture } from "./neon-database";
 import { resolveApplicationUser } from "../../lib/identity/users";
+import { bindPendingMembership } from "../../lib/workspace/callback-queries";
 import { completeWorkspaceClaim } from "../../lib/workspace/claim";
 import { claimsRepository as claims, claimCompletionStore } from "../../lib/repositories/claims";
 import { membershipRepository as members } from "../../lib/repositories/membership";
@@ -46,6 +47,19 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon membership boundaries
   expect((await members.accepted(user.id,a))?.role).toBe("manager");
   expect((await members.accepted(user.id,a))?.location_scope).toEqual(locationScope);
   expect(await members.bindPending(user)).toBeNull();
+ });
+ it("binds one invitation once across two callbacks for the same verified user", async () => {
+  const user = await resolveApplicationUser(identity());
+  const ws = await workspace();
+  const location = (await runtime.query("INSERT INTO locations(workspace_id,slug,name) VALUES($1,'shop','Shop') RETURNING id", [ws])).rows[0].id;
+  const invitation = (await runtime.query(`INSERT INTO workspace_members(workspace_id,email,role,location_scope,invited_at)
+    VALUES($1,$2,'manager',$3,now()) RETURNING id`, [ws, user.email, [location]])).rows[0].id;
+  const results = await Promise.all([bindPendingMembership(user), bindPendingMembership(user)]);
+  expect(results).toEqual(expect.arrayContaining([ws, null]));
+  const team = await members.team(ws);
+  expect(team).toHaveLength(1);
+  expect(team[0]).toMatchObject({ id: invitation, user_id: user.id, role: "manager", location_scope: [location], accepted_at: expect.any(String) });
+  expect((await members.accepted(user.id, ws))?.id).toBe(invitation);
  });
  it("does not bind an unverified, mismatched, or unknown application identity", async () => {
   const user=await resolveApplicationUser(identity()); const ws=await workspace();

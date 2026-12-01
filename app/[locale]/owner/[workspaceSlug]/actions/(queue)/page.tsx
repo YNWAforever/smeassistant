@@ -1,7 +1,4 @@
 import type { Metadata } from "next";
-import Link from "next/link";
-import { Maximize2, X } from "lucide-react";
-
 import { UUID_RE } from "@/app/api/actions/_shared/mutation";
 import { ActionDetailPanel } from "@/components/workspace/action-detail-panel";
 import { loadActionDetailProps } from "@/lib/workspace/action-detail-props";
@@ -9,7 +6,8 @@ import { bulkApproveItems, isBulkApprovable } from "@/lib/workspace/bulk-approve
 import { workspaceReadRepository } from "@/lib/repositories/workspace-read";
 import { withLocation } from "@/lib/workspace/format";
 
-import { ActionsListView, tabHref } from "@/components/workspace/actions-list-view";
+import { ActionsListView } from "@/components/workspace/actions-list-view";
+import { actionFromQueueHref, actionQueueTabHref as tabHref } from "@/lib/workspace/action-queue-links";
 import { ActionsQueueFrame, type QueueView } from "@/components/workspace/actions-queue-frame";
 import { FixPackCard } from "@/components/workspace/fix-pack-card";
 import { copy } from "@/lib/copy";
@@ -32,24 +30,25 @@ export async function generateMetadata(props: OwnerPageProps): Promise<Metadata>
 
 export default async function ActionsRoute(props: OwnerPageProps) {
   const page = await loadOwnerPage(props);
+  const base = `/${page.locale}/owner/${page.workspaceSlug}`;
   // ?view=due is the old Calendar (dated work and the rescan cadence); ?view=fixpack is the
   // Fix Pack drafts card that used to sit on Today. Both are views of the same queue.
   if (page.query.view === "due" || page.query.view === "fixpack") {
     const queueView: QueueView = page.query.view;
-    const base = `/${page.locale}/owner/${page.workspaceSlug}`;
-    const frame = { locale: page.locale, workspaceSlug: page.workspaceSlug, role: page.membership.role, view: queueView, location: page.locationSlug, tabHref: (key: QueueView) => tabHref(base, { location: page.locationSlug }, key) };
+    const scopedTabHref = (key: QueueView) => tabHref(base, { location: page.locationSlug }, key);
+    const frame = { locale: page.locale, workspaceSlug: page.workspaceSlug, role: page.membership.role, view: queueView, location: page.locationSlug, tabHref: scopedTabHref };
     if (queueView === "due") {
       const model = await getCalendar(page.ctx, page.locationSlug);
-      return <ActionsQueueFrame {...frame}><CalendarView locale={page.locale} workspaceSlug={page.workspaceSlug} timezone={page.ctx.workspace.timezone} model={model} embedded /></ActionsQueueFrame>;
+      return <ActionsQueueFrame {...frame}><CalendarView locale={page.locale} workspaceSlug={page.workspaceSlug} timezone={page.ctx.workspace.timezone} model={model} queueLocation={page.locationSlug} /></ActionsQueueFrame>;
     }
     return (
       <ActionsQueueFrame {...frame}>
         <p className="limitation-note">{copy[page.locale].shell.views.fixPackLead}</p>
-        <FixPackCard locale={page.locale} workspaceId={page.ctx.workspace.id} viewerRole={page.membership.role} actionsHref={`${base}/actions?view=drafts`} />
+        <FixPackCard locale={page.locale} workspaceId={page.ctx.workspace.id} viewerRole={page.membership.role} actionsHref={scopedTabHref("drafts")} />
       </ActionsQueueFrame>
     );
   }
-  const view = page.query.view && VIEWS.has(page.query.view) ? (page.query.view as ActionFilters["view"]) : "all";
+  const view = page.query.view && VIEWS.has(page.query.view) ? (page.query.view as NonNullable<ActionFilters["view"]>) : "all";
   const filters: ActionFilters = {
     location: page.locationSlug,
     view,
@@ -62,25 +61,35 @@ export default async function ActionsRoute(props: OwnerPageProps) {
     pageSize: page.query.pageSize === undefined ? undefined : Number(page.query.pageSize),
   };
   let result;
-  try { result = await listActions(page.ctx, filters); }
-  catch (error) {
+  try {
+    result = await listActions(page.ctx, filters);
+  } catch (error) {
     if (!(error instanceof Error) || !["invalid_action_cursor", "invalid_action_page_size", "invalid_action_filter"].includes(error.message)) throw error;
-    return <div role="alert"><p>{copy[page.locale].workspaceActions.actionsList.thisPageLinkIs}</p><a href={`/${page.locale}/owner/${page.workspaceSlug}/actions`}>{copy[page.locale].workspaceActions.actionsList.refreshList}</a></div>;
+    const text = copy[page.locale].workspaceActions.actionsList;
+    // listActions validates the filters and page size before checking the cursor.
+    const cursorRejected = error.message === "invalid_action_cursor";
+    const recoveryHref = cursorRejected
+      ? tabHref(base, filters, view)
+      : withLocation(`${base}/actions`, page.locationSlug);
+    return <div role="alert">
+      <p>{text.thisPageLinkIs}</p>
+      <a href={recoveryHref}>{cursorRejected ? text.refreshFirstPage : text.refreshList}</a>
+    </div>;
   }
   // ?open=id: the action's detail beside the list (wide screens). The same loader as the full
   // page, so it carries the same membership and location checks; an unknown id shows no panel.
   const openId = page.query.open && UUID_RE.test(page.query.open) ? page.query.open : null;
   const openDetail = openId ? await loadActionDetailProps(page, openId, page.query.version ?? null) : null;
-  const base = `/${page.locale}/owner/${page.workspaceSlug}`;
   const closeQuery = new URLSearchParams(Object.entries(page.query).filter((entry): entry is [string, string] => entry[1] !== undefined && entry[0] !== "open" && entry[0] !== "version"));
+  const closeHref = `${base}/actions${closeQuery.size ? `?${closeQuery}` : ""}`;
   const panelCopy = copy[page.locale].shell.panel;
   const panel = openDetail && openId ? (
     <aside className="action-side-panel" aria-label={panelCopy.label}>
-      <div className="action-side-panel-bar">
-        <Link href={`${base}/actions${closeQuery.size ? `?${closeQuery}` : ""}`} scroll={false}><X aria-hidden="true" />{panelCopy.close}</Link>
-        <Link href={withLocation(`${base}/actions/${openId}`, page.locationSlug)}><Maximize2 aria-hidden="true" />{panelCopy.fullPage}</Link>
-      </div>
-      <ActionDetailPanel {...openDetail} />
+      <ActionDetailPanel {...openDetail} panelNavigation={{
+        closeHref,
+        previewHref: `${closeHref}${closeQuery.size ? "&" : "?"}open=${encodeURIComponent(openId)}`,
+        fullHref: actionFromQueueHref(base, openId, page.locationSlug, filters),
+      }} />
     </aside>
   ) : undefined;
   // Bulk approve: read the full text only for drafts that already qualify, so each can be read before approving.

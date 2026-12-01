@@ -82,8 +82,8 @@ function weeklyPayloadOf(row: ClaimedRow): WeeklyTaskPayload {
  * the fixed window from its creation time.
  */
 function isExpired(row: ClaimedRow, now: Date): boolean {
-  const deadline = row.expires_at ? row.expires_at.getTime() : row.created_at.getTime() + EXPIRY_HOURS * 60 * 60 * 1000;
-  return now.getTime() > deadline;
+  if (row.expires_at) return now.getTime() >= row.expires_at.getTime();
+  return now.getTime() > row.created_at.getTime() + EXPIRY_HOURS * 60 * 60 * 1000;
 }
 
 /**

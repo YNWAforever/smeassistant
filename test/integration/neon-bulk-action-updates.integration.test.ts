@@ -52,6 +52,51 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("atomic scoped assignment u
     expect((await service.bulk(actor, { ...input, mode: "apply", items: [{ ...rows[3], expectedUpdatedAt: fresh }] }))[0].status).toBe("updated");
     expect(await events()).toBe(3);
   });
+  it("keeps concurrent bulk assignments and their audit events within each manager's location", async () => {
+    const { actor, user, rows, allowed, hidden } = await seed();
+    const service = assignmentUpdateService(runtime);
+    const otherManager = { ...actor, userId: user("other") };
+    const selections = [rows[0], rows[2]];
+    // The owner is eligible at both locations, so only the actor's scope can deny the update.
+    const patch = { assignee_user_id: user("owner") };
+    const applyBoth = () => Promise.all([
+      service.bulk(actor, { mode: "apply", items: selections, patch }),
+      service.bulk(otherManager, { mode: "apply", items: [...selections].reverse(), patch }),
+    ]);
+    // Establish both fixture connections before either transaction starts its one-second lock timeout.
+    const clients = await Promise.all([runtime.connect(), runtime.connect()]);
+    for (const client of clients) client.release();
+    const lock = await owner.connect();
+    let pending: ReturnType<typeof applyBoth> | undefined;
+    try {
+      await lock.query("BEGIN");
+      const blocker = (await lock.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      await lock.query("SELECT id FROM actions WHERE id = ANY($1::uuid[]) FOR UPDATE", [selections.map(row => row.actionId)]);
+      pending = applyBoth();
+      // Observe from outside the lock transaction so each poll gets a fresh activity snapshot.
+      await vi.waitFor(async () => {
+        const waiting = await owner.query(`SELECT count(*)::int AS count FROM pg_stat_activity
+          WHERE $1::int = ANY(pg_blocking_pids(pid))`, [blocker]);
+        expect(waiting.rows[0].count).toBe(2);
+      }, { interval: 10, timeout: 900 });
+    } finally {
+      await lock.query("ROLLBACK");
+      lock.release();
+      await pending;
+    }
+    const results = await pending;
+    for (const result of results) expect(result.map(item => item.status)).toEqual(["updated", "forbidden"]);
+    for (const result of await applyBoth()) expect(result.map(item => item.status)).toEqual(["no_change", "forbidden"]);
+
+    const assigned = await runtime.query("SELECT id FROM actions WHERE assignee_user_id=$1", [patch.assignee_user_id]);
+    expect(assigned.rows.map(row => row.id).sort()).toEqual(selections.map(row => row.actionId).sort());
+    const audit = await runtime.query("SELECT actor_id,location_id,entity_id FROM audit_events WHERE event='action.updated'");
+    expect(audit.rows).toHaveLength(2);
+    expect(audit.rows).toEqual(expect.arrayContaining([
+      { actor_id: actor.userId, location_id: allowed, entity_id: rows[0].actionId },
+      { actor_id: otherManager.userId, location_id: hidden, entity_id: rows[2].actionId },
+    ]));
+  });
   it("rejects viewer, revoked actor and ineligible/pending/out-of-scope assignees", async () => {
     const { actor, user, rows } = await seed(); const service = assignmentUpdateService(runtime);
     expect((await service.item({ ...actor, userId: user("viewer") }, rows[0], { due_at: null }, "apply")).status).toBe("forbidden");

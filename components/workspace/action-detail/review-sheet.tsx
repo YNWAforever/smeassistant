@@ -1,4 +1,4 @@
-import type { ReactNode } from "react"
+import type { ReactNode, Ref } from "react"
 
 /**
  * Shows the current review selection alongside the saved draft. The footer
@@ -14,6 +14,7 @@ export function ReviewSheet({
   draftText,
   note,
   footer,
+  headingRef,
 }: {
   eyebrow: string
   title: string
@@ -24,6 +25,7 @@ export function ReviewSheet({
   draftText: string
   note: string
   footer: ReactNode
+  headingRef?: Ref<HTMLHeadingElement>
 }) {
   return (
     <section className="review-sheet" aria-labelledby="review-sheet-title">
@@ -31,7 +33,7 @@ export function ReviewSheet({
         <p className="review-sheet-eyebrow">{eyebrow}</p>
         <span className="review-sheet-version">{versionName}</span>
       </div>
-      <h2 id="review-sheet-title">{title}</h2>
+      <h2 id="review-sheet-title" ref={headingRef} tabIndex={-1}>{title}</h2>
       {sourceText && (
         <div className="review-sheet-source">
           <span>{sourceLabel}</span>

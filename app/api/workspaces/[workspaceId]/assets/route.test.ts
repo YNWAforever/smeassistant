@@ -4,9 +4,9 @@ const mocks = vi.hoisted(() => ({
   authorizeWorkspaceRequest: vi.fn(),
   enforceRateLimit: vi.fn(async () => ({ allowed: true, retryAfterSeconds: 1 })),
   insertAsset: vi.fn(),
+  getAsset: vi.fn(),
   listAssets: vi.fn(),
   signedUrlFor: vi.fn(async () => "https://signed/url"),
-  recordNeonEvent: vi.fn(async () => undefined),
   loadWorkspaceContext: vi.fn(async () => ({ locations: [{ id: "11111111-1111-4111-8111-111111111111", name: "Yik Yam Street" }] })),
 }));
 
@@ -17,9 +17,9 @@ vi.mock("@/lib/security/rate-limit", async (importOriginal) => {
 });
 vi.mock("@/lib/workspace/assets", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/workspace/assets")>();
-  return { ...original, insertAsset: mocks.insertAsset, listAssets: mocks.listAssets, signedUrlFor: mocks.signedUrlFor };
+  return { ...original, insertAsset: mocks.insertAsset, getAsset: mocks.getAsset, listAssets: mocks.listAssets, signedUrlFor: mocks.signedUrlFor };
 });
-vi.mock("@/lib/workspace/audit", () => ({ recordNeonEvent: mocks.recordNeonEvent, ipHashFor: () => "hash" }));
+vi.mock("@/lib/workspace/audit", () => ({ ipHashFor: () => "hash" }));
 vi.mock("@/lib/workspace/queries", () => ({ loadWorkspaceContext: mocks.loadWorkspaceContext }));
 
 import { GET, POST } from "./route";
@@ -45,6 +45,7 @@ describe("POST /api/workspaces/[workspaceId]/assets", () => {
     vi.clearAllMocks();
     mocks.enforceRateLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 1 });
     mocks.authorizeWorkspaceRequest.mockResolvedValue({ ok: true, user: USER, membership: MEMBER });
+    mocks.getAsset.mockReset().mockResolvedValue(null);
     mocks.insertAsset.mockResolvedValue({ id: "33333333-3333-4333-8333-333333333333", storage_path: `${WORKSPACE}/33333333-3333-4333-8333-333333333333/lunch.jpg`, filename: "lunch.jpg" });
   });
 
@@ -72,7 +73,6 @@ describe("POST /api/workspaces/[workspaceId]/assets", () => {
     expect(await response.json()).toEqual({ error: "unsupported_type" });
     expect(mocks.authorizeWorkspaceRequest).not.toHaveBeenCalled();
     expect(mocks.insertAsset).not.toHaveBeenCalled();
-    expect(mocks.recordNeonEvent).not.toHaveBeenCalled();
   });
 
   it("401s without a session and 403s a viewer or out-of-scope manager, with the location passed to the scope check", async () => {
@@ -83,7 +83,24 @@ describe("POST /api/workspaces/[workspaceId]/assets", () => {
     expect(res.status).toBe(403);
     expect(mocks.authorizeWorkspaceRequest).toHaveBeenLastCalledWith({ id: WORKSPACE }, { minRole: "manager", locationId: LOCATION });
     expect(mocks.insertAsset).not.toHaveBeenCalled();
-    expect(mocks.recordNeonEvent).not.toHaveBeenCalled();
+  });
+
+  it.each(["omitted", "empty"])("denies a scoped manager's workspace-wide upload with %s location before storage", async (location) => {
+    mocks.authorizeWorkspaceRequest.mockResolvedValueOnce({ ok: true, user: USER, membership: { ...MEMBER, role: "manager", locationScope: [LOCATION] } });
+    const fields: Record<string, string> = { kind: "image" };
+    if (location === "empty") fields.location_id = "";
+    const res = await POST(multipart(fields, { bytes: 10, type: "image/jpeg" }), params);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "forbidden" });
+    expect(mocks.enforceRateLimit).not.toHaveBeenCalled();
+    expect(mocks.insertAsset).not.toHaveBeenCalled();
+  });
+
+  it("keeps workspace-wide upload available to an unrestricted manager", async () => {
+    mocks.authorizeWorkspaceRequest.mockResolvedValueOnce({ ok: true, user: USER, membership: { ...MEMBER, role: "manager" } });
+    const res = await POST(multipart({ kind: "image" }, { bytes: 10, type: "image/jpeg" }), params);
+    expect(res.status).toBe(201);
+    expect(mocks.insertAsset).toHaveBeenCalledWith(expect.objectContaining({ locationId: null }));
   });
 
   it("429s when the asset_upload budget is spent", async () => {
@@ -94,12 +111,50 @@ describe("POST /api/workspaces/[workspaceId]/assets", () => {
     expect(mocks.insertAsset).not.toHaveBeenCalled();
   });
 
-  it("stores the file, records asset.uploaded and returns the id with a signed URL", async () => {
+  it("passes scoped upload and audit fields and returns the id with a signed URL", async () => {
     const res = await POST(multipart({ kind: "image", location_id: LOCATION, alt_text: "  Lunch set  ", locale: "zh-HK" }, { bytes: 10, type: "image/jpeg", name: "lunch.jpg" }), params);
     expect(res.status).toBe(201);
     expect(await res.json()).toEqual({ assetId: "33333333-3333-4333-8333-333333333333", signedUrl: "https://signed/url" });
-    expect(mocks.insertAsset).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: WORKSPACE, locationId: LOCATION, kind: "image", filename: "lunch.jpg", contentType: "image/jpeg", altText: "Lunch set", uploadedBy: USER.id }));
-    expect(mocks.recordNeonEvent).toHaveBeenCalledWith(expect.objectContaining({ event: "asset.uploaded", entityType: "asset", entityId: "33333333-3333-4333-8333-333333333333", actorId: USER.id, locale: "zh-HK", payload: expect.objectContaining({ kind: "image", bytes: 10 }) }));
+    expect(mocks.insertAsset).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: WORKSPACE, locationId: LOCATION, kind: "image", filename: "lunch.jpg", contentType: "image/jpeg", altText: "Lunch set", uploadedBy: USER.id, locale: "zh-HK", ipHash: "hash" }));
+  });
+
+  it("replays only the same scoped upload and signs the existing private path", async () => {
+    const fields = { kind: "image", location_id: LOCATION, upload_key: "36ad2974-5b2d-41c3-9e9b-2baae1894068", alt_text: "Lunch set" };
+    const photo = { bytes: 10, type: "image/jpeg" };
+    mocks.insertAsset.mockImplementation(async input => ({ id: input.id, storage_path: `${WORKSPACE}/${input.id}/${input.filename}` }));
+    const first = await POST(multipart(fields, photo), params);
+    expect(first.status).toBe(201);
+    const { assetId } = await first.json();
+    expect(assetId).toMatch(/^[a-f\d-]{36}$/);
+    const committed = { id: assetId, kind: "image", location_id: LOCATION, uploaded_by: USER.id, storage_path: `${WORKSPACE}/${assetId}/lunch.jpg` };
+    mocks.getAsset.mockImplementation(async (_workspace, id) => id === assetId ? committed : null);
+
+    const retry = await POST(multipart(fields, photo), params);
+    expect(retry.status).toBe(200);
+    expect(retry.headers.get("cache-control")).toBe("no-store");
+    expect(await retry.json()).toEqual({ assetId, signedUrl: "https://signed/url" });
+    expect(mocks.insertAsset).toHaveBeenCalledTimes(1);
+    expect(mocks.signedUrlFor).toHaveBeenLastCalledWith(committed.storage_path);
+
+    mocks.authorizeWorkspaceRequest.mockResolvedValueOnce({ ok: false, status: 403, code: "forbidden" });
+    const rejected = await POST(multipart(fields, photo), params);
+    expect(rejected.status).toBe(403);
+    expect(mocks.getAsset).toHaveBeenCalledTimes(2);
+    expect(mocks.signedUrlFor).toHaveBeenCalledTimes(2);
+    mocks.getAsset.mockResolvedValueOnce({ ...committed, uploaded_by: "another-member" });
+    expect((await POST(multipart(fields, photo), params)).status).toBe(503);
+    expect(mocks.signedUrlFor).toHaveBeenCalledTimes(2);
+    expect(mocks.insertAsset).toHaveBeenCalledTimes(1);
+
+    for (const [requestFields, file] of [
+      [fields, { ...photo, bytes: 11 }],
+      [{ ...fields, alt_text: "Updated description" }, photo],
+      [{ ...fields, upload_key: "dbbd474a-f74b-4f71-a67a-e2d34fc2a75a" }, photo],
+    ] as const) {
+      const separate = await POST(multipart(requestFields, file), params);
+      expect(separate.status).toBe(201);
+      expect((await separate.json()).assetId).not.toBe(assetId);
+    }
   });
 
   it("rejects a location that is not in the workspace", async () => {
@@ -109,11 +164,10 @@ describe("POST /api/workspaces/[workspaceId]/assets", () => {
     expect(mocks.insertAsset).not.toHaveBeenCalled();
   });
 
-  it("503s when storage fails, without an audit row", async () => {
+  it("returns unavailable when storage fails", async () => {
     mocks.insertAsset.mockRejectedValueOnce(new Error("asset_storage_upload_failed"));
     const res = await POST(multipart({ kind: "menu" }, { bytes: 10, type: "application/pdf", name: "menu.pdf" }), params);
     expect(res.status).toBe(503);
-    expect(mocks.recordNeonEvent).not.toHaveBeenCalled();
   });
 });
 

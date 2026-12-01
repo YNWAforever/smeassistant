@@ -79,7 +79,11 @@ export async function loadActionDetailProps(page: OwnerPageContext, actionId: st
   const approvedAssets = assets
     .filter((asset) => asset.rights_status === "approved" && asset.kind === "image")
     .filter((asset) => assetUsableByAction(asset, detail.action.location.id, scope))
-    .map((asset) => ({ id: asset.id, filename: asset.filename }));
+    .map((asset) => ({
+      id: asset.id,
+      filename: asset.filename,
+      ...(detail.action.templateKey === "social-post" && inScope && page.membership.role !== "viewer" ? { altText: asset.alt_text } : {}),
+    }));
 
   // A header link into the Studio, scoped to this action and its location. Only
   // editors in scope see it; the Studio page re-validates the action id and

@@ -1,5 +1,6 @@
 import { test, expect, signIn } from "../../test/e2e/fixtures";
-import { sql } from "../../test/e2e/environment";
+import { checkPilotWeeklyPreference } from "../../test/e2e/pilot-weekly-preference";
+import { setPilotRestaurant } from "../../test/e2e/seed";
 
 /**
  * The pilot shop, end to end, in the owner's own language.
@@ -11,39 +12,13 @@ import { sql } from "../../test/e2e/environment";
  * closed default really is closed — opting in writes the preference but
  * enqueues nothing while the weekly pass is off.
  */
-test("pilot restaurant owner enables the weekly email and reaches the photo tool", async ({ page, merchant, environment }) => {
-  sql(environment.db, `update workspaces set business_name='錦汶館', industry='餐飲' where id='${merchant.workspaceId}';`);
+test("pilot restaurant owner can opt in and out of weekly email and reach the photo tool", async ({ page, merchant, environment }) => {
+  setPilotRestaurant(environment, merchant);
 
   await signIn(page, environment, merchant);
   const base = `/zh-HK/owner/${merchant.slug}`;
 
-  // --- Settings → Notifications → My emails: the weekly switch and its honest notes.
-  await page.goto(`${base}/settings/notifications`);
-  const weekly = page.locator("#my-weekly-task");
-  await expect(weekly).toBeVisible();
-  await expect(weekly).toHaveAttribute("aria-checked", "false");
-  const myEmails = page.locator("form", { has: page.locator("#my-weekly-task") });
-  await expect(myEmails).toContainText("每星期最多一封");
-
-  await weekly.click();
-  // Opting in is not a promise of mail during the pilot, and the copy says so.
-  await expect(myEmails).toContainText("試行期間");
-  await myEmails.getByRole("button", { name: "儲存偏好設定" }).click();
-
-  // The preference is written on the server, not just held in the component:
-  // read it from the database, then prove a reload reads it back.
-  await expect
-    .poll(() =>
-      sql(
-        environment.db,
-        `select coalesce(m.mail_weekly_task::text,'missing') from workspace_members m join app_users u on u.id=m.user_id where m.workspace_id='${merchant.workspaceId}' and u.email='${merchant.emails.owner}';`,
-      ),
-    )
-    .toBe("true");
-  await page.reload();
-  await expect(page.locator("#my-weekly-task")).toHaveAttribute("aria-checked", "true");
-  // Closed default: the preference exists, but nothing was enqueued for a shop.
-  expect(sql(environment.db, `select count(*)::text from mail_outbox where workspace_id='${merchant.workspaceId}' and kind='weekly_task';`)).toBe("0");
+  await checkPilotWeeklyPreference(page, environment, merchant);
 
   // --- Tasks → New: a food shop sees menu translation in the third slot, plus the photo tool.
   await page.goto(`${base}/actions/new?location=primary`);
@@ -56,5 +31,45 @@ test("pilot restaurant owner enables the weekly email and reaches the photo tool
   await expect(tools.getByRole("link").nth(0)).toContainText("會喺新分頁開啟");
 
   await tools.getByRole("link").nth(1).click();
+  await expect(page).toHaveURL(`${environment.app}${base}/business/assets?upload=photo&location=primary`);
+  const upload = page.getByRole("dialog");
+  const file = upload.locator("#asset-file");
+  const description = upload.locator("#asset-alt");
+  const kind = upload.locator("#asset-kind");
+  const destination = upload.locator("#asset-location");
+  await expect(file).toBeVisible();
+  await expect(destination).toHaveText("Primary");
+  await file.setInputFiles({ name: "earlier-note.pdf", mimeType: "application/pdf", buffer: Buffer.from("Cancelled upload fixture") });
+  await description.fill("之前嗰份文件");
+  await kind.click();
+  await page.getByRole("option", { name: "文件", exact: true }).click();
+  await expect(kind).toHaveText("文件");
+  await destination.click();
+  await page.getByRole("option", { name: "Other", exact: true }).click();
+  await expect(destination).toHaveText("Other");
+  await upload.getByRole("button", { name: "取消", exact: true }).click();
   await expect(page).toHaveURL(`${environment.app}${base}/business/assets?location=primary`);
+  await expect(upload).toHaveCount(0);
+
+  await page.getByRole("button", { name: "加相或餐牌", exact: true }).click();
+  await expect(file).toHaveValue("");
+  await expect(description).toHaveValue("");
+  await expect(kind).toHaveText("相片");
+  await expect(destination).toHaveText("Primary");
+});
+
+test("pilot Assets offers a branch manager only their assigned upload location", async ({ page, merchant, environment }) => {
+  await signIn(page, environment, merchant, "manager");
+  const assets = `/en/owner/${merchant.slug}/business/assets`;
+  const add = page.getByRole("button", { name: "Add photo or menu", exact: true });
+  await page.goto(`${assets}?location=all`);
+  await expect(add).toBeDisabled();
+  await page.goto(`${assets}?location=primary&upload=photo`);
+  await expect(add).toBeDisabled();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.goto(`${assets}?location=other&upload=photo`);
+  const location = page.getByRole("dialog").getByRole("combobox", { name: "Location", exact: true });
+  await expect(location).toHaveText("Other");
+  await location.click();
+  await expect(page.getByRole("option")).toHaveText(["Other"]);
 });

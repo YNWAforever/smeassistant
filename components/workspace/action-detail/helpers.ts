@@ -52,9 +52,22 @@ export function ownerInputPatch(
   for (const key of neededKeys) {
     const value = inputValues[key] ?? ""
     if (key === "asset_or_text_only") {
-      if (value === "text_only") { provided[key] = "text_only"; provided.text_only = true }
-      else if (value) { provided[key] = "asset"; provided.asset_id = value; runInputs.asset_id = value }
+      if (value === "text_only") {
+        provided[key] = "text_only"
+        provided.text_only = true
+        provided.asset_id = null
+      } else if (value) {
+        provided[key] = "asset"
+        provided.text_only = false
+        provided.asset_id = value
+        runInputs.asset_id = value
+      }
     } else if (value.trim()) provided[key] = value.trim()
+  }
+  // PATCH merges with saved inputs. Clear the description when leaving a
+  // photo, or when selecting a different one without a description field.
+  if (provided.text_only === true || (provided.asset_or_text_only === "asset" && !neededKeys.includes("alt_text"))) {
+    provided.alt_text = null
   }
   return { provided, runInputs }
 }

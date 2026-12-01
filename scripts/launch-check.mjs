@@ -1,11 +1,14 @@
 // Public reachability and negative-boundary checks only. Never sends credentials,
 // valid scan inputs, valid email inputs or signed payment events.
 // Usage: node scripts/launch-check.mjs --origin https://host
-//   [--canonical-origin https://expected-host] [--claim-flag on|off]
+//   [--canonical-origin https://expected-host] [--claim-flag on|off] [--expect-closed-billing]
 import { pathToFileURL } from "node:url";
 import { JSDOM } from "jsdom";
+import zhHkMessages from "../lib/messages/zh-HK.json" with { type: "json" };
 
 const LOCALES = ["zh-HK", "en", "zh-TW"];
+const SITEMAP_NAMESPACE = "http://www.sitemaps.org/schemas/sitemap/0.9";
+const PRIVATE_LOCALE_PATHS = new Set(["owner", "r", "unlock", "scanning"]);
 const verdict = (ok, detail) => ({ ok, status: ok ? "passed" : "failed", detail });
 
 // Use the existing dev dependency as a parser only: scripts and resource
@@ -19,25 +22,129 @@ function tags(body, name) {
   } finally { dom.window.close(); }
 }
 
+function hasRelation(tag, relation) {
+  return tag.rel?.toLowerCase().split(/[\t\n\f\r ]+/).includes(relation);
+}
+
 function sitemapLocations(body) {
   let dom;
   try {
     dom = new JSDOM(body, { contentType: "text/xml" });
-    return [...dom.window.document.querySelectorAll("urlset > url > loc")].map((node) => node.textContent.trim());
-  } catch { return []; }
+    const root = dom.window.document.documentElement;
+    if (root.localName !== "urlset" || root.namespaceURI !== SITEMAP_NAMESPACE) return null;
+    const locations = [];
+    for (const entry of root.children) {
+      if (entry.localName !== "url" || entry.namespaceURI !== SITEMAP_NAMESPACE) return null;
+      const locs = [...entry.children].filter((node) => node.localName === "loc" && node.namespaceURI === SITEMAP_NAMESPACE);
+      if (locs.length !== 1 || locs[0].children.length) return null;
+      locations.push(locs[0].textContent.trim());
+    }
+    return locations;
+  } catch { return null; }
   finally { dom?.window.close(); }
 }
 
-function jsonError(response) {
-  try { return JSON.parse(response.body)?.error; } catch { return undefined; }
+function checkSitemap(response, origin) {
+  if (response.status !== 200) return verdict(false, `${response.status} — expected 200`);
+  const locations = sitemapLocations(response.body);
+  if (!locations) return verdict(false, "expected sitemap XML with one location per entry");
+  const seen = new Set();
+  for (const location of locations) {
+    try {
+      const url = new URL(location);
+      const [, locale, section] = decodeURIComponent(url.pathname).split("/");
+      if (url.href !== `${origin}${url.pathname}` ||
+          !LOCALES.includes(locale) || PRIVATE_LOCALE_PATHS.has(section)) {
+        return verdict(false, "sitemap contains a non-public locale URL or a different origin");
+      }
+      if (seen.has(url.href)) return verdict(false, "sitemap contains duplicate locations");
+      seen.add(url.href);
+    } catch { return verdict(false, "sitemap contains an invalid URL"); }
+  }
+  const missing = LOCALES.filter((locale) => !seen.has(`${origin}/${locale}`));
+  return verdict(missing.length === 0, missing.length ? `missing ${missing.join(", ")} on ${origin}` : `all ${seen.size} public locale URLs match expected origin`);
+}
+
+function checkRobots(response, origin) {
+  if (response.status !== 200) return verdict(false, `${response.status} — expected 200`);
+  let agents = [];
+  let hasRules = false;
+  let ownerDisallowed = false;
+  const sitemaps = [];
+  for (const line of response.body.split(/\r?\n/)) {
+    const directive = /^([^:]+):\s*(.*)$/.exec(line.split("#", 1)[0].trim());
+    if (!directive) continue;
+    const [, key, value] = directive;
+    switch (key.trim().toLowerCase()) {
+      case "user-agent":
+        if (hasRules) agents = [];
+        agents.push(value);
+        hasRules = false;
+        break;
+      case "disallow":
+        if (agents.includes("*") && value === "/*/owner/") ownerDisallowed = true;
+        hasRules = true;
+        break;
+      case "allow":
+        hasRules = true;
+        break;
+      case "sitemap":
+        sitemaps.push(value);
+        break;
+    }
+  }
+  const ok = ownerDisallowed && sitemaps.length === 1 && sitemaps[0] === `${origin}/sitemap.xml`;
+  return verdict(ok, ok ? "wildcard group excludes owner routes and sitemap matches expected origin" : "expected a wildcard owner exclusion and one canonical sitemap URL");
 }
 
 function rejection(status, error, detail) {
-  return (r) => verdict(r.status === status && jsonError(r) === error,
-    r.status === status && jsonError(r) === error ? detail : `${r.status} — expected ${status} ${error}`);
+  return (response) => {
+    let received;
+    try {
+      const actualError = JSON.parse(response.body)?.error;
+      if (actualError === error) {
+        if (response.status === status) return verdict(true, detail);
+        received = "the expected JSON error with a different status";
+      } else {
+        received = typeof actualError === "string" ? "a different JSON error" : "JSON without an error string";
+      }
+    } catch {
+      const mediaType = response.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase();
+      if (!response.body.trim()) received = "an empty response";
+      else if (mediaType === "text/html") received = "an HTML response";
+      else if (mediaType === "application/json" || mediaType?.endsWith("+json")) received = "malformed JSON";
+      else received = "a non-JSON response";
+    }
+    // The diagnostic labels describe the response without printing its contents.
+    return verdict(false, `${response.status} — expected ${status} ${error}; received ${received}`);
+  };
 }
 
-export function buildProbes(origin, { claimFlagOn = false, canonicalOrigin = origin } = {}) {
+function checkClosedBilling(response, origin) {
+  if (response.status !== 200) return verdict(false, `${response.status} — expected 200`);
+  const dom = new JSDOM(response.body);
+  try {
+    const { document } = dom.window;
+    document.querySelectorAll("script, style, template, [hidden], [aria-hidden='true']").forEach((node) => node.remove());
+    const pricing = document.querySelector("main.pricing-page");
+    if (!pricing) return verdict(false, "pricing content missing");
+    const closedLabel = zhHkMessages.commercial.notOpen;
+    const growth = pricing.querySelector(".pricing-featured .limitation-note");
+    const faq = pricing.querySelector(".pricing-faq > :last-child > p");
+    if (growth?.textContent.trim() !== closedLabel || faq?.textContent.trim() !== closedLabel) {
+      return verdict(false, "Growth card or subscription FAQ is missing the closed message");
+    }
+    const signup = [...pricing.querySelectorAll("a[href]")].some((link) => {
+      try {
+        const url = new URL(link.getAttribute("href"), origin);
+        return url.searchParams.getAll("plan").includes("growth") || ["checkout.stripe.com", "buy.stripe.com"].includes(url.hostname);
+      } catch { return false; }
+    });
+    return verdict(!signup, signup ? "Growth signup or checkout link is present" : "Growth card and FAQ show closed billing with no signup link");
+  } finally { dom.window.close(); }
+}
+
+export function buildProbes(origin, { claimFlagOn = false, canonicalOrigin = origin, expectClosedBilling = false } = {}) {
   return [
     ...LOCALES.map((locale) => ({
       name: `locale page ${locale}`, category: "public reachability", method: "GET", path: `/${locale}`,
@@ -49,7 +156,7 @@ export function buildProbes(origin, { claimFlagOn = false, canonicalOrigin = ori
     {
       name: "canonical URL", category: "public metadata", method: "GET", path: "/zh-HK/pricing",
       check: (r, expected = canonicalOrigin) => {
-        const links = tags(r.body, "link").filter((tag) => tag.rel?.toLowerCase() === "canonical");
+        const links = tags(r.body, "link").filter((tag) => hasRelation(tag, "canonical"));
         const ok = r.status === 200 && links.length === 1 && links[0].href === `${expected}/zh-HK/pricing`;
         return verdict(ok, ok ? "canonical matches expected origin and path" : `${r.status} — missing or wrong canonical URL on ${expected}`);
       },
@@ -57,7 +164,7 @@ export function buildProbes(origin, { claimFlagOn = false, canonicalOrigin = ori
     {
       name: "hreflang alternates", category: "public metadata", method: "GET", path: "/zh-HK/pricing",
       check: (r, expected = canonicalOrigin) => {
-        const links = tags(r.body, "link").filter((tag) => tag.rel?.toLowerCase() === "alternate");
+        const links = tags(r.body, "link").filter((tag) => hasRelation(tag, "alternate"));
         const missing = [...LOCALES, "x-default"].filter((locale) => {
           const matches = links.filter((tag) => tag.hreflang?.toLowerCase() === locale.toLowerCase());
           return matches.length !== 1 || matches[0].href !== `${expected}/${locale === "x-default" ? "zh-HK" : locale}/pricing`;
@@ -65,21 +172,17 @@ export function buildProbes(origin, { claimFlagOn = false, canonicalOrigin = ori
         return verdict(r.status === 200 && missing.length === 0, r.status !== 200 ? `${r.status} — expected 200` : missing.length ? `missing or wrong ${missing.join(", ")} on ${expected}` : "all four alternates match expected origin and paths");
       },
     },
+    ...(expectClosedBilling ? [{
+      name: "closed Growth billing", category: "public pricing", method: "GET", path: "/zh-HK/pricing",
+      check: (response) => checkClosedBilling(response, origin),
+    }] : []),
     {
       name: "robots.txt", category: "public metadata", method: "GET", path: "/robots.txt",
-      check: (r, expected = canonicalOrigin) => {
-        const lines = r.body.split(/\r?\n/).map((line) => line.trim());
-        const ok = r.status === 200 && lines.includes("Disallow: /*/owner/") && lines.includes(`Sitemap: ${expected}/sitemap.xml`);
-        return verdict(ok, ok ? "owner area disallowed, sitemap matches expected origin" : `${r.status} — wrong origin or missing disallow`);
-      },
+      check: (response, expected = canonicalOrigin) => checkRobots(response, expected),
     },
     {
       name: "sitemap.xml", category: "public metadata", method: "GET", path: "/sitemap.xml",
-      check: (r, expected = canonicalOrigin) => {
-        const locations = sitemapLocations(r.body);
-        const missing = LOCALES.filter((locale) => !locations.includes(`${expected}/${locale}`));
-        return verdict(r.status === 200 && missing.length === 0, r.status !== 200 ? `${r.status} — expected 200` : missing.length ? `missing ${missing.join(", ")} on ${expected}` : "three locale URLs match expected origin");
-      },
+      check: (response, expected = canonicalOrigin) => checkSitemap(response, expected),
     },
     {
       name: "magic-link input rejection", category: "request validation", method: "POST", path: "/api/owner/magic-link", body: {},
@@ -138,10 +241,14 @@ function parseOrigin(value, option) {
 }
 
 export function parseArgs(argv) {
-  const args = { origin: "", canonicalOrigin: "", claimFlagOn: false };
-  for (let i = 0; i < argv.length; i += 2) {
+  const args = { origin: "", canonicalOrigin: "", claimFlagOn: false, expectClosedBilling: false };
+  for (let i = 0; i < argv.length; i++) {
     const option = argv[i];
-    const value = argv[i + 1];
+    if (option === "--expect-closed-billing") {
+      args.expectClosedBilling = true;
+      continue;
+    }
+    const value = argv[++i];
     if (option === "--origin") args.origin = parseOrigin(value, option);
     else if (option === "--canonical-origin") args.canonicalOrigin = parseOrigin(value, option);
     else if (option === "--claim-flag" && ["on", "off"].includes(value)) args.claimFlagOn = value === "on";

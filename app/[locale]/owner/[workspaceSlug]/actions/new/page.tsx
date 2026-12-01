@@ -69,6 +69,7 @@ async function GoalMode(page: OwnerPageContext) {
       locationId={location?.id ?? null}
       locations={page.locations}
       openActions={openActions}
+      captionPhotoId={page.query?.photo}
     />
   );
 }

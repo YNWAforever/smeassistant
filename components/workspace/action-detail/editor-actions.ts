@@ -21,12 +21,12 @@ import type { EditorState } from "@/components/workspace/action-detail/use-actio
  */
 export function createEditorActions(state: EditorState) {
   const {
-    ac, action, altText, applied, canApprove, canApproveCurrent, canDeliver, canEdit, canGenerate, checklistSteps, comment,
-    conflict, content, dirty, inputValues, locale, mutationPending, neededKeys, needsRunReconciliation, offersCopy,
-    reviewEvidence, router, saveBeforeGenerationMessage, scanInputCopy, selectedReviews, selectedVersion,
-    setAllowanceBlocked, setAltText, setBusy, setComment, setComparing, setConflict, setContent, setFactsNeeded,
-    setLastRunError, setNeedsRunReconciliation, setOfferRefusal, setPendingSelect, setSaveFailed, setSelectedReviews,
-    setVersionId, versionId, versionName, versions
+    ac, action, altText, applied, canApprove, canApproveCurrent, canDeliver, canEdit, canGenerate, canSubmitInputs, captionFocusRef, checklistSteps, comment,
+    comparisonTriggerRef, conflict, content, copyAfterApprovalRef, dirty, downloadAfterCopyRef, draftTextFocusRef, inputValues, locale, mutationPending, neededKeys, needsRunReconciliation, offersCopy,
+    reviewAfterSaveRef, reviewEvidence, router, saveBeforeGenerationMessage, scanInputCopy, selectedReviews, selectedVersion,
+    setAllowanceBlocked, setAltText, setBusy, setClipboardResult, setComment, setComparing, setConflict, setContent, setFactsNeeded,
+      setActiveTab, setInputSaveInterrupted, setInputValues, setInterruptedApprovalId, setInterruptedCopyVersionId, setLastRunError, setNeedsRunReconciliation, setOfferRefusal, setPendingSelect, setSaveState, setSelectedReviews,
+    setVersionId, social, versionId, versionName, versions
   } = state
 
   function failureToast<T>(result: Extract<ClientResult<T>, { ok: false }>) {
@@ -54,24 +54,38 @@ export function createEditorActions(state: EditorState) {
     else toast.error(ac.toasts.failed)
   }
 
-  async function generate(extraInputs?: Record<string, unknown>) {
+  async function generate(extraInputs?: Record<string, unknown>, inputForm?: HTMLFormElement) {
     if (dirty) { toast.error(saveBeforeGenerationMessage); return }
     if (mutationPending.current || needsRunReconciliation || (!canGenerate && !extraInputs)) return
+    captionFocusRef.current = null
     mutationPending.current = true
     setBusy("run")
     setLastRunError(null)
     const result = await runAction(action.id, extraInputs ? { inputs: extraInputs } : {})
     mutationPending.current = false
     setBusy(null)
+    function requestRunReadback() {
+      if (social && inputForm) captionFocusRef.current = { target: "reconcile", form: inputForm }
+      setNeedsRunReconciliation(true)
+    }
     if (!result.ok) {
       // A lost response can follow a completed run. Read the server's current
       // draft/run first rather than spending another model request blindly.
-      if (result.error === "network" || result.status >= 500) setNeedsRunReconciliation(true)
+      if (result.error === "network" || result.status >= 500 || result.error === "provider_usage_pending") requestRunReadback()
       return failureToast(result)
     }
     if (result.data.factsNeeded?.length) {
       setFactsNeeded(result.data.factsNeeded)
-      toast.message(ac.toasts.factsNeeded)
+      const submittedPhoto = extraInputs?.asset_id
+      if (social && typeof submittedPhoto === "string" && result.data.factsNeeded.includes("asset_or_text_only")) {
+        if (inputForm) captionFocusRef.current = { target: "picker", photoId: submittedPhoto, form: inputForm }
+        setInputValues(previous => previous.asset_or_text_only === submittedPhoto
+          ? { ...previous, asset_or_text_only: "", alt_text: "" }
+          : previous)
+        toast.message(ac.editor.captionPhotoReselect)
+      } else {
+        toast.message(ac.toasts.factsNeeded)
+      }
       router.refresh()
       return
     }
@@ -79,7 +93,7 @@ export function createEditorActions(state: EditorState) {
     // must not keep the input form open or disable a safe explicit retry.
     setFactsNeeded(null)
     if (result.data.state === "failed") {
-      if (result.data.usagePending) setNeedsRunReconciliation(true)
+      if (result.data.usagePending) requestRunReadback()
       setLastRunError(result.data.error ?? "failed")
       toast.error(result.data.usagePending
         ? ac.toasts.runUnconfirmed
@@ -87,24 +101,38 @@ export function createEditorActions(state: EditorState) {
       router.refresh()
       return
     }
-    if (result.data.versionId) setPendingSelect(result.data.versionId)
-    toast.success(result.data.versionNo ? fill(ac.toasts.versionCreated, { n: result.data.versionNo }) : ac.toasts.runCompleted)
+    const { versionId: generatedVersionId, versionNo } = result.data
+    if (generatedVersionId) {
+      if (social && inputForm) captionFocusRef.current = { target: "draft", versionId: generatedVersionId, form: inputForm }
+      setPendingSelect(generatedVersionId)
+    }
+    toast.success(versionNo ? fill(ac.toasts.versionCreated, { n: versionNo }) : ac.toasts.runCompleted)
     router.refresh()
   }
 
-  async function submitInputs() {
+  async function submitInputs(inputForm: HTMLFormElement) {
     if (dirty && !checklistSteps) { toast.error(saveBeforeGenerationMessage); return }
-    if (!canEdit) return
+    if (!canSubmitInputs || mutationPending.current) return
     const { provided, runInputs } = ownerInputPatch(neededKeys, inputValues)
     const missing = neededKeys.filter((key) => provided[key] === undefined)
     if (missing.length) {
       toast.error(ac.toasts.fillAll)
       return
     }
+    setInputSaveInterrupted(false)
+    mutationPending.current = true
     setBusy("inputs")
-    const patched = await updateAction(action.id, { provided_inputs: provided })
-    setBusy(null)
-    if (!patched.ok) return failureToast(patched)
+    const patched = await updateAction(action.id, { provided_inputs: provided }).finally(() => {
+      mutationPending.current = false
+      setBusy(null)
+    })
+    if (!patched.ok) {
+      if (patched.error === "network" || patched.error === "offline") {
+        setInputSaveInterrupted(true)
+        return
+      }
+      return failureToast(patched)
+    }
     // A checklist template has no agent to hand these to. Calling generate()
     // here is exactly what made the input form dead-end on 409.
     if (checklistSteps) {
@@ -113,7 +141,7 @@ export function createEditorActions(state: EditorState) {
       return
     }
     toast.message(ac.toasts.inputsRecorded)
-    await generate({ ...provided, ...runInputs })
+    await generate({ ...provided, ...runInputs }, inputForm)
   }
 
   /**
@@ -197,22 +225,32 @@ export function createEditorActions(state: EditorState) {
     await generate({ reviews_without_response: value })
   }
 
-  async function saveDraft() {
+  async function saveDraft(trigger: HTMLButtonElement) {
     if (!canEdit || mutationPending.current) return
     if (conflict) { toast.error(ac.toasts.conflict); return }
     if (!dirty) { toast.message(ac.toasts.nothingToSave); return }
     if (!content.trim()) { toast.error(ac.toasts.emptyVersion); return }
+    reviewAfterSaveRef.current = null
     mutationPending.current = true
     setBusy("save")
-    setSaveFailed(false)
+    setSaveState(null)
     const result = await saveVersion(action.id, { body: content, alt_text: altText || undefined, base_version_id: selectedVersion?.id ?? null })
     mutationPending.current = false
     setBusy(null)
     if (!result.ok) {
-      setSaveFailed(true)
+      if (result.error === "network" || result.status >= 500) {
+        setSaveState("unconfirmed")
+        return
+      }
+      setSaveState("failed")
       if (result.status === 409 && result.error === "version_conflict") { setConflict(true); return }
       return failureToast(result)
     }
+    if (typeof result.data?.versionId !== "string" || !result.data.versionId || !Number.isInteger(result.data.versionNo)) {
+      setSaveState("unconfirmed")
+      return
+    }
+    reviewAfterSaveRef.current = { versionId: result.data.versionId, trigger }
     setPendingSelect(result.data.versionId)
     toast.success(fill(ac.toasts.savedAs, { n: result.data.versionNo }))
     router.refresh()
@@ -235,12 +273,12 @@ export function createEditorActions(state: EditorState) {
     if (!run.draftRunId) { toast.error(ac.toasts.draftNotSaved); return { ok: false as const } }
     mutationPending.current = true
     setBusy("save")
-    setSaveFailed(false)
+    setSaveState(null)
     const result = await saveAssistantVersion(action.id, { assistant_run_id: run.draftRunId, base_version_id: selectedVersion?.id ?? null })
     mutationPending.current = false
     setBusy(null)
     if (!result.ok) {
-      setSaveFailed(true)
+      setSaveState("failed")
       if (result.status === 409 && result.error === "version_conflict") setConflict(true)
       else failureToast(result)
       return { ok: false as const }
@@ -251,14 +289,18 @@ export function createEditorActions(state: EditorState) {
     return { ok: true as const, versionNo: result.data.versionNo }
   }
 
-  function loadLatest() {
+  function loadLatest(trigger: HTMLButtonElement) {
+    comparisonTriggerRef.current = trigger
     setComparing(true)
+    setActiveTab("draft")
     router.refresh()
   }
 
-  function resolveConflict(keepEdits: boolean) {
+  function resolveConflict(keepEdits: boolean, trigger: HTMLButtonElement) {
     const latest = versions[0]
     if (!latest || latest.id === versionId) return
+    comparisonTriggerRef.current = null
+    draftTextFocusRef.current = { versionId: latest.id, trigger }
     setVersionId(latest.id)
     if (!keepEdits) {
       setContent(latest.body)
@@ -266,22 +308,31 @@ export function createEditorActions(state: EditorState) {
     }
     setConflict(false)
     setComparing(false)
-    setSaveFailed(false)
+    setSaveState(null)
   }
 
-  async function approveDraft() {
+  async function approveDraft(confirmedVersionId: string) {
     if (mutationPending.current) return
-    if (!canApproveCurrent || !selectedVersion) { toast.error(ac.toasts.saveBeforeApprove); return }
+    if (!canApproveCurrent || selectedVersion?.id !== confirmedVersionId) { toast.error(ac.toasts.saveBeforeApprove); return }
     mutationPending.current = true
     setBusy("approve")
-    const result = await approveVersion(selectedVersion.id, comment.trim() || undefined)
+    const result = await approveVersion(confirmedVersionId, comment.trim() || undefined)
     mutationPending.current = false
     setBusy(null)
+    const interrupted = result.ok
+      ? result.data?.state !== "approved" || typeof result.data.idempotent !== "boolean"
+      : result.error === "network" || result.status >= 500
+    if (interrupted) {
+      setInterruptedApprovalId(confirmedVersionId)
+      return
+    }
+    setInterruptedApprovalId(null)
     if (!result.ok) {
       if (result.error === "version_closed") toast.error(ac.toasts.versionClosed)
       else failureToast(result)
       return
     }
+    copyAfterApprovalRef.current = confirmedVersionId
     toast.success(result.data.idempotent ? fill(ac.toasts.alreadyApproved, { version: versionName }) : fill(ac.toasts.approved, { version: versionName }))
     setComment("")
     router.refresh()
@@ -298,48 +349,68 @@ export function createEditorActions(state: EditorState) {
     router.refresh()
   }
 
-  async function deliver(mode: "export" | "copy") {
+  async function deliver(mode: "export" | "copy", copyTrigger?: HTMLButtonElement) {
     if (mutationPending.current) return
     if (!canDeliver || !selectedVersion) { toast.error(ac.toasts.onlyApproved); return }
+    downloadAfterCopyRef.current = null
+    if (mode === "copy") setClipboardResult(previous => previous?.copied ? null : previous)
     mutationPending.current = true
     setBusy(mode)
-    const result = await exportVersion(selectedVersion.id, mode)
-    mutationPending.current = false
-    setBusy(null)
-    if (!result.ok) {
-      if (result.error === "allowance_exceeded") { setAllowanceBlocked({ approvedDeliveries: null, allowance: null }); return }
-      if (result.error === "not_approved") toast.error(ac.toasts.notApproved)
-      else failureToast(result)
-      return
-    }
-    setAllowanceBlocked(null)
-    // P2.2/item 13: the FAQ and website-basics exports must carry implementation
-    // instructions and an explicit "not applied" statement -- exporting a draft
-    // is not a claim the website changed. buildExportText appends them (from
-    // the agent's own acceptance_criteria, already persisted, never read back
-    // before this) only for the two templates that need them.
-    if (mode === "export") {
-      const text = buildExportText({
-        body: selectedVersion.body,
-        altText: selectedVersion.alt_text,
-        templateKey: action.templateKey,
-        acceptanceCriteria: selectedVersion.acceptanceCriteria,
-        locale,
-      })
-      downloadText(`${action.templateKey}-v${selectedVersion.version_no}.md`, text, "text/markdown;charset=utf-8")
-    } else {
-      const copied = await copyToClipboard(selectedVersion.body)
-      if (!copied) {
-        toast.error(ac.toasts.clipboard)
-        // The delivery is recorded either way. A first copy still says usage went
-        // up; a repeat must not then claim "Approved text copied" over the error.
-        router.refresh(); return
+    try {
+      const result = await exportVersion(selectedVersion.id, mode)
+      if (!result.ok) {
+        if (result.error === "network" || result.status >= 500) {
+          if (mode === "export") return "download-interrupted"
+          setInterruptedCopyVersionId(selectedVersion.id)
+          return
+        }
+        if (result.error === "allowance_exceeded") { setAllowanceBlocked({ approvedDeliveries: null, allowance: null }); return }
+        if (result.error === "not_approved") toast.error(ac.toasts.notApproved)
+        else failureToast(result)
+        return
       }
+      if (typeof result.data?.counted !== "boolean") {
+        if (mode === "export") return "download-interrupted"
+        setInterruptedCopyVersionId(selectedVersion.id)
+        return
+      }
+      setAllowanceBlocked(null)
+      if (mode === "export") {
+        // FAQ and website-basics exports include the saved implementation instructions.
+        const text = buildExportText({
+          body: selectedVersion.body,
+          altText: selectedVersion.alt_text,
+          templateKey: action.templateKey,
+          acceptanceCriteria: selectedVersion.acceptanceCriteria,
+          locale,
+        })
+        try {
+          downloadText(`${action.templateKey}-v${selectedVersion.version_no}.md`, text, "text/markdown;charset=utf-8")
+        } catch {
+          router.refresh()
+          return "download-interrupted"
+        }
+        toast.success(result.data.counted ? ac.toasts.counted : ac.toasts.exportedAgain)
+        router.refresh()
+        return "download-started"
+      }
+      setInterruptedCopyVersionId(null)
+      const copied = await copyToClipboard(selectedVersion.body)
+      setClipboardResult({ versionId: selectedVersion.id, copied })
+      if (!copied) {
+        if (copyTrigger) downloadAfterCopyRef.current = { versionId: selectedVersion.id, trigger: copyTrigger }
+        toast.error(ac.toasts.clipboard)
+        router.refresh()
+        return
+      }
+      toast.success(result.data.counted ? ac.toasts.copied : ac.toasts.copiedAgain)
       const followUp = await recordCopyFollowUp(action.id, { versionId: selectedVersion.id, decision: "pending", locale })
       if (!followUp.ok) toast.message(copyFollowUpCopy[locale].unavailable)
+      router.refresh()
+    } finally {
+      mutationPending.current = false
+      setBusy(null)
     }
-    toast.success(result.data.counted ? ac.toasts.counted : (mode === "copy" ? ac.toasts.copiedAgain : ac.toasts.exportedAgain))
-    router.refresh()
   }
 
   return {

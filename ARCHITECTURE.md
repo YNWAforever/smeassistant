@@ -51,6 +51,23 @@ These paths are entry points, not a claim of complete coverage. Route tests use
 repository fakes; SQL tests prove actual locking, grants, uniqueness and rollback.
 `e2e/acceptance/` joins browser, local identity, SQL and fixture providers.
 
+## Repository guards
+
+These tests protect claims that ordinary unit coverage would miss. Each one fails
+loudly rather than degrading, so delete or narrow one only with a reason recorded
+in the same change.
+
+| Guard | What it holds true | Location |
+|---|---|---|
+| Operator-document links | Every relative link and heading anchor in the runbook, facilitator guide, owner guide and launch evidence resolves; folder targets and `#L42` line anchors are accepted, external and site-root links are skipped, and fenced code blocks cannot contribute anchors. | `tests/docs-links.test.ts` |
+| Documented figures | The public-probe count, the migration count and latest migration, and every figure in the pilot readiness brief equal what the code and repository actually contain. | `tests/docs-claims.test.ts` |
+| Runbook commands | Every `pnpm <script>` named in the eight maintained runbooks exists in `package.json`; dated phase reports are excluded because they quote their own time. | `tests/docs-claims.test.ts` |
+| Source hygiene | No focused test (`.only`, `fit`, `fdescribe`), `debugger` statement or merge-conflict marker exists in 1,760 source files — a stray `.only` would shrink the suite while the gate still passed. | `tests/source-hygiene.test.ts` |
+
+The pilot launcher’s own rehearsal is separate from these guards: `corepack pnpm
+pilot:local --check` exercises the observation files, downloads and decision pack
+in a disposable stack, and its requirements are recorded in the launch evidence.
+
 ## Failure and recovery contracts
 
 - Version mutations return 400 for malformed IDs, 404 for absent entities,

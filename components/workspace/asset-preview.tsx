@@ -1,19 +1,74 @@
-"use client"
-import {useRef,useState} from 'react';
-import type {AssetItem} from '@/lib/workspace/assets';
-import type {PrototypeLocale} from '@/lib/copy';
-import {fetchJsonWithinDeadline} from '@/lib/scanner/bounded-request';
-export function AssetPreview({asset,workspaceId,locale}:{asset:Pick<AssetItem,'id'|'kind'|'storage_path'|'filename'|'alt_text'|'signedUrl'>;workspaceId:string;locale:PrototypeLocale}){
- const [url,setUrl]=useState(asset.signedUrl),[failed,setFailed]=useState(false);
- const attempted=useRef(false);
- const endpoint=`/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(asset.id)}/preview`;
- const pdf=asset.storage_path.toLowerCase().endsWith('.pdf');
- async function renew(){
-  if(attempted.current){setFailed(true);return;}attempted.current=true;
-  try{const {response,data:result}=await fetchJsonWithinDeadline(endpoint,{cache:'no-store'},10_000);if(!response.ok)throw new Error();
-   if(typeof result.url!=='string')throw new Error();setUrl(result.url);setFailed(false);
-  }catch{setFailed(true);}
- }
- if(pdf || asset.kind==='document')return <a href={`${endpoint}?open=1`} target='_blank' rel='noreferrer'>{locale==='en'?'Open document':locale==='zh-TW'?'開啟文件':'開啟文件'}</a>;
- return <>{url && <img src={url} alt={asset.alt_text ?? asset.filename} loading='lazy' onError={()=>void renew()}/>}{(failed || !url) && <button type='button' onClick={()=>{attempted.current=false;void renew();}}>{locale==='en'?'Reload preview':'重新載入預覽'}</button>}</>;
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+
+import { copy, type PrototypeLocale } from "@/lib/copy";
+import { fetchJsonWithinDeadline } from "@/lib/scanner/bounded-request";
+import type { AssetItem } from "@/lib/workspace/assets";
+
+function ImagePreview({ initialUrl, alt, endpoint, reloadLabel, loadingLabel }: {
+  initialUrl: string | null;
+  alt: string;
+  endpoint: string;
+  reloadLabel: string;
+  loadingLabel: string;
+}) {
+  const [url, setUrl] = useState(initialUrl);
+  const [loading, setLoading] = useState(false);
+  const attempted = useRef(false);
+  const activeRequest = useRef<AbortController | null>(null);
+
+  useEffect(() => () => activeRequest.current?.abort(), []);
+
+  async function renew() {
+    if (activeRequest.current) return;
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    attempted.current = true;
+    setUrl(null);
+    setLoading(true);
+    try {
+      const { response, data } = await fetchJsonWithinDeadline(endpoint, {
+        cache: "no-store",
+        signal: controller.signal,
+      }, 10_000);
+      if (response.ok && typeof data.url === "string" && data.url) setUrl(data.url);
+    } catch {
+      // Leave the retry button available after a failed renewal.
+    } finally {
+      activeRequest.current = null;
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }
+
+  if (url) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element -- Short-lived private URLs go straight to Blob.
+      <img src={url} alt={alt} loading="lazy" onError={() => {
+        if (attempted.current) setUrl(null);
+        else void renew();
+      }} />
+    );
+  }
+  return <button type="button" disabled={loading} onClick={() => void renew()}>{loading ? loadingLabel : reloadLabel}</button>;
+}
+
+export function AssetPreview({ asset, workspaceId, locale }: {
+  asset: Pick<AssetItem, "id" | "kind" | "storage_path" | "filename" | "alt_text" | "signedUrl">;
+  workspaceId: string;
+  locale: PrototypeLocale;
+}) {
+  const labels = copy[locale].workspaceBusiness.assets;
+  const endpoint = `/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(asset.id)}/preview`;
+  if (asset.kind === "document" || asset.storage_path.toLowerCase().endsWith(".pdf")) {
+    return <a href={`${endpoint}?open=1`} target="_blank" rel="noreferrer">{labels.openDocument}</a>;
+  }
+  return <ImagePreview
+    key={JSON.stringify([endpoint, asset.signedUrl])}
+    initialUrl={asset.signedUrl}
+    alt={asset.alt_text ?? asset.filename}
+    endpoint={endpoint}
+    reloadLabel={labels.reloadPreview}
+    loadingLabel={labels.loadingPreview}
+  />;
 }

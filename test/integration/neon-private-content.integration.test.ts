@@ -3,6 +3,7 @@ import { beforeAll, afterAll, beforeEach, describe, expect, it, vi } from "vites
 import { applyMigrations } from "../../scripts/neon/migrations";
 import { startNeonDatabaseFixture, type NeonDatabaseFixture } from "./neon-database";
 import { assetRepository } from "../../lib/repositories/assets";
+import { insertAsset } from "../../lib/workspace/assets";
 
 import { putBrand } from "../../lib/workspace/brand";
 import { brandRepository } from "../../lib/repositories/brand";
@@ -15,8 +16,10 @@ import { reportsRepository } from "../../lib/repositories/reports";
 import { loadAuthorizedEvidence } from "../../lib/evidence/load-authorized";
 import { persistEvidenceSnapshots } from "../../lib/evidence/persist";
 const ports = vi.hoisted(() => ({ pool: undefined as Pool | undefined, sign: vi.fn(async (_ns: string, path: string) => `https://fixture.private.blob.vercel-storage.com/${path}?fixture=1`) }));
+const upload = vi.hoisted(() => vi.fn<() => Promise<void>>(async () => { throw new Error("fixture forbids storage transport"); }));
+const remove = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("../../lib/db/client", () => ({ getPool: () => ports.pool }));
-vi.mock("../../lib/storage/private-blob", () => ({ createPrivateBlobStorage: () => ({ sign: ports.sign, upload: () => { throw new Error("fixture forbids storage transport"); } }) }));
+vi.mock("../../lib/storage/private-blob", () => ({ createPrivateBlobStorage: () => ({ sign: ports.sign, upload, remove }) }));
 vi.mock("../../lib/evidence/safe-media", () => ({ downloadEvidenceMedia: () => { throw new Error("fixture forbids media transport"); } }));
 
 describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon private content metadata", () => {
@@ -39,14 +42,82 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon private content metad
     expect(await repo.list(ws)).toEqual([]);
     const user = await resolveApplicationUser({ provider: "neon", subject: "asset-owner", email: "owner@example.test", verified: true });
     const id = crypto.randomUUID();
-    await repo.insert({ id, workspace_id: ws, location_id: null, kind: "image", storage_path: `${ws}/${id}/a.png`, filename: "a.png", alt_text: null, rights_status: "needs_review", rights_confirmed_at: null, uploaded_by: user.id });
+    const { id: locationId } = (await runtime.query<{ id: string }>(
+      "INSERT INTO locations(workspace_id,slug,name) VALUES($1,'main','Main') RETURNING id", [ws],
+    )).rows[0]!;
+    await repo.insert({ id, workspace_id: ws, location_id: locationId, kind: "image", storage_path: `${ws}/${id}/a.png`, filename: "a.png", alt_text: null, rights_status: "needs_review", rights_confirmed_at: null, uploaded_by: user.id });
+    const decision = { workspaceId: ws, assetId: id, locationId, actorId: user.id, locale: "zh-TW", ipHash: "fixture-hash", rightsStatus: "approved" } as const;
+    const history = async () => (await runtime.query(`SELECT event, location_id, actor_id, payload, created_at::text
+      FROM audit_events WHERE entity_id=$1 AND entity_type='asset' ORDER BY created_at`, [id])).rows;
     expect(await repo.get(other, id)).toBeNull();
-    expect(await repo.updateRights({ workspaceId: other, assetId: id, rightsStatus: "approved" }, "2026-09-06T00:00:00Z")).toBeNull();
+    expect(await repo.updateRights({ ...decision, workspaceId: other })).toBeNull();
+    expect(await repo.updateRights({ ...decision, locationId: null })).toBeNull();
+    expect(await history()).toEqual([]);
     expect(await repo.get(ws, id)).toMatchObject({ rights_status: "needs_review", rights_confirmed_at: null });
-    expect(await repo.updateRights({ workspaceId: ws, assetId: id, rightsStatus: "approved", altText: "台北" }, "2026-09-06T00:00:00Z")).toMatchObject({ rights_status: "approved", alt_text: "台北" });
+
+    const confirm = { ...decision, altText: "台北", idempotencyKey: crypto.randomUUID() };
+    const [approved, duplicate] = await Promise.all([repo.updateRights(confirm), repo.updateRights(confirm)]);
+    expect(approved).toMatchObject({ rights_status: "approved", alt_text: "台北" });
+    expect(duplicate).toEqual(approved);
+    expect(await repo.updateRights(confirm)).toEqual(approved);
+    const [approval] = await history();
+    expect(approval).toEqual({
+      event: "asset.rights_confirmed", location_id: locationId, actor_id: user.id, created_at: approved?.rights_confirmed_at,
+      payload: { locale: "zh-TW", ip_hash: "fixture-hash", rights_status: "approved", filename: "a.png" },
+    });
+
+    await owner.query("REVOKE INSERT ON TABLE public.audit_events FROM sme_app_runtime");
+    try {
+      await expect(repo.updateRights({ ...decision, rightsStatus: "rejected", altText: null })).rejects.toMatchObject({ code: "42501" });
+      expect(await repo.get(ws, id)).toEqual(approved);
+      expect(await history()).toEqual([approval]);
+    } finally {
+      await owner.query("GRANT INSERT ON TABLE public.audit_events TO sme_app_runtime");
+    }
+    const rejected = await repo.updateRights({ ...decision, rightsStatus: "rejected" });
+    expect(rejected).toMatchObject({ rights_status: "rejected", alt_text: "台北" });
+    expect(await repo.updateRights(confirm)).toEqual(rejected);
+    expect(await history()).toEqual([approval, {
+      ...approval, created_at: rejected?.rights_confirmed_at,
+      payload: { ...approval.payload, rights_status: "rejected" },
+    }]);
     const closed = new Pool({ connectionString: fixture.databaseUrl }); await closed.end();
     await expect(assetRepository(closed).list(ws)).rejects.toThrow();
   });
+  it("rolls back upload metadata when its audit fails and saves both on retry", async () => {
+    const ws = await workspace("audited-upload");
+    const user = await resolveApplicationUser({ provider: "neon", subject: "upload-owner", email: "upload@example.test", verified: true });
+    const location = (await runtime.query<{ id: string }>(
+      "INSERT INTO locations(workspace_id,slug,name) VALUES($1,'main','Main') RETURNING id", [ws],
+    )).rows[0]!;
+    const id = crypto.randomUUID();
+    const input = {
+      id, workspaceId: ws, locationId: location.id, kind: "image", filename: "lunch.jpg",
+      contentType: "image/jpeg", bytes: new Uint8Array([1, 2, 3]), altText: "Lunch",
+      uploadedBy: user.id, locale: "zh-TW", ipHash: "fixture-ip-hash",
+    } as const;
+    const history = async () => (await runtime.query(`SELECT event, location_id, actor_id, payload, created_at::text
+      FROM audit_events WHERE workspace_id=$1 AND entity_id=$2 AND entity_type='asset'`, [ws, id])).rows;
+    remove.mockClear();
+    upload.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined);
+    await owner.query("REVOKE INSERT ON TABLE public.audit_events FROM sme_app_runtime");
+    try {
+      await expect(insertAsset(input)).rejects.toThrow("asset_insert_failed");
+      expect(await assetRepository(runtime).get(ws, id)).toBeNull();
+      expect(await history()).toEqual([]);
+      expect(remove).toHaveBeenCalledExactlyOnceWith("workspace-assets", [`${ws}/${id}/lunch.jpg`]);
+    } finally {
+      await owner.query("GRANT INSERT ON TABLE public.audit_events TO sme_app_runtime");
+    }
+    const saved = await insertAsset(input);
+    expect(saved).toMatchObject({ id, rights_status: "needs_review", alt_text: "Lunch" });
+    expect(await history()).toEqual([{
+      event: "asset.uploaded", location_id: location.id, actor_id: user.id, created_at: saved.created_at,
+      payload: { locale: "zh-TW", ip_hash: input.ipHash, kind: "image", filename: "lunch.jpg", bytes: 3, content_type: "image/jpeg" },
+    }]);
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+
   it("upserts TW brand language and facts without conflating missing/error", async () => {
     const ws = await workspace("brand"), other = await workspace("other");
     const repo = brandRepository(runtime);

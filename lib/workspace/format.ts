@@ -1,10 +1,11 @@
 import type { PrototypeLocale } from "@/lib/copy";
 import { copy } from "@/lib/copy";
 import { fill } from "@/lib/copy-ui";
-import type { Priority } from "@/lib/domain";
+import { resolveText, type Priority } from "@/lib/domain";
 import { findingLabel as localizedFindingLabel } from "@/lib/funnel/report-labels";
 import { readableFindingKey } from "@/lib/report/finding-label";
 import type { AttributionBasis } from "@/lib/workspace/applications";
+import type { ActionOverview } from "@/lib/workspace/overview";
 import type { TemplateKey } from "@/lib/workspace/templates";
 
 /**
@@ -45,6 +46,17 @@ export function formatDateTime(iso: string | null | undefined, locale: Prototype
 
 export function formatDay(iso: string | null | undefined, locale: PrototypeLocale, timezone: string): string {
   return formatDateTime(iso, locale, timezone, "date");
+}
+
+/** Read the recorded objective when it adds a purpose beyond the template title. */
+export function customOwnerObjective(action: Pick<ActionOverview, "title" | "evidence">, locale: PrototypeLocale): string | null {
+  if (action.evidence.source !== "Owner objective" || action.evidence.factType !== "Recommended") return null;
+  const objective = resolveText(action.evidence.detail, locale).trim();
+  return objective && !Object.values(action.title).includes(objective) ? objective : null;
+}
+
+export function actionDescription(action: Pick<ActionOverview, "title" | "summary" | "evidence">, locale: PrototypeLocale): string {
+  return customOwnerObjective(action, locale) ?? resolveText(action.summary, locale);
 }
 
 /**

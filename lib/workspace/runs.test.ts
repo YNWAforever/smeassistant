@@ -504,7 +504,7 @@ ${limitations.join("\n")}`;
     row = { ...action, template_key: "social-post", provided_inputs: { asset_id: "other-shop" } } as unknown as typeof action;
     const llm = vi.fn();
     expect(
-      await run({ assets: { get: async () => ({ rights_status: "approved", location_id: "loc-2" }) }, llm }),
+      await run({ assets: { get: async () => ({ kind: "image", rights_status: "approved", location_id: "loc-2" }) }, llm }),
     ).toMatchObject({ factsNeeded: ["asset_or_text_only"] });
     expect(llm).not.toHaveBeenCalled();
   });
@@ -532,7 +532,7 @@ ${limitations.join("\n")}`;
     row = { ...action, template_key: "social-post", provided_inputs: { asset_id: "shared" } } as unknown as typeof action;
     expect(
       await run({
-        assets: { get: async () => ({ rights_status: "approved", location_id: null }) },
+        assets: { get: async () => ({ kind: "image", rights_status: "approved", location_id: null }) },
         llm: vi.fn(async () => good({ alt_text: "Fixture image" })),
       }),
     ).toMatchObject({ versionId: "v-1" });
@@ -546,7 +546,7 @@ ${limitations.join("\n")}`;
     } as unknown as typeof action;
     expect(
       await run({
-        assets: { get: async () => ({ rights_status: "approved", location_id: "loc-1" }) },
+        assets: { get: async () => ({ kind: "image", rights_status: "approved", location_id: "loc-1" }) },
         llm: vi.fn(async () => good({ alt_text: "Fixture image" })),
       }),
     ).toMatchObject({ versionId: "v-1" });
@@ -709,7 +709,8 @@ describe("pre-model workflow gate", () => {
 
   it.each([
     ["no asset row", async () => null],
-    ["a rejected asset", async () => ({ rights_status: "rejected", location_id: "loc-1" })],
+    ["a rejected image", async () => ({ kind: "image", rights_status: "rejected", location_id: "loc-1" })],
+    ["an approved document", async () => ({ kind: "document", rights_status: "approved", location_id: "loc-1" })],
   ])("a persisted asset_or_text_only marker cannot stand in for the approved-asset rule (%s)", async (_name, get) => {
     // The UI PATCHes this marker next to asset_id, and the run route accepts
     // arbitrary inputs, so only the server's own asset check may satisfy it.

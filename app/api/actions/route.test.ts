@@ -6,7 +6,7 @@ import {
   makeDb,
   type Query,
 } from "@/app/api/actions/_shared/test-db";
-import { objectiveDedupeKey } from "@/app/api/actions/_shared/mutation";
+import { objectiveDedupeKey } from "@/lib/workspace/objective-key";
 import { RunError } from "@/lib/workspace/runs";
 
 const mocks = vi.hoisted(() => ({
@@ -124,6 +124,19 @@ describe("POST /api/actions review evidence", () => {
 });
 
 describe("POST /api/actions", () => {
+  it.each([
+    { template_key: "social-post", caption_photo_id: "bad-id" },
+    { template_key: "menu-translation", caption_photo_id: LOCATION_ID },
+    { template_key: "social-post", caption_photo_id: LOCATION_ID, run: true },
+    { template_key: "social-post", caption_photo_id: LOCATION_ID, inputs: { text_only: true } },
+  ])("rejects invalid photo handoff %#", async fields => {
+    const response = await post({ ...base, ...fields });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "caption_photo_id is invalid" });
+    expect(mocks.db!.calls).toHaveLength(0);
+    expect(mocks.runAgentForAction).not.toHaveBeenCalled();
+  });
+
   it("creates an owner-objective action with Recommended evidence and the objective dedupe key", async () => {
     const res = await post({ ...base, inputs: { menu_items: "叉燒飯" } });
     expect(res.status).toBe(201);

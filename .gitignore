@@ -59,3 +59,6 @@ eval-results/
 
 # Task scratch and verification logs
 /work/
+
+# local observation records for the owner pilot (never committed; they hold shop-specific notes)
+pilot-sessions/

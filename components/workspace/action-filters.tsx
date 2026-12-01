@@ -49,12 +49,21 @@ export function ActionFilterSelect({
 export function ActionSearch({ value, label, submitLabel }: { value: string; label: string; submitLabel: string }) {
   const router = useRouter(), pathname = usePathname(), params = useSearchParams();
   const [draft, setDraft] = useState(value);
+
+  function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const query = new URLSearchParams(params.toString());
+    query.delete("cursor");
+    query.delete("open");
+    query.delete("version");
+    const search = draft.trim();
+    if (search) query.set("q", search);
+    else query.delete("q");
+    router.push(`${pathname}${query.size ? `?${query}` : ""}`);
+  }
+
   return (
-    <form
-      className="action-search"
-      role="search"
-      onSubmit={event => { event.preventDefault(); const query = new URLSearchParams(params.toString()); query.delete("cursor"); if (draft.trim()) query.set("q", draft.trim()); else query.delete("q"); router.push(`${pathname}${query.size ? `?${query}` : ""}`); }}
-    >
+    <form className="action-search" role="search" onSubmit={submit}>
       <label className="action-search-field">
         <span className="sr-only">{label}</span>
         <SearchIcon aria-hidden="true" />

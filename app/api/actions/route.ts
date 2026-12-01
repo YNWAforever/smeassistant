@@ -1,7 +1,6 @@
 import {
   json,
   localeFrom,
-  objectiveDedupeKey,
   readJson,
   UUID_RE,
 } from "@/app/api/actions/_shared/mutation";
@@ -13,20 +12,22 @@ import {
 } from "@/lib/security/rate-limit";
 import { artifactRepository } from "@/lib/repositories/artifacts";
 import { actionMutationRepository } from "@/lib/repositories/action-mutations";
+import { assetRepository } from "@/lib/repositories/assets";
 import { freshnessText } from "@/lib/workspace/actions";
+import { assetLocationScope } from "@/lib/workspace/assets";
 import { applyResolvedInputs, resolveEvidenceInputs } from "@/lib/workspace/evidence-inputs";
 import { ipHashFor, recordNeonEvent } from "@/lib/workspace/audit";
-import { runAgentForAction, RunError } from "@/lib/workspace/runs";
+import { objectiveDedupeKey } from "@/lib/workspace/objective-key";
+import { runAgentForAction, RunError, socialAssetSatisfied } from "@/lib/workspace/runs";
 import { isOfferTemplate, TEMPLATES, type TemplateKey } from "@/lib/workspace/templates";
 import { after } from "next/server";
 
 /**
- * POST /api/actions { workspace_id, template_key, location_id?, objective, inputs?, run? }
+ * POST /api/actions { workspace_id, template_key, location_id?, objective, inputs?, run?, caption_photo_id? }
  * → 201 { actionId, runId?, versionId? }. An owner objective becomes an
- * action with source 'owner_objective' whose evidence is the objective
- * itself, labelled Recommended (never Observed: nothing was measured). One
- * open action per (workspace, location, template, objective) — a repeat
- * submit returns the existing one instead of a duplicate.
+ * action with source 'owner_objective' and Recommended evidence. Repeat
+ * submissions reuse an open task with the same workspace, location, template,
+ * objective and photo context. A photo handoff waits for input confirmation.
  */
 export const maxDuration = 60;
 
@@ -57,6 +58,11 @@ export async function POST(req: Request) {
     typeof body.objective === "string" ? body.objective.trim() : "";
   if (!objective || objective.length > 500)
     return json({ error: "objective is invalid" }, 400);
+  const photo = body.caption_photo_id;
+  if (photo !== undefined && (templateKey !== "social-post" || body.run === true || body.inputs !== undefined || typeof photo !== "string" || !UUID_RE.test(photo))) {
+    return json({ error: "caption_photo_id is invalid" }, 400);
+  }
+  const captionPhotoId = typeof photo === "string" ? photo.toLowerCase() : undefined;
   const inputs =
     body.inputs &&
     typeof body.inputs === "object" &&
@@ -115,12 +121,27 @@ export async function POST(req: Request) {
   });
   if (!limit.allowed) return rateLimitedResponse(limit.retryAfterSeconds);
 
+  if (captionPhotoId) {
+    const locationScope = assetLocationScope(auth.membership);
+    if (locationId === null && locationScope !== null) return json({ error: "forbidden" }, 403);
+    try {
+      const canUsePhoto = await socialAssetSatisfied(assetRepository(), workspaceId, { asset_id: captionPhotoId }, {
+        actionLocationId: locationId,
+        locationScope,
+      });
+      if (!canUsePhoto) return json({ error: "caption_photo_unavailable" }, 409);
+    } catch {
+      return json({ error: "unavailable" }, 503);
+    }
+  }
+
   const now = new Date();
   const dedupeKey = objectiveDedupeKey(
     workspaceId,
     locationId,
     templateKey,
     objective,
+    captionPhotoId,
   );
   // What the owner must still supply, after the scan answers what it can --
   // the same rule lib/repositories/action-derivation.ts applies.

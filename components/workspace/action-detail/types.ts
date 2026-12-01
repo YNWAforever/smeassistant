@@ -16,7 +16,7 @@ export interface ActionDetailClientProps {
   auditRows: AuditEventRow[]
   locations: Array<{ slug: string; name: string }>
   /** Approved image assets, offered when a social post needs an asset or explicit text-only (§3.7). */
-  approvedAssets: Array<{ id: string; filename: string }>
+  approvedAssets: Array<{ id: string; filename: string; altText?: string | null }>
   /**
    * P4.1: the confirmed offer an offer-promotion action is written from, with the
    * price already formatted by the server. Absent for every other action.
@@ -28,6 +28,9 @@ export interface ActionDetailClientProps {
   offersEnabled?: boolean
   /** The exact version a `?version=` link names. An unavailable version fails closed. */
   initialVersionId?: string | null
+  initialCaptionPhotoId?: string
+  /** The originating queue's search, filters and cursor. */
+  queueReturn?: string
   /** P4.6: the Google publish card's data (review-response only); null hides it. The server stays the authority. */
   publishPanel?: PublishPanel | null
   /** P20.2c: the Instagram publish card's data (feed-post templates only); null hides it. The server stays the authority. */
@@ -40,6 +43,8 @@ export interface ActionDetailClientProps {
   studioReturn?: { conversationId: string; locationSlug: string } | null
   /** When set, the header links to the Studio focused on this action. */
   studioHref?: string | null
+  /** Server-built links for the queue preview. The editor binds the full-page link to its selected version. */
+  panelNavigation?: { closeHref: string; previewHref: string; fullHref: string }
   /** Shown in the Actions side panel, under the queue's own h1: the title becomes an h2. */
   embedded?: boolean
 }

@@ -1,6 +1,7 @@
 import "server-only";
 import type { Pool, PoolClient } from "pg";
 import { LEASE_MINUTES, MAIL_KIND_RULES, type HoldReason, type MailKind, type RecipientFacts, type ScanMailKind } from "../mail/decide";
+import { WEEKLY_ACTION_ELIGIBILITY_SQL, WEEKLY_WORKSPACE_ELIGIBILITY_SQL } from "../mail/weekly-task-sql";
 
 type Locale = "en" | "zh-HK" | "zh-TW";
 
@@ -18,13 +19,28 @@ function memberColumn(kind: MailKind): string {
   return MAIL_KIND_RULES[kind].memberOptIn;
 }
 
-/**
- * Phase 21: an active enrollment in the control arm suppresses the weekly mail
- * only. Scan mail is unrelated to the experiment and never reads this.
- */
+// PostgreSQL greatest ignores NULL, so legacy assignments take effect at enrolment.
+const EFFECTIVE_PILOT_ASSIGNMENT_SQL = "greatest(e.enrolled_at, e.email_arm_assigned_at) <= statement_timestamp()";
+
+/** An effective, active control assignment holds weekly mail across the owner's shops. */
 const EXPERIMENT_HELD_SQL = `EXISTS (
   SELECT 1 FROM owner_pilot_enrollments e
   WHERE e.owner_user_id = $2 AND e.status = 'active' AND e.email_arm = 'control'
+    AND ${EFFECTIVE_PILOT_ASSIGNMENT_SQL}
+)`;
+
+// Weekly pilot mail is held after an assigned owner withdraws. A new active
+// assignment can restore eligibility once it takes effect.
+const WEEKLY_PILOT_ALLOWED_SQL = `(
+  NOT EXISTS (
+    SELECT 1 FROM owner_pilot_enrollments e
+     WHERE e.owner_user_id = $2 AND e.status = 'withdrawn' AND e.email_arm IN ('weekly_email', 'control')
+       AND ${EFFECTIVE_PILOT_ASSIGNMENT_SQL}
+  ) OR EXISTS (
+    SELECT 1 FROM owner_pilot_enrollments e
+     WHERE e.owner_user_id = $2 AND e.status = 'active' AND e.email_arm IN ('weekly_email', 'control')
+       AND ${EFFECTIVE_PILOT_ASSIGNMENT_SQL}
+  )
 )`;
 
 export interface OutboxInsert {
@@ -108,6 +124,22 @@ export interface MailDeadRow {
   created_at: Date;
 }
 
+// Queued rows identify the task by its link. Read the link shape the picker
+// writes so existing rows work without a payload change.
+function weeklyTaskReference(path: unknown) {
+  if (typeof path !== "string") return null;
+  const match = /^\/owner\/([^/?#\\]+)\/actions\/([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})(?:\?location=([^&#]+))?$/.exec(path);
+  if (!match || match[0] !== path) return null;
+  const [, workspaceSlug, actionId, encodedLocation] = match;
+  try {
+    const locationSlug = encodedLocation === undefined ? null : decodeURIComponent(encodedLocation);
+    if (locationSlug !== null && encodeURIComponent(locationSlug) !== encodedLocation) return null;
+    return { workspaceSlug, actionId, locationSlug };
+  } catch {
+    return null;
+  }
+}
+
 const EMPTY_HELD_COUNTS: Record<HoldReason, number> = {
   mail_unapproved: 0,
   kind_disabled: 0,
@@ -119,11 +151,24 @@ const EMPTY_HELD_COUNTS: Record<HoldReason, number> = {
 };
 
 /**
- * One member's current mail facts for a kind. Shared by the enqueue-time read
- * and the send-time re-check so the two can never disagree about which columns
- * or which experiment rule apply.
+ * One member's current mail facts for a kind. A send-time weekly read also
+ * checks the action named by the original queued link. Changing the message
+ * across retries would break the provider's idempotency check.
  */
-async function readMemberFacts(client: Pool | PoolClient, userId: string, workspaceId: string, kind: MailKind): Promise<RecipientFacts> {
+async function readMemberFacts(client: Pool | PoolClient, userId: string, workspaceId: string, kind: MailKind, queuedWeeklyRow?: ClaimedRow): Promise<RecipientFacts> {
+  const task = queuedWeeklyRow ? weeklyTaskReference(queuedWeeklyRow.payload?.taskPath) : null;
+  const taskAllowed = task ? `EXISTS (
+    SELECT 1 FROM actions a
+      LEFT JOIN locations l ON l.id = a.location_id AND l.workspace_id = a.workspace_id
+     WHERE a.id = $3 AND a.workspace_id = w.id
+       AND w.slug = $4
+       AND (a.location_id IS NULL OR l.id IS NOT NULL)
+       AND l.slug IS NOT DISTINCT FROM $5
+       AND ${WEEKLY_WORKSPACE_ELIGIBILITY_SQL}
+        AND ${WEEKLY_ACTION_ELIGIBILITY_SQL}
+  )` : queuedWeeklyRow ? "FALSE" : kindAllowedSql(kind);
+  const weekly = kind === "weekly_task";
+  const kindAllowed = weekly ? `(${taskAllowed}) AND ${WEEKLY_PILOT_ALLOWED_SQL}` : taskAllowed;
   const result = await client.query<{
     accepted: boolean;
     kind_allowed: boolean;
@@ -132,15 +177,15 @@ async function readMemberFacts(client: Pool | PoolClient, userId: string, worksp
     experiment_held: boolean;
   }>(
     `SELECT (m.accepted_at IS NOT NULL) AS accepted,
-            ${kindAllowedSql(kind)} AS kind_allowed,
+            ${kindAllowed} AS kind_allowed,
             coalesce(m.${memberColumn(kind)}, false) AS opted_in,
             u.email AS address,
-            ${EXPERIMENT_HELD_SQL} AS experiment_held
+            ${weekly ? EXPERIMENT_HELD_SQL : "FALSE"} AS experiment_held
      FROM workspaces w
      LEFT JOIN workspace_members m ON m.workspace_id = w.id AND m.user_id = $2 AND m.accepted_at IS NOT NULL
      LEFT JOIN app_users u ON u.id = $2
      WHERE w.id = $1`,
-    [workspaceId, userId],
+    task ? [workspaceId, userId, task.actionId, task.workspaceSlug, task.locationSlug] : [workspaceId, userId],
   );
   const r = result.rows[0];
   if (!r) return { accepted: false, kindAllowed: false, optedIn: false, address: null };
@@ -149,9 +194,7 @@ async function readMemberFacts(client: Pool | PoolClient, userId: string, worksp
     kindAllowed: r.kind_allowed,
     optedIn: r.opted_in,
     address: r.address,
-    // Only the weekly kind can be held by the experiment; a scan kind must
-    // never be reported as experiment-held even for an enrolled control owner.
-    experimentHeld: kind === "weekly_task" ? r.experiment_held : false,
+    experimentHeld: r.experiment_held,
   };
 }
 
@@ -277,7 +320,7 @@ export function mailOutboxRepository(client: Pool | PoolClient) {
 
     /** Current membership/gate/switch/address for a claimed row, re-read just before sending. */
     async sendFacts(row: ClaimedRow): Promise<RecipientFacts> {
-      return readMemberFacts(client, row.user_id, row.workspace_id, row.kind);
+      return readMemberFacts(client, row.user_id, row.workspace_id, row.kind, row.kind === "weekly_task" ? row : undefined);
     },
 
     /**
@@ -311,7 +354,7 @@ export function mailOutboxRepository(client: Pool | PoolClient) {
           ]);
           break;
         case "held":
-          result = await client.query(`UPDATE mail_outbox SET ${clearLease}, state='held', hold_reason=$3 ${guard} RETURNING id`, [
+          result = await client.query(`UPDATE mail_outbox SET ${clearLease}, state='held', hold_reason=$3, to_address=NULL ${guard} RETURNING id`, [
             id,
             leaseToken,
             outcome.reason,
@@ -349,7 +392,7 @@ export function mailOutboxRepository(client: Pool | PoolClient) {
            WHERE workspace_id=$1 AND user_id=$2 AND accepted_at IS NOT NULL
            RETURNING user_id
          ), h AS (
-           UPDATE mail_outbox SET state='held', hold_reason='opted_out', lease_token=NULL, lease_until=NULL, updated_at=now()
+           UPDATE mail_outbox SET state='held', hold_reason='opted_out', to_address=NULL, lease_token=NULL, lease_until=NULL, updated_at=now()
            WHERE workspace_id=$1 AND user_id=$2 AND kind=$3 AND state IN ('queued','retry')
              AND EXISTS (SELECT 1 FROM m)
            RETURNING id

@@ -2,9 +2,10 @@ import "server-only";
 
 import type { MailOutboxRepository } from "@/lib/repositories/mail-outbox";
 import type { WeeklyTaskRepository } from "@/lib/repositories/weekly-tasks";
-import type { ExecutionBudget } from "@/lib/jobs/execution-budget";
+import { assertExecutionBudget, BudgetExhausted, type ExecutionBudget } from "@/lib/jobs/execution-budget";
 
 import { enqueueWeeklyTask } from "./enqueue-weekly-task";
+import { weeklyTaskMailEnabled } from "./feature-flags";
 import { weeklyExpiresAt, weeklySendDue, weeklyWeekLabel } from "./weekly-schedule";
 
 /**
@@ -43,9 +44,8 @@ export interface SendWeeklyTasksDeps {
   /** Bounded so one tick cannot enqueue an unbounded cohort. */
   batchLimit?: number;
   /**
-   * The cron tick's shared budget. The pass stops between owners once less than
-   * a second remains, so it can never starve the mail-delivery step that has to
-   * run in the same request.
+   * The enqueue phase budget. The dispatch route ends this phase early so
+   * the shared sender can still work within the request's deadline.
    */
   budget?: ExecutionBudget;
 }
@@ -57,12 +57,12 @@ export interface WeeklyRunSummary {
   /** Rows written as `held` (a reason to explain, never a send). */
   held: number;
   failed: number;
-  /** True when the tick's budget ran out before every opted-in owner was considered. */
+  /** True when the enqueue budget or the Monday window ended before the batch finished. */
   deferred: boolean;
 }
 
 export async function sendWeeklyTaskMail(deps: SendWeeklyTasksDeps): Promise<WeeklyRunSummary> {
-  if (deps.env.WEEKLY_TASK_MAIL_ENABLED?.trim() !== "1") {
+  if (!weeklyTaskMailEnabled(deps.env)) {
     return { state: "disabled", considered: 0, enqueued: 0, held: 0, failed: 0, deferred: false };
   }
   const now = deps.now();
@@ -70,7 +70,29 @@ export async function sendWeeklyTaskMail(deps: SendWeeklyTasksDeps): Promise<Wee
 
   const week = weeklyWeekLabel(now);
   const expiresAt = weeklyExpiresAt(now);
-  const optIns = await deps.tasks.optIns(deps.batchLimit ?? weeklyBatchLimit(deps.env.WEEKLY_TASK_MAIL_BATCH));
+  const windowClosed = new Error("weekly_enqueue_window_closed");
+  const inEnqueueWindow = () => {
+    const current = deps.now();
+    return weeklySendDue(current) && weeklyWeekLabel(current) === week;
+  };
+  const assertEnqueueTime = () => {
+    if (!inEnqueueWindow()) throw windowClosed;
+    assertExecutionBudget(deps.budget);
+  };
+  const deferredBeforeBatch: WeeklyRunSummary = { state: "ran", considered: 0, enqueued: 0, held: 0, failed: 0, deferred: true };
+  const outOfTime = () => deps.budget && (deps.budget.remainingMs() < 1000 || deps.budget.signal.aborted);
+  const deadlineExceeded = (error: unknown) => error instanceof BudgetExhausted || (
+    deps.budget && (deps.budget.remainingMs() <= 0 || deps.budget.signal.aborted)
+  );
+  if (outOfTime()) return deferredBeforeBatch;
+
+  let optIns: Awaited<ReturnType<WeeklyTaskRepository["optIns"]>>;
+  try {
+    optIns = await deps.tasks.optIns(week, deps.batchLimit ?? weeklyBatchLimit(deps.env.WEEKLY_TASK_MAIL_BATCH));
+  } catch (error) {
+    if (deadlineExceeded(error)) return deferredBeforeBatch;
+    throw error;
+  }
 
   const seen = new Set<string>();
   let enqueued = 0;
@@ -81,18 +103,17 @@ export async function sendWeeklyTaskMail(deps: SendWeeklyTasksDeps): Promise<Wee
     // One email per owner even if the query returned them through several
     // shops; the outbox index enforces the same rule underneath.
     if (seen.has(optIn.userId)) continue;
-    // Stop before starting an owner we cannot finish: the next Monday tick is
-    // 5 minutes away and the same week's rows are deduped anyway, while the
-    // delivery step later in this request must still get its share.
-    if (deps.budget && (deps.budget.remainingMs() < 1000 || deps.budget.signal.aborted)) {
+    // Another tick in the same window can pick up owners without a decision.
+    if (outOfTime() || !inEnqueueWindow()) {
       deferred = true;
       break;
     }
     seen.add(optIn.userId);
     try {
       const candidate = await deps.tasks.pickFor(optIn.userId);
+      assertEnqueueTime();
       const result = await enqueueWeeklyTask(
-        { repo: deps.repo, env: deps.env },
+        { repo: deps.repo, env: deps.env, beforeInsert: assertEnqueueTime },
         {
           userId: optIn.userId,
           week,
@@ -105,7 +126,11 @@ export async function sendWeeklyTaskMail(deps: SendWeeklyTasksDeps): Promise<Wee
       );
       if (result.inserted) enqueued += 1;
       if (result.held) held += 1;
-    } catch {
+    } catch (error) {
+      if (error === windowClosed || deadlineExceeded(error)) {
+        deferred = true;
+        break;
+      }
       failed += 1;
     }
   }

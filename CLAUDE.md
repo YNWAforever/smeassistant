@@ -241,7 +241,7 @@ per workspace; unique `(workspace_id, lower(email))`; **trigger deletes the work
 **1.3.5 Delete graph (pinned by `verify-migrations.sh` and the hardening sweep).** Every FK to `audit_jobs(id)` or `workspaces(id)` carries an
 explicit `on delete` rule: merchant content cascades; audit/provenance rows set null. A bare FK fails CI.
 
-**1.3.6 Migration workflow.** Files `YYYYMMDDHHMMSS_<snake>.sql`, wrapped in `begin; … commit;`, re-runnable (`if not exists`, `create or replace`,
+**1.3.6 Migration workflow — historical, superseded.** The paragraph below describes how the retired Supabase deployment applied its 28 migrations. It is design evidence, not an instruction: do not paste a migration into a hosted console and do not run a Supabase or any CLI migration. The current workflow is the Neon operating contract at the top of this file — additive files in `neon/migrations/NNNN_<snake>.sql`, applied only after `corepack pnpm db:verify` passes on a disposable PostgreSQL, with new objects recorded deliberately in `scripts/neon/catalog.ts`. For that record: files `YYYYMMDDHHMMSS_<snake>.sql`, wrapped in `begin; … commit;`, re-runnable (`if not exists`, `create or replace`,
 guarded constraints). Dry-run: `./supabase/verify-migrations.sh` (needs postgresql-16 binaries and `su postgres`; on Windows run it inside
 `docker run --rm -v "$PWD/supabase:/work/supabase" postgres:16 bash /work/supabase/verify-migrations.sh` — confirm once in Phase 0). Apply by
 pasting into the Supabase dashboard SQL editor in filename order, non-production project first. `0001` is not re-runnable. Never `supabase db push`.
@@ -930,6 +930,8 @@ brand.updated | asset.uploaded | asset.rights_confirmed | assistant.run | consen
 ---
 
 # PART B — PHASED PLAYBOOK
+
+**Historical.** Part B records how the integration was built and is kept as design evidence. It is not a to-do list: the authoritative current state is Part A's Neon operating contract plus `ARCHITECTURE.md` and `docs/implementation/owner-platform-v1/ROADMAP-NEXT.md`. Supabase, Cloudflare Worker, D1 and Sites steps below describe the retired deployment and must not be executed.
 
 Execute in order. Do not start a phase before the previous phase's verification block is green and committed.
 Each phase: create a task list, implement, run verification, write `docs/integration/PHASE-<n>-REPORT.md`, commit.

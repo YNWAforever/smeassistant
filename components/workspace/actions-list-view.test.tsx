@@ -117,7 +117,7 @@ it("keeps evidence in a closed disclosure and the card summary in view", () => {
 });
 
 
-it.each([{ channel: "google" }, { status: "recommended" }, { assignee: "unassigned" }, { due: "today" }, { view: "drafts" }] as const)("lets a nonempty bookmarked list clear its active narrowing (%s)", narrowing => {
+it.each([{ q: "review" }, { channel: "google" }, { status: "recommended" }, { assignee: "unassigned" }, { due: "today" }, { view: "drafts" }] as const)("lets a nonempty bookmarked list clear its active narrowing (%s)", narrowing => {
   const action = buildActionOverview(row, { location: null, latestRun: null, latestVersion: null });
   render(<ActionsListView locale="en" workspaceSlug="shop" workspaceId="w" timezone="Asia/Hong_Kong" role="owner" locations={[]} locationId={null}
     filters={{ location: "primary", ...narrowing }} result={{ actions: [action], counts: { all: 1, drafts: 0, needs_input: 0, awaiting_approval: 0, completed: 0 }, nextCursor: null, hasMore: false }} />);

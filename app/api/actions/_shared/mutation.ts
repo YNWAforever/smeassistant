@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import {
   artifactRepository,
@@ -170,20 +169,6 @@ export async function authorizeVersionMutation(
     return { ok: false, response: json({ error: "unavailable" }, 503) };
   }
   return authorizeScope(req, scope, limit);
-}
-
-/** `${workspaceId}:${location}:${template}:objective:<short hash>` — one open objective action per distinct objective text. */
-export function objectiveDedupeKey(
-  workspaceId: string,
-  locationId: string | null,
-  templateKey: string,
-  objective: string,
-): string {
-  const hash = createHash("sha256")
-    .update(objective.trim().toLowerCase())
-    .digest("hex")
-    .slice(0, 8);
-  return `${workspaceId}:${locationId ?? "all"}:${templateKey}:objective:${hash}`;
 }
 
 export function optionalComment(

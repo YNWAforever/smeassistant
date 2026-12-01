@@ -3,6 +3,7 @@ import { beforeAll, afterAll, beforeEach, describe, expect, it, vi } from "vites
 import { applyMigrations } from "../../scripts/neon/migrations";
 import { startNeonDatabaseFixture, type NeonDatabaseFixture } from "./neon-database";
 import { workspaceReadRepository } from "../../lib/repositories/workspace-read";
+import { artifactRepository } from "../../lib/repositories/artifacts";
 import { listActions, loadActionRows } from "../../lib/workspace/queries-pages";
 import { monthWindow } from "../../lib/workspace/month-window";
 import { notificationRepository } from "../../lib/repositories/notifications";
@@ -226,6 +227,70 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon workspace read models
     expect(await repository.runs(id, [actionId])).toEqual([]);
     expect(await repository.draftVersions(id)).toEqual([]);
     expect(await repository.versions(other, [actionId])).toEqual([]);
+  });
+  it("reads photo rights from each saved caption run with workspace and location scope", async () => {
+    const ws = await workspace();
+    const foreign = await workspace("other");
+    const locations = (await runtime.query<{ id: string }>(`INSERT INTO locations(workspace_id,slug,name)
+      VALUES ($1,'main','Main'), ($1,'branch','Branch') RETURNING id`, [ws])).rows;
+    const main = locations[0]!.id;
+    const branch = locations[1]!.id;
+    const actionId = await action(ws, main, 10);
+    const photo = async (workspaceId: string, locationId: string | null, name: string) =>
+      (await runtime.query<{ id: string }>(`INSERT INTO assets(workspace_id,location_id,kind,storage_path,filename,rights_status)
+        VALUES ($1,$2,'image',$3,$3,'approved') RETURNING id`, [workspaceId, locationId, name])).rows[0]!.id;
+    const first = await photo(ws, main, "first.webp");
+    const shared = await photo(ws, null, "shared.webp");
+    const otherBranch = await photo(ws, branch, "other-branch.webp");
+    const otherShop = await photo(foreign, null, "other-shop.webp");
+    await runtime.query("UPDATE actions SET template_key='social-post', provided_inputs=jsonb_build_object('asset_id',$2::text) WHERE id=$1", [actionId, shared]);
+    const version = async (number: number, input: Record<string, unknown>) => {
+      const { id: runId } = (await runtime.query<{ id: string }>(`INSERT INTO action_runs(workspace_id,action_id,agent_key,state,input,finished_at)
+        VALUES ($1,$2,'social_post','succeeded',$3,now()) RETURNING id`, [ws, actionId, input])).rows[0]!;
+      await runtime.query(`INSERT INTO output_versions(workspace_id,action_id,action_run_id,version_no,body,author_type)
+        VALUES ($1,$2,$3,$4,'Saved caption','agent')`, [ws, actionId, runId, number]);
+    };
+    await version(1, { provided_inputs: { asset_id: first } });
+    await version(2, { asset_id: shared });
+    await version(3, { provided_inputs: { asset_id: shared, text_only: true } });
+    await version(4, { provided_inputs: { asset_id: otherBranch } });
+    await version(5, { provided_inputs: { asset_id: otherShop } });
+    await version(6, { provided_inputs: { asset_id: "invalid-id" } });
+    await runtime.query("UPDATE assets SET rights_status='rejected' WHERE id=$1", [first]);
+    const hidden = { id: null, filename: null, rightsStatus: null, inherited: false };
+    const readPhotos = async (locationScope: string[] | null) =>
+      (await repository.versions(ws, [actionId], { locationScope })).map(row => row.captionPhoto);
+    expect(await readPhotos(null)).toEqual([
+      hidden, hidden, hidden, null,
+      { id: shared, filename: "shared.webp", rightsStatus: "approved", inherited: false },
+      { id: first, filename: "first.webp", rightsStatus: "rejected", inherited: false },
+    ]);
+    expect(await readPhotos([branch])).toEqual([
+      hidden, hidden, hidden, null, { id: shared, filename: "shared.webp", rightsStatus: "approved", inherited: false }, hidden,
+    ]);
+
+    await version(7, { provided_inputs: { asset_id: first } });
+    const [base] = await repository.versions(ws, [actionId]);
+    const { id: actor } = (await runtime.query<{ id: string }>(`INSERT INTO app_users(email)
+      VALUES ('caption-owner@example.test') RETURNING id`)).rows[0]!;
+    const artifacts = artifactRepository(runtime);
+    const edit = (baseVersionId: string, body: string) => artifacts.createOutputVersion({
+      actionId, actor, authorType: "user", actionRunId: null, baseVersionId, body, alt: null, meta: {},
+    });
+    const firstEdit = await edit(base!.id, "First owner edit");
+    const secondEdit = await edit(firstEdit.version_id, "Second owner edit");
+    expect(await edit(firstEdit.version_id, "Second owner edit")).toEqual(secondEdit);
+    const [latest, earlierEdit] = await repository.versions(ws, [actionId], { locationScope: [main] });
+    for (const saved of [latest, earlierEdit]) {
+      expect(saved).toMatchObject({ author_type: "user", captionPhoto: { filename: "first.webp", rightsStatus: "rejected", inherited: true } });
+    }
+    expect(latest).toMatchObject({ id: secondEdit.version_id, approval_state: "draft" });
+    expect((await readPhotos([branch]))[0]).toEqual({ ...hidden, inherited: true });
+
+    await version(10, { provided_inputs: { text_only: true } });
+    const [textOnly] = await repository.versions(ws, [actionId]);
+    await edit(textOnly!.id, "Owner edit of text-only caption");
+    expect((await readPhotos([main]))[0]).toBeNull();
   });
   /**
    * DELIBERATE CHANGE OF CONTRACT. This asserted the newest row by

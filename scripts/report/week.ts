@@ -63,6 +63,34 @@ export function weekContaining(instant: Date): ReportWeek {
   return build(year, Math.round((monday - week1Monday(year)) / WEEK_MS) + 1);
 }
 
+/** Normalize an explicit UTC or offset-bearing instant without losing its PostgreSQL precision. */
+export function parseZonedTimestamp(value: string, fractionalDigits: 3 | 6 = 3): string | null {
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!match || match[0] !== value) return null;
+  const [, local, fraction = "", zone] = match;
+  if (fraction.length > fractionalDigits) return null;
+  // Date accepts overflow such as 30 February and 24:00. Compare the supplied
+  // local fields at UTC before applying the input's offset.
+  const wallClock = new Date(`${local}Z`);
+  if (Number.isNaN(wallClock.getTime()) || wallClock.toISOString().slice(0, 19) !== local) return null;
+  const instant = new Date(`${local}.${fraction.slice(0, 3).padEnd(3, "0")}${zone}`);
+  if (Number.isNaN(instant.getTime())) return null;
+  const utc = instant.toISOString();
+  if (utc.length !== 24 || utc.startsWith("0000-")) return null;
+  const microseconds = fraction.slice(3).padEnd(3, "0");
+  return microseconds === "000" ? utc : `${utc.slice(0, -1)}${microseconds}Z`;
+}
+
+/** Inclusive cutoff at the last microsecond before the exclusive week end. */
+export function weekCloseCutoff(end: Date): string {
+  return new Date(end.getTime() - 1).toISOString().replace(/Z$/, "999Z");
+}
+
+export function pilotCutoffLabel(end: Date, cutoff: string): string {
+  if (cutoff === weekCloseCutoff(end)) return "Week-close report";
+  return Date.parse(cutoff) < end.getTime() ? "Snapshot before week close" : "Snapshot after week close";
+}
+
 /** The default: the last complete week. A partial week reads as a drop that is not real. */
 export function lastCompleteWeek(now: Date): ReportWeek {
   return weekContaining(new Date(weekContaining(now).start.getTime() - DAY_MS));

@@ -29,20 +29,22 @@ const sentinels = {
   NEON_AUTH_COOKIE_SECRET: `auth-cookie-secret-${uuid()}`,
   RATE_LIMIT_SECRET: `rate-limit-secret-${uuid()}`,
   WORKSPACE_COMPLETION_SECRET: `workspace-completion-secret-${uuid()}`,
+  CRON_SECRET: `cron-auth-secret-${uuid()}`,
+  MAIL_UNSUBSCRIBE_SECRET: `mail-unsubscribe-secret-${uuid()}`,
   STRIPE_SECRET_KEY: `stripe-secret-${uuid()}`,
   STRIPE_WEBHOOK_SECRET: `stripe-webhook-secret-${uuid()}`,
   RESEND_API_KEY: `resend-secret-${uuid()}`,
   OPENROUTER_API_KEY: `openrouter-secret-${uuid()}`,
 };
 
+// Invoke the installed Next CLI directly on every platform.
+const buildArgs = [resolve(root, "node_modules/next/dist/bin/next"), "build"];
 // Explicit local opt-in for shared dependency junctions; CI keeps Turbopack.
-const buildArgs = ["pnpm", "exec", "next", "build"];
 if (process.env.SME_TEST_WEBPACK === "1") buildArgs.push("--webpack");
-execFileSync("corepack", buildArgs, {
+execFileSync(process.execPath, buildArgs, {
   cwd: root,
   env: { ...process.env, SERPAPI_KEY: sentinels.SERPAPI_API_KEY, ...sentinels },
   stdio: "inherit",
-  shell: process.platform === "win32",
 });
 
 const publicExtensions = new Set([".css", ".html", ".js", ".json", ".map", ".rsc", ".txt"]);

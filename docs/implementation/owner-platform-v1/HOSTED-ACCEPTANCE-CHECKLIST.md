@@ -129,9 +129,10 @@ ROLLBACK;
      corepack pnpm launch:check --origin https://smeassistant.vercel.app --canonical-origin <canonical> --claim-flag off
      ```
 
-  2. Save the printed result list (it contains no secrets).
+  2. For Phase 22, use the authorized release checkout and append `--expect-closed-billing` when the pilot candidate is meant to keep billing closed. This adds an anonymous GET of `/zh-HK/pricing` and checks the Growth card, the subscription FAQ and the absence of a signup link in the pricing content.
+  3. Save the printed result list (it contains no secrets).
 - **Reading a failure (from the 23 Nov rehearsal):**
-  - `robots.txt`, `sitemap.xml`, canonical or hreflang failing while the locale pages pass means the **deployment was built** with a different `NEXT_PUBLIC_SITE_URL` than the origin you are probing. Rebuild with the deployed origin; probing a different origin from the one baked into the build cannot pass.
+  - If metadata points to the wrong origin, compare the build’s `NEXT_PUBLIC_SITE_URL` with `--canonical-origin`. The sitemap probe checks every location for a canonical host, a served locale and a unique URL, and excludes the owner, report, unlock and scanning sections. The robots probe expects the owner exclusion in the wildcard crawler group and one canonical sitemap declaration.
   - The member mail preference returning `500` instead of `401 unauthenticated` means the deployment cannot reach its **Neon Auth** endpoint (`identity_session_failed`); this probe doubles as an Auth reachability check.
   - All 13 probes pass against the full acceptance environment (real server, fixture identity, owned Postgres); the exit-0 output there is the baseline this step is compared with.
 - **Evidence:** the time; each probe's name and `passed` / `failed` / `blocked`; the exit code.
@@ -643,27 +644,17 @@ ROLLBACK;
 > **Exposure:** with `WEEKLY_TASK_MAIL_ENABLED=1` and mail open, every opted-in member can receive one email each Monday. `MAIL_RECIPIENT_ALLOWLIST` is the only thing between a staged send and a real customer; keep it at the decided test recipients. **Rollback:** unset `WEEKLY_TASK_MAIL_ENABLED` (no new rows) or set `MAIL_PAUSED=true` (queued rows kept, nothing sends), then redeploy.
 
 - **Needs:** DEC-05 (recipients) and DEC-07 (sender, channel); the mail provider key. **Cost:** the sends you authorize — one message per opted-in member per week.
-- **Preconditions:** §2's journal includes `0029_pilot_weekly_email.sql`; mail is open at the Phase 21 template version (`APPLICATION_MAIL_APPROVED=2026-11-mail-v3`; the older `2026-10-mail-v2` leaves every kind closed) with `RESEND_API_KEY`, `REPORT_EMAIL_FROM`, `APP_ORIGIN` and `MAIL_UNSUBSCRIBE_SECRET`. The pass only enqueues during the **Monday 09:00 hour in `Asia/Hong_Kong`**; a deployment outside that hour sends nothing, which is expected rather than a failure.
+- **Preconditions:** §2's journal includes `0029_pilot_weekly_email.sql` and `0030_pilot_email_assignment_time.sql`; mail is open at the Phase 21 template version (`APPLICATION_MAIL_APPROVED=2026-11-mail-v3`; the older `2026-10-mail-v2` leaves every kind closed) with `RESEND_API_KEY`, `REPORT_EMAIL_FROM`, `APP_ORIGIN` and `MAIL_UNSUBSCRIBE_SECRET`. The weekly pass only enqueues during the **Monday 09:00 hour in `Asia/Hong_Kong`**. The shared mail sender can drain queued rows on later ticks, including after the enqueue window.
 - **Steps:**
   1. Sign in as the test owner, open Settings → Notifications → your own emails, enable "One task for the week" and save. Confirm the note about a possible no-email group is on screen before saving.
   2. In Vercel set `WEEKLY_TASK_MAIL_ENABLED=1` (exactly `1`) with the allowlist at the test recipients → redeploy.
   3. On a Monday between 09:00 and 09:59 HKT, invoke the cron route once with its bearer secret (`POST /api/cron/dispatch`). Record the `weekly` object from the response.
-  4. Check the outbox:
-
-     ```sql
-     BEGIN TRANSACTION READ ONLY;
-     SET LOCAL ROLE smeassistant_migrator;
-     SELECT id, user_id, kind, state, hold_reason, dedupe_key, expires_at,
-            to_address IS NOT NULL AS has_address, sent_at
-       FROM public.mail_outbox WHERE kind = 'weekly_task' ORDER BY created_at DESC LIMIT 20;
-     ROLLBACK;
-     ```
-
-  5. Confirm exactly one row for that owner and week, its state, the arrival time, that the task link opens the named action, and that the unsubscribe link opens `/unsubscribe`.
-  6. Confirm the negatives: an owner with no open task has no row; a control-arm owner holds with `experiment_control`; a member who never opted in has no row.
-  7. Roll back with `WEEKLY_TASK_MAIL_ENABLED` unset → redeploy.
-- **Evidence:** deployment ID; week label; the dispatch `weekly` object (`state`, `considered`, `enqueued`, `held`, `failed`, `deferred`); `mail_outbox` IDs, state, `hold_reason` and `sent_at`; arrival time; a screenshot of the switch and of the received message with the recipient's address redacted.
-- **Pass:** one opted-in owner, one row, one arrival, the correct language and task link; no row for any negative case; nothing `held` for a reason the runbook does not explain. **Fail:** a send to anyone outside the allowlist, more than one row per owner-week, a control-arm row that sent, or a row for an owner with no open task.
+  4. Run the [weekly outbox check](../../operations/check-weekly-task-mail.sql) for the staged week and the [staff receipt check](../../operations/check-weekly-staff-send.sql) with the approved account and locale. Follow `pending` across ticks. For the recipient, verify `matched`, `within_week` and one total sent weekly row. Enter both results in the [staff send record](../../operations/weekly-task-email.md#record-the-staff-send-g1).
+  5. Confirm arrival in the approved staff inbox, the expected locale, and that the task link opens the named action. Use one-click unsubscribe and confirm the weekly preference is off for that staff account.
+  6. Confirm the negative cases for the designated test accounts. Use the receipt check’s `staff_weekly_rows` to verify zero rows for the no-task and no-opt-in accounts. For the opted-in control account with an eligible task, expect `staff_weekly_rows = 1`, `staff_control_holds = 1` and `matching_staff_receipts = 0`.
+  7. Unset `WEEKLY_TASK_MAIL_ENABLED` and redeploy to stop new weekly enqueues. Set `MAIL_PAUSED=true` in the same change if pending rows must wait. To drain pending rows later, release the mail pause with the approved allowlist in force and keep the weekly enqueue flag closed.
+- **Evidence:** complete the staff send record with the deployment ID, week, dispatch `weekly` and `mail` summaries, aggregate query results and inbox and unsubscribe observations. Redact addresses and unsubscribe URLs from any screenshots.
+- **Pass:** exactly one weekly row and matching provider receipt recorded within the staged week for the opted-in staff owner, one arrival in the approved inbox, the correct locale and task link, and the weekly preference off after unsubscribe. The no-task and no-opt-in cases have zero rows. An opted-in control-arm owner with an eligible task has one `experiment_control` hold. **Fail** on any send outside the allowlist, duplicate owner-week rows, a control-arm send, a row for an owner with no eligible task, or an unexplained hold.
 - **Fill in:** a new §5 row "Phase 21 weekly task email (staged)" in the release-evidence file; attach the `report:pilot --pack` file for the week once the cohort is enrolled.
 
 ## Invitations and report recovery (not run)

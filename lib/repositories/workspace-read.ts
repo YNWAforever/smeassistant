@@ -8,6 +8,7 @@ import type { WorkspaceRow, LocationRow, UsageRow, SnapshotRow, LocationCardRow 
 import type { ActionState } from "../domain";
 import type { ActionRow } from "../workspace/overview";
 import { parseVersionMeta } from "../workspace/version-meta";
+import { CAPTION_LINEAGE_SQL } from "../workspace/caption-lineage-sql";
 import type { ScanSnapshotRow, ScanDiffRow } from "../workspace/snapshots";
 import type { AeoSnapshotRow } from "../trends/aeo-trend-model";
 import { COPY_FOLLOW_UP_EVENT, type HomeCopyFollowUp } from "../workspace/copy-follow-up";
@@ -17,7 +18,7 @@ import type { RunRow, VersionRow, MeasurementRow, AuditEventRow, NotificationRow
 
 export const SNAPSHOT_COLUMNS = "id, job_id, workspace_id, location_id, market, observed_at::text, scoring_version, overall_score, coverage, module_states, metrics, website_checks, comparable_to, diff_id, created_at::text";
 export const DIFF_COLUMNS = "id, base_job_id, head_job_id, comparable, incomparable_reason, composite_withheld_reason, intersection_modules, composite_base, composite_head, composite_delta, resolved_findings, regressed_findings, decayed_findings, lost_coverage, gained_coverage, created_at::text";
-const ACTION_COLUMNS = "id, source_snapshot_id, workspace_id, location_id, template_key, source, source_finding_keys, title, summary, evidence, priority, priority_score, priority_factors, effort_minutes, required_inputs, provided_inputs, assignee_user_id, due_at::text, action_state, measurement_state, capability, offer_id, created_at::text, updated_at::text";
+const ACTION_COLUMNS = "id, source_snapshot_id, workspace_id, location_id, template_key, source, source_finding_keys, title, summary, evidence, priority, priority_score, priority_factors, effort_minutes, required_inputs, provided_inputs, dedupe_key, assignee_user_id, due_at::text, action_state, measurement_state, capability, offer_id, created_at::text, updated_at::text";
 
 function pageLimit(value: number): number {
   if (!Number.isSafeInteger(value) || value < 0) throw new Error("invalid_page_limit");
@@ -182,14 +183,36 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
     // now that delivery_state can also read publishing/published/cancelled
     // (P4.6). Deliberately not `first_published_at`: that is a 0014 column,
     // and this query runs on every action page with the publish flag off.
-    async versions(workspaceId: string, actionIds: string[]): Promise<VersionRow[]> {
+    async versions(workspaceId: string, actionIds: string[], captionPhotos?: { locationScope: readonly string[] | null }): Promise<VersionRow[]> {
       if (!actionIds.length) return [];
-      const raw = await rows<Omit<VersionRow, "origin" | "agentKey" | "checked" | "guardrails" | "agentNotes" | "acceptanceCriteria" | "offerRevision"> & { meta: unknown }>(
-        `SELECT v.id, v.action_id, v.version_no, v.body, v.alt_text, v.author_type,
-        v.author_user_id, v.approval_state, v.delivery_state, v.approved_at::text, v.reviewer_comment, v.created_at::text,
-        v.first_exported_at::text, v.meta
+      const photoLineage = captionPhotos ? `WITH RECURSIVE caption_versions AS (
+        SELECT v.id, v.workspace_id, v.action_id, v.version_no, v.action_run_id, v.author_type
         FROM output_versions v JOIN actions a ON a.id=v.action_id AND a.workspace_id=v.workspace_id
-        WHERE a.workspace_id=$1 AND v.action_id=ANY($2::uuid[]) ORDER BY v.version_no DESC`, [workspaceId, actionIds]);
+        WHERE v.workspace_id=$1 AND v.action_id=ANY($2::uuid[]) AND a.template_key='social-post'
+      ), ${CAPTION_LINEAGE_SQL}` : "";
+      const photoColumn = captionPhotos ? `,
+        CASE WHEN ref.asset_id IS NOT NULL AND ref.text_only IS DISTINCT FROM 'true'::jsonb
+          THEN jsonb_build_object('id', photo.id, 'filename', photo.filename, 'rightsStatus', photo.rights_status, 'inherited', v.action_run_id IS NULL)
+        END AS "captionPhoto"` : "";
+      const photoJoins = captionPhotos ? `
+        LEFT JOIN caption_lineage lineage ON lineage.id=v.id
+        LEFT JOIN action_runs r ON r.id=lineage.run_id AND r.action_id=v.action_id AND r.workspace_id=v.workspace_id
+          AND r.agent_key='social_post' AND r.state='succeeded'
+        CROSS JOIN LATERAL (
+          SELECT coalesce(r.input #>> '{provided_inputs,asset_id}', r.input->>'asset_id') AS asset_id,
+                 coalesce(r.input #> '{provided_inputs,text_only}', r.input->'text_only') AS text_only
+        ) ref
+        LEFT JOIN assets photo ON photo.id=CASE WHEN ref.asset_id ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+            THEN ref.asset_id::uuid END
+          AND photo.workspace_id=a.workspace_id AND photo.kind='image'
+          AND (photo.location_id IS NULL OR (photo.location_id=a.location_id AND ($3::uuid[] IS NULL OR photo.location_id=ANY($3::uuid[]))))` : "";
+      const raw = await rows<Omit<VersionRow, "origin" | "agentKey" | "checked" | "guardrails" | "agentNotes" | "acceptanceCriteria" | "offerRevision"> & { meta: unknown }>(
+        `${photoLineage}
+         SELECT v.id, v.action_id, v.version_no, v.body, v.alt_text, v.author_type,
+        v.author_user_id, v.approval_state, v.delivery_state, v.approved_at::text, v.reviewer_comment, v.created_at::text,
+        v.first_exported_at::text, v.meta${photoColumn}
+        FROM output_versions v JOIN actions a ON a.id=v.action_id AND a.workspace_id=v.workspace_id${photoJoins}
+        WHERE a.workspace_id=$1 AND v.action_id=ANY($2::uuid[]) ORDER BY v.version_no DESC`, captionPhotos ? [workspaceId, actionIds, captionPhotos.locationScope] : [workspaceId, actionIds]);
       return raw.map(({ meta, ...version }) => ({ ...version, ...parseVersionMeta(meta, version.author_type) }));
     },
     async latestConnection(workspaceId: string): Promise<{ status: IntegrationsModel["google"]["status"]; expires_at: string | null; updated_at: string | null; created_at: string } | null> {

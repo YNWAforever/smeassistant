@@ -94,6 +94,7 @@ export interface ActionRow {
   effort_minutes: number;
   required_inputs: unknown;
   provided_inputs: unknown;
+  dedupe_key?: string;
   /** Selected by ACTION_COLUMNS; optional so existing fixtures keep compiling. */
   source_snapshot_id?: string | null;
   /**

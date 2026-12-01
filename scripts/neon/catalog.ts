@@ -22,6 +22,7 @@ export const additionalTriggers: string[] = ["workspace_members_prevent_owner_re
 // Exact PostgreSQL definitions added by 0015; the independently retained legacy catalog stays unchanged.
 export const additionalIndexes = [
   { tablename: "action_runs", indexname: "action_runs_latest_metadata_idx", indexdef: "CREATE INDEX action_runs_latest_metadata_idx ON public.action_runs USING btree (workspace_id, action_id, created_at DESC, id DESC) INCLUDE (state)" },
+  { tablename: "action_runs", indexname: "action_runs_open_idx", indexdef: "CREATE INDEX action_runs_open_idx ON public.action_runs USING btree (created_at) WHERE (state = ANY (ARRAY['queued'::text, 'running'::text]))" },
   { tablename: "actions", indexname: "actions_list_keyset_idx", indexdef: "CREATE INDEX actions_list_keyset_idx ON public.actions USING btree (workspace_id, COALESCE(priority_score, (0)::numeric) DESC, updated_at DESC, id DESC) INCLUDE (location_id, action_state, template_key)" },
   { tablename: "output_versions", indexname: "output_versions_latest_metadata_idx", indexdef: "CREATE INDEX output_versions_latest_metadata_idx ON public.output_versions USING btree (workspace_id, action_id, version_no DESC, id DESC) INCLUDE (approval_state, delivery_state, first_exported_at)" },
   { tablename: "studio_conversations", indexname: "studio_conversations_owner_recent_idx", indexdef: "CREATE INDEX studio_conversations_owner_recent_idx ON public.studio_conversations USING btree (workspace_id, created_by, last_message_at DESC, id DESC)" },
@@ -224,6 +225,9 @@ export async function verifyCatalog(pool: Pool) {
   assert.deepEqual(columns(actual.columns.filter(row => row.table_name === "owner_pilot_enrollments" && row.column_name === "email_arm")), [
     phase21Column("owner_pilot_enrollments", "email_arm", "text", "text", "NO", "'not_run'::text"),
   ], "pilot email arm defaults to not_run");
+  assert.deepEqual(columns(actual.columns.filter(row => row.table_name === "owner_pilot_enrollments" && row.column_name === "email_arm_assigned_at")), [
+    phase21Column("owner_pilot_enrollments", "email_arm_assigned_at", "timestamp with time zone", "timestamptz", "YES", null),
+  ], "pilot email assignment time preserves unknown legacy history");
   assert.deepEqual(actual.tables.find(row=>row.name==='conversation_document_versions'),{name:'conversation_document_versions',rls:true},'document versions table and RLS');
   for(const name of ['conversation_research_accounts','conversation_research_ledger','conversation_search_briefs']) assert.deepEqual(actual.tables.find(row=>row.name===name),{name,rls:true},`${name} table and RLS`);
   for (const name of additionalTables) assert.deepEqual(actual.tables.find(row => row.name === name), {name, rls:true}, `${name} table and RLS`);

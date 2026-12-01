@@ -280,7 +280,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon mail outbox repositor
       (await runtime.query("SELECT mail_rescan_complete,mail_regression_alert FROM workspace_members WHERE workspace_id=$1 AND user_id=$2", [ws, u]))
         .rows[0],
     ).toEqual({ mail_rescan_complete: false, mail_regression_alert: true });
-    expect(await row(queuedId)).toMatchObject({ state: "held", hold_reason: "opted_out" });
+    expect(await row(queuedId)).toMatchObject({ state: "held", hold_reason: "opted_out", to_address: null });
     // A different kind's queued row is untouched.
     expect(await row(otherKindId)).toMatchObject({ state: "queued", hold_reason: null });
   });

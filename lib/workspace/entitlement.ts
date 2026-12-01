@@ -1,18 +1,14 @@
-import { COMMERCIAL_CONTRACT } from "@/lib/commercial/contract";
-
-export const WORKSPACE_TIERS = ["lite", "paid"] as const;
-export type WorkspaceTier = (typeof WORKSPACE_TIERS)[number];
-
-const WORKSPACE_TIER_SET = new Set<string>(WORKSPACE_TIERS);
+import { deliveryAllowanceForTier, isWorkspaceTier, WORKSPACE_TIERS, type WorkspaceTier } from "@/lib/commercial/allowance";
 
 /**
- * Runtime guard for every boundary that accepts a tier from JSON, Stripe, or
- * the database. Tier strings are authorization inputs: a typo must not become
- * a new paid plan by accident.
+ * The tier shape, its runtime guard and the per-period delivery allowance live
+ * in `lib/commercial/allowance.ts`, which imports nothing from the vendored
+ * `@sme-scanner/*` packages. This module re-exports them so existing callers
+ * keep one import, and adds the Stripe mapping and the paid check, which need
+ * nothing else.
  */
-export function isWorkspaceTier(value: unknown): value is WorkspaceTier {
-  return typeof value === "string" && WORKSPACE_TIER_SET.has(value);
-}
+export { deliveryAllowanceForTier, isWorkspaceTier, WORKSPACE_TIERS };
+export type { WorkspaceTier };
 
 const STRIPE_ENTITLED_STATUSES = new Set(["active", "trialing", "past_due"]);
 const STRIPE_UNENTITLED_STATUSES = new Set([
@@ -47,14 +43,4 @@ export function workspaceTierForStripeSubscriptionStatus(status: unknown): Works
  */
 export function isWorkspacePaid(tier: string | null | undefined): boolean {
   return tier === "paid";
-}
-
-/**
- * Local addition (CLAUDE.md §3.10): approved-delivery allowance per period,
- * copied onto `workspace_usage.allowance` when the row is created. Reads the
- * one versioned commercial contract (`lib/commercial/contract.ts`) instead of
- * hard-coding the numbers a second time here.
- */
-export function deliveryAllowanceForTier(tier: WorkspaceTier): number | null {
-  return COMMERCIAL_CONTRACT.tiers[tier].deliveryAllowance;
 }

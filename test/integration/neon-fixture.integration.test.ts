@@ -9,6 +9,9 @@ it('owned network-none relay supports distinct SQL clients and closes on cleanup
   try{const ids=await Promise.all([a.query('SELECT pg_backend_pid() AS id'),b.query('SELECT pg_backend_pid() AS id')]);expect(ids[0].rows[0].id).not.toBe(ids[1].rows[0].id);expect((await a.query('SELECT 1 AS value')).rows[0].value).toBe(1);}finally{a.release();b.release();}
   const state=JSON.parse(execFileSync('docker',['inspect',fixture.containerName],{encoding:'utf8'}))[0];expect(state.HostConfig.NetworkMode).toBe('none');expect(state.HostConfig.PortBindings).toEqual({});
  }finally{await pool.end();fixture.stop();}
+ const remaining = execFileSync('docker', ['container', 'ls', '-aq', '--no-trunc', '--filter', `id=${fixture.containerId}`], { encoding: 'utf8', timeout: 5_000 });
+ expect(remaining.trim()).toBe('');
+ expect(() => fixture.stop()).not.toThrow();
  const stopped=new Pool({connectionString:fixture.databaseUrl,connectionTimeoutMillis:1000});try{await expect(stopped.query('SELECT 1')).rejects.toThrow();}finally{await stopped.end();}
 });
 

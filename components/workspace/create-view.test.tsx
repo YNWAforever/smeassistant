@@ -66,7 +66,7 @@ describe("Direct Fimmick tools", () => {
     expect(links.every(link => link.relList.contains("noreferrer"))).toBe(true);
     // Opening another tab must be announced, not only shown by the icon.
     expect(links.map(link => link.querySelector(".sr-only")?.textContent?.trim())).toEqual([labels.opensInNewTab]);
-    expect(tools.querySelector("a.text-link")?.getAttribute("href")).toBe(`/${locale}/owner/kam-man-house/business/assets?location=yik-yam`);
+    expect(tools.querySelector("a.text-link")?.getAttribute("href")).toBe(`/${locale}/owner/kam-man-house/business/assets?upload=photo&location=yik-yam`);
     expect(tools.nextElementSibling).toBe(root.querySelector(".create-tabs"));
   });
 

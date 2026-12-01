@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge"
 import { PageIntro, SectionCard } from "@/components/product-ui"
 import { copy, type PrototypeLocale } from "@/lib/copy"
 import { resolveText } from "@/lib/domain"
+import { actionFromQueueHref } from "@/lib/workspace/action-queue-links"
 import { formatDay, ordinal, priorityClass, priorityLabel, withLocation } from "@/lib/workspace/format"
 import type { CalendarModel } from "@/lib/workspace/queries-pages"
 import { fill } from "@/lib/copy-ui"
@@ -19,13 +20,13 @@ import { fill } from "@/lib/copy-ui"
  * `next_run_at <` query anywhere), and CLAUDE.md forbids adding a second
  * scheduler here. A rescan happens when the owner starts one.
  */
-/** `embedded`: shown as the Due view inside the Actions queue frame, which supplies the header. */
-export function CalendarView({ locale, workspaceSlug, timezone, model, embedded = false }: { locale: PrototypeLocale; workspaceSlug: string; timezone: string; model: CalendarModel; embedded?: boolean }) {
+/** `queueLocation` is supplied by the Tasks queue when this is its Due view. */
+export function CalendarView({ locale, workspaceSlug, timezone, model, queueLocation }: { locale: PrototypeLocale; workspaceSlug: string; timezone: string; model: CalendarModel; queueLocation?: string }) {
   const pc = copy[locale].workspaceHome.calendar
   const base = `/${locale}/owner/${workspaceSlug}`
   return (
     <div className="calendar-page">
-      {!embedded && <PageIntro eyebrow={pc.plannedWorkAndMonitoring} title={pc.calendar} description={pc.everyItemHasA} />}
+      {!queueLocation && <PageIntro eyebrow={pc.plannedWorkAndMonitoring} title={pc.calendar} description={pc.everyItemHasA} />}
       <SectionCard className="calendar-card">
         <div className="section-card-heading"><div><p className="eyebrow">{pc.monitoringCadence}</p><h2>{pc.rescanCadence}</h2></div><Badge variant="outline">{pc.youRunThese}</Badge></div>
         {model.nextScans.length === 0 ? <p>{pc.noCadenceYetOn}</p> : (
@@ -39,7 +40,15 @@ export function CalendarView({ locale, workspaceSlug, timezone, model, embedded 
         <div className="section-card-heading"><div><p className="eyebrow">{pc.actionsWithADue}</p><h2>{pc.plannedWork}</h2></div><Badge variant="outline">{model.dueActions.length}</Badge></div>
         {model.dueActions.length === 0 ? <EmptyState locale={locale} kind="noData" title={copy[locale].shell.empty.due.title} body={copy[locale].shell.empty.due.body} /> : (
           <div className="compact-action-list">
-            {model.dueActions.map((action) => <Link key={action.id} href={withLocation(`${base}/actions/${action.id}`, action.location.slug === "all" ? undefined : action.location.slug)}><span className={`priority-marker ${priorityClass(action.priority)}`} /><div><strong>{resolveText(action.title, locale)}</strong><small><MapPin /> {resolveText(action.location.name, locale)} · {formatDay(action.dueAt ?? null, locale, timezone)} · {priorityLabel(action.priority, locale)}</small></div></Link>)}
+            {model.dueActions.map(action => {
+              const href = queueLocation
+                ? actionFromQueueHref(base, action.id, queueLocation, { view: "due" })
+                : withLocation(`${base}/actions/${action.id}`, action.location.slug === "all" ? undefined : action.location.slug)
+              return <Link key={action.id} href={href}>
+                <span className={`priority-marker ${priorityClass(action.priority)}`} />
+                <div><strong>{resolveText(action.title, locale)}</strong><small><MapPin /> {resolveText(action.location.name, locale)} · {formatDay(action.dueAt ?? null, locale, timezone)} · {priorityLabel(action.priority, locale)}</small></div>
+              </Link>
+            })}
           </div>
         )}
       </SectionCard>

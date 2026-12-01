@@ -1,6 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { assertOwnedPostgresContainer, assertOwnedPostgresFixture, startNeonDatabaseFixture } from "./neon-database";
 
-import { assertOwnedPostgresContainer, assertOwnedPostgresFixture } from "./neon-database";
+const runDocker = vi.hoisted(() => vi.fn<(command: string, args: string[]) => string>());
+vi.mock("node:child_process", async importOriginal => ({
+  ...await importOriginal<typeof import("node:child_process")>(),
+  execFileSync: runDocker,
+}));
 
 const ownedFixture = {
   databaseUrl: "postgresql://postgres:postgres@127.0.0.1:54321/sme_neon_it_abc",
@@ -55,4 +60,46 @@ describe("assertOwnedPostgresContainer", () => {
       "unsafe_postgres_container",
     );
   });
+});
+
+it.each([
+  { removalSucceeds: true, dockerArgs: [] },
+  { removalSucceeds: true, dockerArgs: ["--host", "unix:///var/run/docker.sock"] },
+  { removalSucceeds: false, dockerArgs: ["--context", "local-tls"] },
+])("uses the selected Docker target for startup and rollback ($dockerArgs)", async ({ removalSucceeds, dockerArgs }) => {
+  const startupError = new Error("database startup interrupted");
+  const cleanupError = new Error("Docker removal failed");
+  const abort = new AbortController();
+  const containerId = "a".repeat(64);
+  let labels: Record<string, string> = {};
+  runDocker.mockImplementation((_command, args) => {
+    switch (args[dockerArgs.length]) {
+      case "run":
+        labels = Object.fromEntries(args.flatMap((arg, index) => arg === "--label" ? [args[index + 1].split("=")] : []));
+        return containerId;
+      case "exec":
+        abort.abort(startupError);
+        return "ready";
+      case "inspect":
+        return JSON.stringify([{ Id: containerId, Config: { Labels: labels } }]);
+      case "rm":
+        if (!removalSucceeds) throw cleanupError;
+        return containerId;
+      default:
+        throw new Error(`Unexpected Docker command ${args[dockerArgs.length]}`);
+    }
+  });
+  try {
+    const failure = await startNeonDatabaseFixture("test", { signal: abort.signal, dockerArgs }).catch((error: unknown) => error);
+    expect(runDocker.mock.calls.map(([, args]) => args[dockerArgs.length])).toEqual(["run", "exec", "inspect", "rm"]);
+    expect(runDocker.mock.calls.map(([, args]) => args.slice(0, dockerArgs.length))).toEqual(Array(4).fill(dockerArgs));
+    expect(runDocker.mock.lastCall).toEqual(["docker", [...dockerArgs, "rm", "-f", containerId], expect.anything()]);
+    if (removalSucceeds) expect(failure).toBe(startupError);
+    else expect(failure).toMatchObject({
+      name: "PostgresFixtureCleanupError", errors: [startupError, cleanupError],
+      containerName: expect.stringMatching(/^sme-neon-it-db-[0-9a-f]{12}$/), containerId,
+    });
+  } finally {
+    runDocker.mockReset();
+  }
 });

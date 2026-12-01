@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { copy } from "@/lib/copy";
-import { tabHref } from "./actions-list-view";
+import { actionQueueTabHref as tabHref } from "@/lib/workspace/action-queue-links";
 import { ActionsQueueFrame, type QueueView } from "./actions-queue-frame";
 
 const base = "/en/owner/kam-man-house";

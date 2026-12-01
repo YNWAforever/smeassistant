@@ -27,13 +27,22 @@ export function useFocusClearOfBars(top: string, bottom: string) {
         const rect = element.getBoundingClientRect()
         return rect.height > 0 && getComputedStyle(element).display !== "none" ? rect : null
       }
+      const above = bar(top)
       const below = bar(bottom)
+      const visibleTop = (above?.bottom ?? 0) + gap
       if (below && box.bottom > below.top - gap && box.top < below.bottom) {
-        window.scrollBy({ top: box.bottom - below.top + gap, behavior: "instant" })
+        const visibleBottom = below.top - gap
+        if (box.height <= visibleBottom - visibleTop) {
+          window.scrollBy({ top: box.bottom - visibleBottom, behavior: "instant" })
+          return
+        }
+        // A fragment can focus a whole form. Keep its start visible when it cannot fit between the bars.
+        if (box.top < visibleTop || box.top >= visibleBottom) {
+          window.scrollBy({ top: box.top - visibleTop, behavior: "instant" })
+        }
         return
       }
-      const above = bar(top)
-      if (above && box.top < above.bottom + gap && box.bottom > above.top) window.scrollBy({ top: box.top - above.bottom - gap, behavior: "instant" })
+      if (above && box.top < visibleTop && box.bottom > above.top) window.scrollBy({ top: box.top - visibleTop, behavior: "instant" })
     }
     document.addEventListener("focusin", onFocusIn)
     return () => {

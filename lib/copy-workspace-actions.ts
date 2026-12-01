@@ -31,7 +31,7 @@ export type WorkspaceActionsCopy = {
     otherCapabilities: string; whyThisIsSuggested: string; noMeasuredEvidenceBacks: string; objectiveLabel: string; forExamplePromoteThis: string;
     theObjectiveIsRecorded: string; requiredBeforeStarting: string; noExtraInputsNeeded: string; ownerStillConfirmsFactual: string; anOpenActionOf: string;
     openTheExistingAction: string; usageAndDelivery: string; generationAndRevisionUse: string; oneApprovedDeliveryIs: string; createTheActionAnd: string;
-    creatingTheActionAnd: string; validatingSourceEvidenceGuardrails: string; theActionCouldNot: string; existingWorkIsPreserved: string; scope: string;
+    creatingTheActionAnd: string; openingCaptionTask: string; validatingSourceEvidenceGuardrails: string; theActionCouldNot: string; existingWorkIsPreserved: string; taskConnectionFailed: string; captionPhotoUnavailable: string; scope: string;
     scopeAll: string; scopeEvidenceLed: string;
   }
   fixPack: {
@@ -99,7 +99,7 @@ export const workspaceActionsEn: WorkspaceActionsCopy = {
     whatDoYouWant: "What do you want to make?",
     chooseABusinessOutcome: "Choose a photo task or a writing task.",
     visualTools: "Photo tools",
-    portalAccess: "This opens in Fimmick. Sign in with your Fimmick account and check the credit cost before generating.",
+    portalAccess: "Fimmick opens in a new tab. Sign in and check the credit cost before generating. Download the finished image there, then return here to upload it.",
     editPhoto: "Improve a shop photo",
     editPhotoHint: "Upload a dish or product photo and describe the changes you want.",
     uploadResult: "Upload the finished image to your shop",
@@ -126,9 +126,12 @@ export const workspaceActionsEn: WorkspaceActionsCopy = {
     oneApprovedDeliveryIs: "Writing and editing are free. 1 use counts only when you copy or export a confirmed text. Kinnso only uses facts you confirmed and asks you when something is missing.",
     createTheActionAnd: "Start writing",
     creatingTheActionAnd: "Creating the action and preparing a draft",
+    openingCaptionTask: "Opening the caption task",
     validatingSourceEvidenceGuardrails: "Validating source evidence, guardrails and required facts.",
     theActionCouldNot: "The action could not be created",
     existingWorkIsPreserved: "Existing work is preserved and no delivery is consumed.",
+    taskConnectionFailed: "The connection was interrupted. Try again to open the task.",
+    captionPhotoUnavailable: "This photo is no longer available. Choose a photo with confirmed usage rights from your assets.",
     scope: "Shop: {scope}",
     scopeAll: "all locations",
     scopeEvidenceLed: "evidence-led",
@@ -204,7 +207,7 @@ export const workspaceActionsZhHK: WorkspaceActionsCopy = {
     whatDoYouWant: "你想整啲咩？",
     chooseABusinessOutcome: "執相，或者寫段文。",
     visualTools: "相片工具",
-    portalAccess: "工具會喺 Fimmick 開啟。用你嘅 Fimmick 帳戶登入，生成之前先睇清楚要用幾多點數。",
+    portalAccess: "Fimmick 會喺新分頁開啟。登入後，生成之前先睇清楚要用幾多點數。整好就喺嗰邊下載，再返嚟呢度上載。",
     editPhoto: "幫舖頭張相執一執",
     editPhotoHint: "上載一張餸相或者產品相，再寫低想點執。",
     uploadResult: "將整好嘅圖上載到舖頭素材庫",
@@ -234,6 +237,9 @@ export const workspaceActionsZhHK: WorkspaceActionsCopy = {
     validatingSourceEvidenceGuardrails: "同時驗證來源證據、品牌規則及必要資料。",
     theActionCouldNot: "未能建立待辦",
     existingWorkIsPreserved: "現有內容已保留，也不會計入已用次數。",
+    openingCaptionTask: "正在開啟帖文待辦",
+    taskConnectionFailed: "連線中斷，請再試開啟待辦。",
+    captionPhotoUnavailable: "呢張相而家唔可以用。返去相片同餐牌，揀一張已確認使用權嘅相。",
     scope: "舖頭：{scope}",
     scopeAll: "所有地點",
     scopeEvidenceLed: "證據建議",
@@ -300,7 +306,7 @@ export const workspaceActionsZhTW: WorkspaceActionsCopy = {
     whatDoYouWant: "你想做什麼？",
     chooseABusinessOutcome: "選擇修照片，或寫一則文案。",
     visualTools: "照片工具",
-    portalAccess: "工具會在 Fimmick 開啟。請使用自己的 Fimmick 帳號登入，產生圖片前先確認所需點數。",
+    portalAccess: "Fimmick 會在新分頁開啟。登入後，請先確認所需點數再產生圖片。完成後在該分頁下載圖片，再回到這裡上傳。",
     editPhoto: "調整店裡的照片",
     editPhotoHint: "上傳一道餐點或一件商品的照片，寫下想調整的地方。",
     uploadResult: "將完成的圖片上傳到店裡的素材庫",
@@ -330,6 +336,9 @@ export const workspaceActionsZhTW: WorkspaceActionsCopy = {
     validatingSourceEvidenceGuardrails: "同時驗證來源證據、品牌規則及必要資料。",
     theActionCouldNot: "未能建立待辦",
     existingWorkIsPreserved: "現有內容已保留，也不會計入已用次數。",
+    openingCaptionTask: "正在開啟貼文待辦",
+    taskConnectionFailed: "連線中斷，請再試著開啟待辦。",
+    captionPhotoUnavailable: "這張照片目前無法使用。請到照片與菜單，選擇已確認使用權的照片。",
     scope: "店家：{scope}",
     scopeAll: "所有據點",
     scopeEvidenceLed: "證據建議",

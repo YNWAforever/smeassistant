@@ -19,13 +19,14 @@ export type WorkspaceBusinessCopy = {
     consultantStrategyImplementationAnd: string; compareAllPlans: string; thisWorkspaceIsAlready: string; noSubscriptionYetSubscribe: string; thePaymentServiceIs: string;
   }
   assets: {
-    theRequestFailed: string; chooseAFileFirst: string; theFileExceedsThe: string; assetUploadedConfirmIts: string; addAsset: string;
+    theRequestFailed: string; chooseAFileFirst: string; emptyFile: string; assetUploadedConfirmIts: string; uploadUnconfirmed: string; addAsset: string;
     uploadAnAsset: string; jpegPngWebpOr: string; file: string; kind: string; image: string;
     menu: string; document: string; location: string; allLocations: string; describeTheImageFor: string;
-    upload: string; rightsConfirmedThisAsset: string; rightsRejectedForThis: string; reConfirmRights: string; confirmRights: string;
+    upload: string; rightsConfirmedThisAsset: string; rightsRejectedForThis: string; rightsUpdateUnavailable: string; rightsDecisionSuperseded: string; reConfirmRights: string; confirmRights: string;
     reject: string; needsReview: string; approvedInputsAndUsage: string; brandAssets: string; everyAssetShowsProvenance: string;
     allAssets: string; rights: string; notConfirmedYet: string; uploaded: string; unreachable: string;
     forbidden: string; tooLarge: string; unsupportedType: string; tooManyUploads: string;
+    openDocument: string; reloadPreview: string; loadingPreview: string;
   }
   team: {
     membershipRoleAndLocation: string; teamPermissions: string; theInterfaceExplainsCapability: string; advancedConsultantBranchManager: string; member: string;
@@ -113,8 +114,9 @@ export const workspaceBusinessEn: WorkspaceBusinessCopy = {
   assets: {
     theRequestFailed: "The request failed ({error}).",
     chooseAFileFirst: "Choose a file first.",
-    theFileExceedsThe: "The file exceeds the 5 MB limit.",
+    emptyFile: "This file is empty. Choose another file.",
     assetUploadedConfirmIts: "Asset uploaded; confirm its rights before it can be used in a post.",
+    uploadUnconfirmed: "Kinnso couldn’t confirm the upload. Select Upload again with the same file and details.",
     addAsset: "Add photo or menu",
     uploadAnAsset: "Upload an asset",
     jpegPngWebpOr: "JPEG, PNG, WebP or PDF up to 5 MB. Upload is not permission to publish; rights are confirmed separately.",
@@ -129,6 +131,8 @@ export const workspaceBusinessEn: WorkspaceBusinessCopy = {
     upload: "Upload",
     rightsConfirmedThisAsset: "Rights confirmed; this asset can now be used in drafts.",
     rightsRejectedForThis: "Rights rejected for this asset.",
+    rightsUpdateUnavailable: "Kinnso couldn’t confirm the usage rights update. Try the same decision again.",
+    rightsDecisionSuperseded: "The saved rights or description changed. Reload the page and review the photo before deciding again.",
     reConfirmRights: "Re-confirm rights",
     confirmRights: "Confirm rights",
     reject: "Reject",
@@ -145,6 +149,9 @@ export const workspaceBusinessEn: WorkspaceBusinessCopy = {
     tooLarge: "The file exceeds the 5 MB limit.",
     unsupportedType: "Only JPEG, PNG, WebP or PDF files are accepted.",
     tooManyUploads: "Too many uploads; try again shortly.",
+    openDocument: "Open document",
+    reloadPreview: "Reload preview",
+    loadingPreview: "Loading preview…",
   },
   team: {
     membershipRoleAndLocation: "Who can help",
@@ -309,8 +316,9 @@ export const workspaceBusinessZhHK: WorkspaceBusinessCopy = {
   assets: {
     theRequestFailed: "操作失敗（{error}）。",
     chooseAFileFirst: "請先選擇檔案。",
-    theFileExceedsThe: "檔案超過 5 MB 上限。",
+    emptyFile: "檔案冇內容，請揀另一個檔案。",
     assetUploadedConfirmIts: "相片已上載；請確認使用權後才可用於帖文。",
+    uploadUnconfirmed: "未能確認上載結果。保留同一個檔案同資料，再撳「上載」。",
     addAsset: "加相或餐牌",
     uploadAnAsset: "上載相片",
     jpegPngWebpOr: "JPEG、PNG、WebP 或 PDF，最大 5 MB。上載不等於可安全發佈；使用權需另行確認。",
@@ -325,6 +333,8 @@ export const workspaceBusinessZhHK: WorkspaceBusinessCopy = {
     upload: "上載",
     rightsConfirmedThisAsset: "已確認使用權；此相片現可用於草稿。",
     rightsRejectedForThis: "已拒絕此相片的使用權。",
+    rightsUpdateUnavailable: "未能確認使用權有冇更新。請用返同一個選擇再試。",
+    rightsDecisionSuperseded: "已儲存嘅使用權或相片描述有變。請重新載入頁面，睇清楚張相再決定。",
     reConfirmRights: "重新確認使用權",
     confirmRights: "確認使用權",
     reject: "拒絕",
@@ -341,6 +351,9 @@ export const workspaceBusinessZhHK: WorkspaceBusinessCopy = {
     tooLarge: "檔案超過 5 MB 上限。",
     unsupportedType: "只接受 JPEG、PNG、WebP 或 PDF。",
     tooManyUploads: "上載過於頻繁，請稍後再試。",
+    openDocument: "開啟文件",
+    reloadPreview: "重新載入預覽",
+    loadingPreview: "載入預覽中…",
   },
   team: {
     membershipRoleAndLocation: "邊個可以幫手",
@@ -500,8 +513,9 @@ export const workspaceBusinessZhTW: WorkspaceBusinessCopy = {
   assets: {
     theRequestFailed: "操作失敗（{error}）。",
     chooseAFileFirst: "請先選擇檔案。",
-    theFileExceedsThe: "檔案超過 5 MB 上限。",
+    emptyFile: "檔案是空的，請選擇其他檔案。",
     assetUploadedConfirmIts: "照片已上傳；請確認使用權後才可用於貼文。",
+    uploadUnconfirmed: "無法確認上傳結果。請保留相同檔案和資料，再按一次「上傳」。",
     addAsset: "加入照片或菜單",
     uploadAnAsset: "上載照片",
     jpegPngWebpOr: "JPEG、PNG、WebP 或 PDF，最大 5 MB。上載不等於可安全發佈；使用權需另行確認。",
@@ -516,6 +530,8 @@ export const workspaceBusinessZhTW: WorkspaceBusinessCopy = {
     upload: "上載",
     rightsConfirmedThisAsset: "已確認使用權；此照片現可用於草稿。",
     rightsRejectedForThis: "已拒絕此照片的使用權。",
+    rightsUpdateUnavailable: "無法確認使用權是否已更新。請以相同選擇再試一次。",
+    rightsDecisionSuperseded: "已儲存的使用權或照片描述有變更。請重新載入頁面，檢查照片後再決定。",
     reConfirmRights: "重新確認使用權",
     confirmRights: "確認使用權",
     reject: "拒絕",
@@ -532,6 +548,9 @@ export const workspaceBusinessZhTW: WorkspaceBusinessCopy = {
     tooLarge: "檔案超過 5 MB 上限。",
     unsupportedType: "只接受 JPEG、PNG、WebP 或 PDF。",
     tooManyUploads: "上載過於頻繁，請稍後再試。",
+    openDocument: "開啟文件",
+    reloadPreview: "重新載入預覽",
+    loadingPreview: "載入預覽中…",
   },
   team: {
     membershipRoleAndLocation: "誰可以幫忙",

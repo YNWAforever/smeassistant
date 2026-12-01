@@ -33,8 +33,10 @@ export const ownerPilotEnrollments = pgTable("owner_pilot_enrollments", {
   ownershipClaim: text("ownership_claim").notNull(),
   contactChannel: text("contact_channel").notNull(),
   experimentOrder: text("experiment_order").notNull(),
-  /** Phase 21: pilot email assignment, recorded once at enrollment and never derived at send time. */
+  /** Original pilot email assignment. */
   emailArm: text("email_arm").notNull().default(sql.raw("'not_run'::text")),
+  /** Nullable for unassigned owners and assignments from before migration 0030. */
+  emailArmAssignedAt: timestamp("email_arm_assigned_at", { withTimezone: true, mode: "string" }),
   importBatch: text("import_batch"),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().default(sql.raw("now()")),
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull().default(sql.raw("now()")),

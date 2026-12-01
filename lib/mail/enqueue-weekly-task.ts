@@ -45,6 +45,8 @@ export interface EnqueueWeeklyTaskInput {
 export interface EnqueueWeeklyTaskDeps {
   repo: Pick<MailOutboxRepository, "memberFacts" | "insert">;
   env?: Record<string, string | undefined>;
+  /** The scheduled pass rechecks its deadline after the member lookup. */
+  beforeInsert?: () => void;
 }
 
 const KIND: MailKind = "weekly_task";
@@ -90,6 +92,7 @@ export async function enqueueWeeklyTask(
     dedupe_key: input.week,
     expires_at: input.expiresAt,
   };
+  deps.beforeInsert?.();
   const inserted = (await deps.repo.insert([row])) > 0;
   return { inserted, held: inserted && decision.state === "held" };
 }

@@ -1,12 +1,12 @@
 import { pathToFileURL } from "node:url";
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { assertDatabaseUrl, assertTarget } from "../neon/target";
 import { lastCompleteWeek, parseIsoWeek, type ReportWeek } from "./week";
 import { collectValueReport, type ValueReport } from "./value-queries";
 import { formatText } from "./format";
 
 type Env = Record<string, string | undefined>;
-export type ReportFailure = "configuration" | "target" | "query_failed";
+export type ReportFailure = "configuration" | "target" | "query_failed" | "future_cutoff";
 
 /**
  * Fixed categories, no connection strings or SQL in the message. The cause is
@@ -20,6 +20,12 @@ export class ReportError extends Error {
     this.name = "ReportError";
     this.category = category;
   }
+}
+
+// Check the server-reported name in the same transaction as the read or import.
+export async function assertReportDatabase(client: Pick<PoolClient, "query">, database: string) {
+  const identity = (await client.query<{ database: string }>("SELECT current_database() AS database")).rows[0];
+  if (identity?.database !== database) throw new ReportError("target");
 }
 
 export interface ReportConfig {
@@ -84,10 +90,7 @@ export async function runReport(
     try {
       // Enforced by Postgres: any write inside this transaction is rejected.
       await client.query("BEGIN TRANSACTION READ ONLY");
-      // A URL can parse correctly and still land elsewhere; neon:readiness
-      // makes the same check after connecting.
-      const identity = (await client.query<{ database: string }>("SELECT current_database() AS database")).rows[0];
-      if (identity?.database !== config.target.database) throw new ReportError("target");
+      await assertReportDatabase(client, config.target.database);
       return await collectValueReport(client, config.week);
     } finally {
       await client.query("ROLLBACK").catch(() => {});

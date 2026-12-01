@@ -52,6 +52,7 @@ a.destination-row[aria-current="true"] { border-color: var(--brand); }
 .action-preview-link:hover { text-decoration: underline; }
 .action-side-panel { display: grid; gap: 16px; align-content: start; min-width: 0; margin-top: 20px; padding: 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); }
 .action-side-panel-bar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+.action-detail-page > .action-side-panel-bar { margin-bottom: 16px; }
 .action-side-panel-bar a { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 10px; border-radius: 10px; color: var(--ink-2); font-size: 14px; font-weight: 600; text-decoration: none; }
 .action-side-panel-bar a:hover { background: var(--paper-2); color: var(--ink); }
 .action-side-panel-bar svg { width: 16px; height: 16px; }

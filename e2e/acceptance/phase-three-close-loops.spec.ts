@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { test, expect, signIn } from "../../test/e2e/fixtures";
+import { test, expect, signIn, waitForPageReady } from "../../test/e2e/fixtures";
 import { sql } from "../../test/e2e/environment";
 
 for (const answer of ["貼咗", "未貼", "遲啲"] as const) {
@@ -50,10 +50,13 @@ for (const answer of ["貼咗", "未貼", "遲啲"] as const) {
       if (answer === "遲啲") {
         sql(environment.db, `update audit_events set created_at=now()-interval '25 hours' where entity_id='${merchant.actionId}' and event='action.copy_follow_up_recorded';`);
         await page.reload();
+        await waitForPageReady(page);
         await expect(card).toBeVisible();
-        const recorded = page.waitForResponse(r => r.url().endsWith(`/api/actions/${merchant.actionId}/copy-follow-up`) && r.request().method() === "POST");
-        await card.getByRole("button", { name: "未貼", exact: true }).click();
-        expect((await recorded).status()).toBe(200);
+        const [recorded] = await Promise.all([
+          page.waitForResponse(r => r.url().endsWith(`/api/actions/${merchant.actionId}/copy-follow-up`) && r.request().method() === "POST", { timeout: 15_000 }),
+          card.getByRole("button", { name: "未貼", exact: true }).click(),
+        ]);
+        expect(recorded.status()).toBe(200);
         await expect.poll(() => sql(environment.db, `select payload->>'decision' from audit_events where entity_id='${merchant.actionId}' and event='action.copy_follow_up_recorded' order by id desc limit 1;`)).toBe("not_yet");
         await expect(card).toHaveCount(0);
       }
@@ -74,7 +77,8 @@ test("a refused clipboard copy creates no Today reminder", async ({ page, mercha
   const exported = page.waitForResponse(response => response.url().endsWith(`/api/versions/${versionId}/export`));
   await page.locator(".approval-panel").getByRole("button", { name: "複製", exact: true }).click();
   expect((await exported).status()).toBe(200);
-  await expect(page.getByText("無法存取剪貼簿；請手動複製。")).toBeVisible();
+  await expect(page.getByText("無法存取剪貼簿。你可以下載已確認的文字。")).toBeVisible();
+  await expect(page.locator(".approval-panel").getByRole("button", { name: "下載文字檔", exact: true })).toBeEnabled();
   expect(sql(environment.db, `select count(*) from audit_events where entity_id='${merchant.actionId}' and event='action.copy_follow_up_recorded';`)).toBe("0");
   await page.goto(`/zh-HK/owner/${merchant.slug}`);
   await expect(page.getByTestId("home-copy-followup")).toHaveCount(0);

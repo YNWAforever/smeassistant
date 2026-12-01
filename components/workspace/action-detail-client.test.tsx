@@ -436,6 +436,60 @@ describe("owner step controls", () => {
     expect(clientMocks.exportVersion).not.toHaveBeenCalled();
   });
 
+  it.each(["selected version replaced", "selection changed", "newer version arrived"] as const)("requires a new confirmation when the %s", async (change) => {
+    const older = versionRow({ id: "saved-version-2", version_no: 2, approval_state: "draft", body: "The reviewed reply" });
+    const newer = versionRow({ id: "saved-version-3", version_no: 3, approval_state: "draft", body: "A different saved reply" });
+    const element = (versions: ActionDetail["versions"], initialVersionId?: string) => (
+      <ActionDetailClient locale="en" workspaceSlug="kam-man-house" workspaceId="ws-1" timezone="Asia/Hong_Kong"
+        role="owner" inScope location="yik-yam" detail={{ ...detail("review-response"), versions }}
+        initialVersionId={initialVersionId} auditRows={[]} locations={[]} approvedAssets={[]} />
+    );
+    const view = renderLive(element([older]));
+    fireEvent.click(pageButton("Confirm this version"));
+    const confirmation = screen.getByRole("dialog");
+    expect(confirmation).toHaveTextContent("You are confirming Version 2.");
+    view.rerender(element(change === "selected version replaced" ? [newer] : [newer, older],
+      change === "selection changed" ? newer.id : undefined));
+
+    expect(confirmation).toHaveTextContent("You are confirming Version 2.");
+    expect(within(confirmation).getByRole("alert")).toHaveTextContent(copy.en.action.approval.versionChanged);
+    const confirm = within(confirmation).getByRole("button", { name: "Confirm this version" });
+    expect(confirm).toBeDisabled();
+    fireEvent.click(confirm);
+    expect(clientMocks.approveVersion).not.toHaveBeenCalled();
+    fireEvent.click(within(confirmation).getByRole("button", { name: "Keep reviewing" }));
+    if (change === "newer version arrived") {
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "History" }), { button: 0 });
+      fireEvent.click(screen.getByRole("button", { name: /^Version 3/ }));
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Write & confirm" }), { button: 0 });
+    }
+    expect(screen.getByLabelText("Draft")).toHaveValue(newer.body);
+    clientMocks.approveVersion.mockReturnValue(new Promise<never>(() => {}));
+    await confirmSavedVersion("Confirm this version");
+    expect(clientMocks.approveVersion).toHaveBeenCalledExactlyOnceWith(newer.id, undefined);
+    expect(clientMocks.exportVersion).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { ok: false, status: 0, error: "network" },
+    { ok: false, status: 503, error: "unavailable" },
+    { ok: true, data: null },
+  ])("keeps the exact version available when approval has no definitive receipt", async (interrupted) => {
+    mountVersion();
+    clientMocks.approveVersion.mockResolvedValueOnce(interrupted);
+    await confirmSavedVersion("Confirm this version");
+    expect(screen.getByRole("alert")).toHaveTextContent("Kinnso couldn’t check whether Version 2 was approved.");
+    expect(screen.getByLabelText("Draft")).toHaveValue("The exact saved reply");
+    expect(pageButton("Confirm this version")).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Copy text" })).toBeNull();
+
+    clientMocks.approveVersion.mockResolvedValueOnce({ ok: true, data: { state: "approved", idempotent: true } });
+    await confirmSavedVersion("Confirm this version");
+    expect(clientMocks.approveVersion.mock.calls).toEqual([["saved-version-2", undefined], ["saved-version-2", undefined]]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(clientMocks.exportVersion).not.toHaveBeenCalled();
+  });
+
   it("returns from saved read-only text to one editable draft without approval or delivery peers", () => {
     mountVersion();
     expect(screen.getByLabelText("Draft")).toHaveAttribute("readonly");
@@ -814,6 +868,39 @@ describe("all generation paths preserve unsaved edits", () => {
     expect(screen.queryByRole("button", { name: "Reload saved version" })).not.toBeInTheDocument();
   });
 
+  it("checks for an unconfirmed manual save and uses the matching version without another write", async () => {
+    const value = draft();
+    const view = renderLive(element(value));
+    editSavedDraft();
+    const field = screen.getByLabelText("Draft");
+    fireEvent.change(field, { target: { value: "Manually saved reply" } });
+    fetchSpy.mockResolvedValueOnce(Response.json(null));
+    const save = pageButton("Save manual edits as a new version");
+    save.focus();
+    await act(async () => { fireEvent.click(save); });
+    expect(save).toHaveFocus();
+    expect(field).toHaveValue("Manually saved reply");
+    expect(screen.getByText(/couldn’t confirm the save/)).toBeVisible();
+    const load = pageButton("Load latest safely");
+    load.focus();
+    fireEvent.click(load);
+    expect(screen.getByText(/If no newer draft appears/)).toBeVisible();
+    expect(save).toBeEnabled();
+
+    view.rerender(element({ ...value, versions: [
+      versionRow({ id: "new-version", version_no: 4, approval_state: "draft", body: "Manually saved reply", alt_text: "Another description" }),
+      ...value.versions,
+    ] }));
+    expect(screen.getByLabelText("Latest saved draft for comparison")).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Use saved Version 4" })).toBeNull();
+    expect(pageButton("Keep my edits over Version 4")).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("Image alt text"), { target: { value: "Another description" } });
+    fireEvent.click(pageButton("Use saved Version 4"));
+    expect(field).toHaveValue("Manually saved reply");
+    expect(screen.queryByText(/couldn’t confirm the save/)).toBeNull();
+    expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/versions"))).toHaveLength(1);
+  });
+
   it("shows the latest saved text for comparison and rebases only after an explicit choice", async () => {
     const value = draft();
     const view = renderLive(element(value));
@@ -821,20 +908,54 @@ describe("all generation paths preserve unsaved edits", () => {
     fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "My local changes" } });
     fetchSpy.mockResolvedValue(Response.json({ error: "version_conflict" }, { status: 409 }));
     await act(async () => { fireEvent.click(pageButton("Save manual edits as a new version")); });
-    fireEvent.click(pageButton("Load latest safely"));
+    const load = pageButton("Load latest safely");
+    load.focus();
+    fireEvent.click(load);
     view.rerender(element({ ...value, versions: [
       versionRow({ id: "newer-version", version_no: 4, approval_state: "draft", body: "Another reviewer's saved changes" }),
       ...value.versions,
     ] }));
     expect(screen.getByLabelText("Draft")).toHaveValue("My local changes");
-    expect(screen.getByLabelText("Latest saved draft for comparison")).toHaveValue("Another reviewer's saved changes");
+    const comparison = screen.getByLabelText("Latest saved draft for comparison");
+    expect(comparison).toHaveValue("Another reviewer's saved changes");
+    expect(document.activeElement).toBe(comparison);
     expect(screen.queryByRole("button", { name: "Confirm this version" })).toBeNull();
-    fireEvent.click(pageButton("Keep my edits over Version 4"));
+    const keep = pageButton("Keep my edits over Version 4");
+    keep.focus();
+    fireEvent.click(keep);
     expect(screen.getByLabelText("Draft")).toHaveValue("My local changes");
+    expect(document.activeElement).toBe(screen.getByLabelText("Draft"));
     fetchSpy.mockResolvedValue(Response.json({ versionId: "merged-version", versionNo: 5 }));
     await act(async () => { fireEvent.click(pageButton("Save manual edits as a new version")); });
     const writes = fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/versions"));
     expect(JSON.parse(String(writes.at(-1)?.[1]?.body))).toMatchObject({ body: "My local changes", base_version_id: "newer-version" });
+  });
+
+  it.each(["draft", "approved"] as const)("focuses the saved %s after discarding local edits without writing", async approval => {
+    const value = draft();
+    const view = renderLive(element(value));
+    editSavedDraft();
+    fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "Local text I no longer want" } });
+    fetchSpy.mockResolvedValue(Response.json({ error: "version_conflict" }, { status: 409 }));
+    await act(async () => { fireEvent.click(pageButton("Save manual edits as a new version")); });
+    const load = pageButton("Load latest safely");
+    load.focus();
+    fireEvent.click(load);
+    view.rerender(element({ ...value, versions: [
+      versionRow({ id: "newer-version", version_no: 4, approval_state: approval, body: "Saved text to use" }),
+      ...value.versions,
+    ] }));
+    const discard = pageButton("Discard my edits and use the latest draft");
+    discard.focus();
+    fireEvent.click(discard);
+    const field = screen.getByLabelText("Draft");
+    expect(field).toHaveValue("Saved text to use");
+    expect(field).toHaveAttribute("readonly");
+    expect(document.activeElement).toBe(field);
+    expect(screen.queryByLabelText("Latest saved draft for comparison")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(pageButton(approval === "approved" ? "Copy text" : "Confirm this version")).toBeEnabled();
   });
 
   it("drops a previous workspace's unsaved editor when soft navigation reuses the page", () => {
@@ -1604,18 +1725,19 @@ describe("the brand guardrail panel names the P4.4 shared checks", () => {
 });
 
 describe("ownerInputPatch", () => {
-  it("persists text_only: true next to the text-only marker so later runs and assistant drafts are not blocked", () => {
-    expect(ownerInputPatch(["asset_or_text_only"], { asset_or_text_only: "text_only" })).toEqual({
-      provided: { asset_or_text_only: "text_only", text_only: true },
+  it("stores explicit text-only mode and clears any earlier photo reference and description", () => {
+    expect(ownerInputPatch(["asset_or_text_only", "alt_text"], { asset_or_text_only: "text_only", alt_text: "An earlier photo" })).toEqual({
+      provided: { asset_or_text_only: "text_only", text_only: true, asset_id: null, alt_text: null },
       runInputs: {},
     });
   });
 
-  it("keeps an asset choice as the asset id, never as text_only", () => {
+  it("stores the selected photo and its reviewed description and clears text-only mode", () => {
     expect(ownerInputPatch(["asset_or_text_only", "alt_text"], { asset_or_text_only: "asset-9", alt_text: " A plate " })).toEqual({
-      provided: { asset_or_text_only: "asset", asset_id: "asset-9", alt_text: "A plate" },
+      provided: { asset_or_text_only: "asset", text_only: false, asset_id: "asset-9", alt_text: "A plate" },
       runInputs: { asset_id: "asset-9" },
     });
+    expect(ownerInputPatch(["asset_or_text_only"], { asset_or_text_only: "asset-9" }).provided.alt_text).toBeNull();
   });
 });
 
@@ -1843,6 +1965,7 @@ describe("copying an approved version", () => {
     toastMocks.success.mockReset();
     clientMocks.exportVersion.mockReset();
     downloadMocks.copyToClipboard.mockReset();
+    downloadMocks.downloadText.mockReset();
     clientMocks.recordCopyFollowUp.mockReset().mockResolvedValue({ ok: true, data: { id: "1" } });
   });
   afterEach(cleanup);
@@ -1862,9 +1985,135 @@ describe("copying an approved version", () => {
     clientMocks.exportVersion.mockResolvedValue({ ok: true, data: { counted: false } });
     mountApproved();
     await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: /^Copy text/ })[0]); });
-    expect(toastMocks.error).toHaveBeenCalledWith("Clipboard unavailable; copy the text manually.");
+    expect(toastMocks.error).toHaveBeenCalledWith("Clipboard unavailable. You can download the approved text.");
+    const download = screen.getByRole("button", { name: "Download text file" });
+    expect(download).toBeEnabled();
+    expect(document.activeElement).toBe(download);
+    expect(clientMocks.exportVersion).toHaveBeenCalledTimes(1);
+    await act(async () => { fireEvent.click(download); });
+    expect(clientMocks.exportVersion).toHaveBeenLastCalledWith("ver-1", "export");
     expect(JSON.stringify(toastMocks.success.mock.calls)).not.toContain("Approved text copied");
     expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
+  });
+
+  it("offers a retry of the same approved export when the browser cannot start the download", async () => {
+    downloadMocks.copyToClipboard.mockResolvedValue(false);
+    downloadMocks.downloadText.mockImplementationOnce(() => { throw new Error("Download blocked"); });
+    clientMocks.exportVersion.mockResolvedValue({ ok: true, data: { counted: false } });
+    mountApproved();
+    await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: /^Copy text/ })[0]); });
+    const download = screen.getByRole("button", { name: "Download text file" });
+    await act(async () => { fireEvent.click(download); });
+    expect(download).toHaveAccessibleDescription("Couldn’t start the text download for Version 1. Try downloading this version again.");
+    expect(toastMocks.success).not.toHaveBeenCalled();
+    expect(download).toBeEnabled();
+    expect(download).toHaveFocus();
+    await act(async () => { fireEvent.click(download); });
+    expect(clientMocks.exportVersion.mock.calls).toEqual([["ver-1", "copy"], ["ver-1", "export"], ["ver-1", "export"]]);
+    expect(downloadMocks.downloadText).toHaveBeenCalledTimes(2);
+    expect(downloadMocks.downloadText.mock.calls[0]).toEqual(downloadMocks.downloadText.mock.calls[1]);
+    expect(download).not.toHaveAttribute("aria-describedby");
+    expect(toastMocks.success).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("this version was already counted"));
+  });
+
+  it.each([
+    { ok: false, status: 0, error: "network" },
+    { ok: false, status: 503, error: "unavailable" },
+    { ok: true, data: null },
+  ])("waits for a usable delivery receipt before starting the download", async (failure) => {
+    const pending = Promise.withResolvers<typeof failure>();
+    downloadMocks.copyToClipboard.mockResolvedValue(false);
+    clientMocks.exportVersion.mockResolvedValueOnce({ ok: true, data: { counted: true } }).mockReturnValueOnce(pending.promise);
+    mountApproved();
+    await act(async () => { fireEvent.click(pageButton("Copy text")); });
+    const download = screen.getByRole("button", { name: "Download text file" });
+    await act(async () => { fireEvent.click(download); });
+    expect(download).toHaveAttribute("aria-disabled", "true");
+    expect(download).toHaveFocus();
+    fireEvent.click(download);
+    expect(clientMocks.exportVersion).toHaveBeenCalledTimes(2);
+    await act(async () => { pending.resolve(failure); });
+    expect(download).toHaveAccessibleDescription("Couldn’t start the text download for Version 1. Try downloading this version again.");
+    expect(download).toHaveFocus();
+    expect(download).not.toHaveAttribute("aria-disabled");
+    expect(downloadMocks.downloadText).not.toHaveBeenCalled();
+    expect(toastMocks.success).not.toHaveBeenCalled();
+
+    clientMocks.exportVersion.mockResolvedValueOnce({ ok: true, data: { counted: false } });
+    await act(async () => { fireEvent.click(download); });
+    expect(clientMocks.exportVersion.mock.calls).toEqual([["ver-1", "copy"], ["ver-1", "export"], ["ver-1", "export"]]);
+    expect(downloadMocks.downloadText).toHaveBeenCalledTimes(1);
+    expect(download).not.toHaveAttribute("aria-describedby");
+  });
+
+  it("keeps focus where the owner moved it during a delayed clipboard refusal", async () => {
+    const clipboard = Promise.withResolvers<boolean>();
+    downloadMocks.copyToClipboard.mockReturnValue(clipboard.promise);
+    clientMocks.exportVersion.mockResolvedValue({ ok: true, data: { counted: false } });
+    mountApproved();
+    const copy = screen.getAllByRole("button", { name: /^Copy text/ })[0];
+    copy.focus();
+    await act(async () => { fireEvent.click(copy); });
+    const back = screen.getByRole("link", { name: "Back to Tasks" });
+    back.focus();
+    await act(async () => { clipboard.resolve(false); });
+    expect(screen.getByRole("button", { name: "Download text file" })).toBeEnabled();
+    expect(document.activeElement).toBe(back);
+  });
+
+  it("confirms the exact version only after the clipboard write, before its follow-up completes", async () => {
+    const clipboard = Promise.withResolvers<boolean>();
+    downloadMocks.copyToClipboard.mockReturnValue(clipboard.promise);
+    clientMocks.exportVersion.mockResolvedValue({ ok: true, data: { counted: true } });
+    const followUp = Promise.withResolvers<{ ok: true; data: { id: string } }>();
+    clientMocks.recordCopyFollowUp.mockReturnValue(followUp.promise);
+    mountApproved();
+    try {
+      await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: /^Copy text/ })[0]); });
+      expect(downloadMocks.copyToClipboard).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("Copied Version 1")).toBeNull();
+      expect(toastMocks.success).not.toHaveBeenCalled();
+      await act(async () => { clipboard.resolve(true); });
+      expect(screen.getByText("Copied Version 1")).toBeVisible();
+      expect(clientMocks.recordCopyFollowUp).toHaveBeenCalledWith("act-1", { versionId: "ver-1", decision: "pending", locale: "en" });
+      expect(toastMocks.success).toHaveBeenCalledWith("Approved text copied. One delivery was added to this month’s usage.");
+    } finally {
+      await act(async () => { followUp.resolve({ ok: true, data: { id: "1" } }); });
+    }
+  });
+
+  it.each([
+    { ok: false, status: 0, error: "network" },
+    { ok: false, status: 503, error: "unavailable" },
+    { ok: true, data: null },
+  ])("keeps Copy available for the same version after an uncertain delivery response", async (interrupted) => {
+    const pending = Promise.withResolvers<typeof interrupted>();
+    clientMocks.exportVersion.mockReturnValueOnce(pending.promise);
+    mountApproved();
+    const copyButton = pageButton("Copy text");
+    copyButton.focus();
+    fireEvent.click(copyButton);
+    expect(copyButton).toHaveAttribute("aria-disabled", "true");
+    expect(copyButton).toHaveFocus();
+    fireEvent.click(copyButton);
+    expect(clientMocks.exportVersion).toHaveBeenCalledTimes(1);
+    await act(async () => { pending.resolve(interrupted); });
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Copy didn’t finish for Version 1.");
+    expect(copyButton).toHaveAccessibleDescription(alert.textContent ?? "");
+    expect(copyButton).not.toHaveAttribute("aria-disabled");
+    expect(copyButton).toHaveFocus();
+    expect(downloadMocks.copyToClipboard).not.toHaveBeenCalled();
+    expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
+    expect(screen.queryByText("Copied Version 1")).toBeNull();
+
+    clientMocks.exportVersion.mockResolvedValueOnce({ ok: true, data: { counted: false } });
+    downloadMocks.copyToClipboard.mockResolvedValueOnce(true);
+    await act(async () => { fireEvent.click(copyButton); });
+    expect(clientMocks.exportVersion.mock.calls).toEqual([["ver-1", "copy"], ["ver-1", "copy"]]);
+    expect(downloadMocks.copyToClipboard).toHaveBeenCalledExactlyOnceWith("draft body");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Copied Version 1")).toBeVisible();
   });
 
   it("still confirms a successful repeat copy", async () => {

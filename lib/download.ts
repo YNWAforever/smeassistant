@@ -7,11 +7,14 @@
 export function downloadText(filename: string, content: string, type = "text/plain;charset=utf-8"): void {
   const blob = new Blob([content], { type });
   const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
+  try {
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.click();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 /** Resolves false instead of throwing when the clipboard is unavailable (insecure context, permission denied, old browser). */
@@ -24,19 +27,24 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   } catch {
     // fall through to the legacy path
   }
+  if (typeof document === "undefined") return false;
+  const previousFocus = document.activeElement;
+  const textarea = document.createElement("textarea");
   try {
-    if (typeof document === "undefined") return false;
-    const textarea = document.createElement("textarea");
     textarea.value = text;
     textarea.setAttribute("readonly", "");
     textarea.style.position = "fixed";
     textarea.style.opacity = "0";
     document.body.appendChild(textarea);
     textarea.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(textarea);
-    return ok;
+    return document.execCommand("copy");
   } catch {
     return false;
+  } finally {
+    const restoreFocus = document.activeElement === textarea;
+    textarea.remove();
+    if (restoreFocus && previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+      previousFocus.focus({ preventScroll: true });
+    }
   }
 }

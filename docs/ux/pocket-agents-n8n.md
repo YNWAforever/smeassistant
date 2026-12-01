@@ -2,9 +2,11 @@
 
 ## Use the Fimmick tools directly
 
-In the local Kinnso OS pilot, go to **Tasks → New → Photo tools**. Owners and managers with access to the selected location can open the photo editor in a new tab. Each person uses their own Fimmick sign-in and sees the credit cost on Fimmick before submitting. The link carries no shop IDs, photos or sign-in credentials.
+In Kinnso OS, go to **Tasks → New → Photo tools**. Owners and managers with access to the selected location can open the photo editor in a new tab. Each person uses their own Fimmick sign-in and sees the credit cost on Fimmick before submitting. The link carries no shop IDs, photos or sign-in credentials.
 
 The portal localises these pages by URL path. Kinnso sends English shops to `/en/` and both Chinese shops to `/zh-HK/`, where the editor is named 「AI 圖像編輯器 PRO 多張照片」. The portal has no `/zh-TW/` page, so Taiwan owners also get the Traditional Chinese portal, with Hong Kong wording.
+
+The local owner practice opens a handoff tab at the editor link. The owner downloads the sample JPEG there and returns it through Assets. [Local practice guide](../operations/pilot-observation-log.md#local-practice-session)
 
 ### Improve a dish or product photo
 
@@ -22,7 +24,26 @@ The [poster designer](https://aip.fimmick.com/en/agents/offline-printing-materia
 
 ### Bring the image back to Kinnso
 
-Return to the original Kinnso tab and choose **Upload the finished image to your shop**. The link opens the asset library for the selected location. Use JPEG, PNG or WebP up to 5 MiB. Review the asset’s usage rights, then choose **Write an Instagram caption** to draft copy from confirmed details. Fimmick generation and Kinnso asset upload are separate manual steps. A portal visit or image upload does not count as an approved Kinnso delivery.
+Return to the original Kinnso tab and choose **Upload the finished image to your shop**. The link opens the Assets upload dialog with the selected location filled in. Use JPEG, PNG or WebP up to 5 MiB. After upload, Kinnso opens the new photo’s card in the location you chose. Confirm the photo’s usage rights there. On its card, choose **Write an Instagram caption** to open the caption form in the appropriate location. Start the task. Kinnso reuses an open task for the same photo and objective. To start a separate caption using the same photo, enter what the new post is about in the objective field. Choosing a different photo also opens a separate task. When the task needs its first inputs, Kinnso selects the card’s photo and fills in its saved description. In Tasks, a custom objective appears under the task title and stays visible when you reopen it. Enter part of the objective in **Search tasks** to find it again. You can continue with the same photo while its usage rights are confirmed. Review or change both before generating the draft. If the photo becomes unavailable before you start the task, follow the link back to Assets and choose an approved photo. If that happens after the task opens, choose another approved photo or switch to text only. The picker remains available after reloading the task. If you reopen an existing draft, use its photo controls to change the image. Fimmick generation and Kinnso asset upload are separate manual steps. A portal visit or image upload does not count as an approved Kinnso delivery.
+
+A generated caption shows the photo recorded for that saved version and its current usage rights. A manual edit carries over the source draft’s photo reference and needs its own approval. Check the photo and permission before posting it with the caption. Copy and export deliver the approved text. If permission is withdrawn, follow **Go to assets** to the photo’s card. On the latest caption, **Change photo or use text only** lets you choose another approved image or generate a fresh text-only draft. Review and approve the new version before copying it.
+
+### Record an observed photo handoff
+
+Use a copy of this record for a separately authorised live edit with a consenting owner and a shop-approved photo. Record an owner code and elapsed time from the handoff. Record what you or the owner actually saw in the portal. Use a private reference to the Assets card or task history when available. Omit photos, caption text, sign-in details and download links from the notes.
+
+| Step | First time or outcome | Evidence to record |
+| --- | --- | --- |
+| Editor and form opened | | Portal locale and whether the owner reached the form with their own sign-in |
+| Quote shown | | Displayed Fimmick credits for the chosen settings and whether the owner chose to proceed |
+| Submission and result | | Whether the submission was confirmed, the result appeared, and an actual charge was visible. Record the charge separately from the quote and use `unknown` if it was not visible. |
+| Owner compared the result | | Whether the dish, portion, packaging text and colour matched. Record the owner’s decision to keep the edited image, use the original or stop. |
+| File downloaded and selected for upload | | Edited image or original, file type and whether the owner found it in the picker |
+| Assets card opened and rights confirmed | | Selected location and whether the card confirmed the upload and usage rights |
+| Caption approved and delivered | | Displayed version, Copy or export, and whether the owner completed delivery |
+| Session ended | | Last step reached, help given and what remained unresolved |
+
+If the owner sees a charge or progress state but the result is delayed, record the uncertainty and check the first submission in the portal before considering another paid attempt. Record use of the original photo as its own outcome. A completed portal edit and an approved Kinnso delivery can each be recorded when observed. A local practice run uses the sample worksheet, which records the simulated handoff. [Observation guide](../operations/pilot-observation-log.md#local-practice-session)
 
 ## Shop-owner shortlist from the signed-in Fimmick catalog
 

@@ -1,6 +1,11 @@
+import { DatabaseError } from "pg";
 import { assetRepository } from "@/lib/repositories/assets";
 import { createPrivateBlobStorage } from "@/lib/storage/private-blob";
+import type { Locale } from "@/lib/locale";
 import type { LocationSummary } from "@/lib/workspace/queries";
+import { ALLOWED_ASSET_MIME } from "@/lib/workspace/asset-upload-policy";
+
+export { ALLOWED_ASSET_MIME, isAllowedMime, MAX_ASSET_BYTES } from "@/lib/workspace/asset-upload-policy";
 
 /**
  * Brand assets (CLAUDE.md §3.3 `assets`, Phase 4 item 4). Files live in the
@@ -14,19 +19,10 @@ export const ASSET_BUCKET = "workspace-assets";
 /** Same private asset store; these immutable originals are accessible only via scoped extracts. */
 export const CONVERSATION_DOCUMENT_SEGMENT = "__conversation_document__";
 export function isConversationDocumentPath(path: string): boolean { return path.split("/")[2] === CONVERSATION_DOCUMENT_SEGMENT; }
-export const MAX_ASSET_BYTES = 5 * 1024 * 1024;
 export const SIGNED_URL_SECONDS = 60;
 
 export type AssetKind = "image" | "document" | "menu";
 export type RightsStatus = "approved" | "needs_review" | "rejected";
-
-/** Legacy asset uploads support images and PDFs; conversation text has its own validated endpoint. */
-export const ALLOWED_ASSET_MIME: Record<string, string> = {
-  "image/jpeg": "jpg",
-  "image/png": "png",
-  "image/webp": "webp",
-  "application/pdf": "pdf",
-};
 
 /** Filename support is broader than the legacy upload allowlist. */
 const ASSET_FILENAME_EXTENSIONS: Record<string, string> = {
@@ -56,10 +52,6 @@ export interface AssetItem extends AssetRow {
   /** 60-second signed URL for the thumbnail/preview; null when signing failed or was skipped. */
   signedUrl: string | null;
   locationName: string | null;
-}
-
-export function isAllowedMime(mime: string): boolean {
-  return Object.prototype.hasOwnProperty.call(ALLOWED_ASSET_MIME, mime);
 }
 
 export function isAssetKind(value: unknown): value is AssetKind {
@@ -120,10 +112,29 @@ export function assetLocationScope(membership: { role: string; locationScope?: r
   return membership.role === "manager" && membership.locationScope ? membership.locationScope : null;
 }
 
+/** A branch-scoped manager can edit assets only at an assigned branch. */
+export function canEditAssetAtLocation(
+  membership: Parameters<typeof assetLocationScope>[0],
+  locationId: string | null,
+): boolean {
+  if (membership.role === "viewer") return false;
+  const scope = assetLocationScope(membership);
+  return scope === null || (locationId !== null && scope.includes(locationId));
+}
+
 export async function signedUrlFor(storagePath: string): Promise<string | null> {
   if (isConversationDocumentPath(storagePath)) return null;
   try { return await createPrivateBlobStorage().sign(ASSET_BUCKET, storagePath, SIGNED_URL_SECONDS); }
   catch { return null; }
+}
+
+export interface AssetUploadAudit {
+  locale: Locale | null;
+  ip_hash?: string;
+  kind: AssetKind;
+  filename: string;
+  bytes: number;
+  content_type: string;
 }
 
 export interface InsertAssetInput {
@@ -135,11 +146,13 @@ export interface InsertAssetInput {
   bytes: Uint8Array | ArrayBuffer | Blob;
   altText: string | null;
   uploadedBy: string;
-  /** Test hook; defaults to crypto.randomUUID(). */
+  locale: Locale | null;
+  ipHash: string | null;
+  /** Scoped retry identity, when supplied. Defaults to crypto.randomUUID(). */
   id?: string;
 }
 
-/** Upload the object first, then insert the row; a failed insert removes the object so the bucket never holds orphans. */
+/** Upload privately, then persist the asset and its audit event in one statement. */
 export async function insertAsset(input: InsertAssetInput): Promise<AssetRow> {
   const assetId = input.id ?? crypto.randomUUID();
   const filename = safeFilename(input.filename, input.contentType);
@@ -159,9 +172,35 @@ export async function insertAsset(input: InsertAssetInput): Promise<AssetRow> {
     rights_confirmed_at: null,
     uploaded_by: input.uploadedBy,
   };
-  try { return await assetRepository().insert(row); }
-  catch {
-    await storage.remove(ASSET_BUCKET, [storagePath]).catch(() => undefined);
+  const repository = assetRepository();
+  try {
+    return await repository.insert(row, {
+      locale: input.locale,
+      ...(input.ipHash ? { ip_hash: input.ipHash } : {}),
+      kind: row.kind,
+      filename,
+      bytes: input.bytes instanceof Blob ? input.bytes.size : input.bytes.byteLength,
+      content_type: input.contentType,
+    });
+  } catch (error) {
+    const locationRejected = error instanceof Error && error.message === "asset_location_invalid";
+    // PostgreSQL reports a statement rejection as ERROR. A disconnect or
+    // uncertain transaction outcome can arrive after the commit.
+    const insertRejected = error instanceof DatabaseError && error.severity === "ERROR" &&
+      error.code !== "40003" && !error.code?.startsWith("08");
+    // A retry sharing the same ID and path must never remove the winning upload's bytes.
+    const retryConflict = input.id !== undefined && error instanceof DatabaseError && error.code === "23505";
+    if (locationRejected || (insertRejected && !retryConflict)) {
+      await storage.remove(ASSET_BUCKET, [storagePath]).catch(() => {
+        console.error("[workspace/assets] upload cleanup failed", { category: "asset_upload_cleanup_failed" });
+      });
+    } else {
+      const committed = await repository.get(input.workspaceId, assetId).catch(() => null);
+      if (committed?.storage_path === storagePath && committed.uploaded_by === input.uploadedBy) return committed;
+      // A read can miss an in-flight commit. Keep the object private until its
+      // database outcome is known so a valid asset never loses its bytes here.
+      console.error("[workspace/assets] upload outcome unknown", { category: "asset_upload_outcome_unknown" });
+    }
     throw new Error("asset_insert_failed");
   }
 }
@@ -169,14 +208,18 @@ export async function insertAsset(input: InsertAssetInput): Promise<AssetRow> {
 export interface UpdateRightsInput {
   workspaceId: string;
   assetId: string;
+  locationId: string | null;
   rightsStatus: "approved" | "rejected";
+  idempotencyKey?: string;
   altText?: string | null;
-  now?: Date;
+  actorId: string;
+  locale: Locale | null;
+  ipHash: string | null;
 }
 
-/** Sets rights_confirmed_at with the decision; returns null when the asset is not in this workspace. */
+/** Records the decision and its audit event for the authorized asset location. */
 export async function updateAssetRights(input: UpdateRightsInput): Promise<AssetRow | null> {
-  return assetRepository().updateRights(input, (input.now ?? new Date()).toISOString());
+  return assetRepository().updateRights(input);
 }
 export async function getAsset(workspaceId: string, assetId: string): Promise<AssetRow | null> {
   const row = await assetRepository().get(workspaceId, assetId);

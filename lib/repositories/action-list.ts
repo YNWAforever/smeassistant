@@ -40,7 +40,12 @@ const SCOPED = `WITH scoped AS (
   WHERE a.workspace_id=$1 AND ($2::uuid IS NULL OR a.location_id=$2 OR a.location_id IS NULL)
     AND ($3::uuid[] IS NULL OR a.location_id IS NULL OR a.location_id=ANY($3))
     AND ($4::text[] IS NULL OR a.template_key=ANY($4)) AND ($5::text IS NULL OR a.action_state=$5)
-    AND ($6::text IS NULL OR strpos(lower(concat_ws(' ',a.title->>'en',a.title->>'zh-HK',a.title->>'zh-TW',a.summary->>'en',a.summary->>'zh-HK',a.summary->>'zh-TW')),lower($6))>0)
+    AND ($6::text IS NULL
+      OR strpos(lower(concat_ws(' ',a.title->>'en',a.title->>'zh-HK',a.title->>'zh-TW',a.summary->>'en',a.summary->>'zh-HK',a.summary->>'zh-TW')),lower($6))>0
+      OR (a.source='owner_objective' AND cardinality(a.source_finding_keys)=0
+        AND a.evidence->>'source'='Owner objective' AND a.evidence->>'factType'='Recommended'
+        AND jsonb_typeof(a.evidence->'detail'->'en')='string'
+        AND strpos(lower(concat_ws(' ',a.evidence->'detail'->>'en',a.evidence->'detail'->>'zh-HK',a.evidence->'detail'->>'zh-TW')),lower($6))>0))
     AND ($7::text IS NULL OR ($7='unassigned' AND a.assignee_user_id IS NULL) OR a.assignee_user_id::text=$7)
     AND ($8::text IS NULL OR ($8='none' AND a.due_at IS NULL) OR ($8='overdue' AND a.due_at<$13::timestamptz)
       OR ($8='today' AND a.due_at>=($10::date::timestamp AT TIME ZONE $9) AND a.due_at<($11::date::timestamp AT TIME ZONE $9))
@@ -67,6 +72,22 @@ const OPEN = "action_state NOT IN ('completed','dismissed','cancelled','expired'
 const COLUMNS = `id,workspace_id,location_id,template_key,source,source_finding_keys,source_snapshot_id,title,summary,evidence,priority,COALESCE(priority_score,0) AS priority_score,priority_factors,effort_minutes,required_inputs,provided_inputs,assignee_user_id,due_at::text,action_state,measurement_state,capability,offer_id,created_at::text,to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,run_state,version,applied_on,verified_on,phase`;
 const scopeValues = (s: ActionListScope) => [s.workspaceId, s.locationId, s.allowedLocationIds, s.channelTemplates, s.status, s.q ?? null, s.assignee ?? null, s.due ?? null, s.timezone ?? "UTC", s.today ?? "2000-01-01", s.tomorrow ?? "2000-01-02", s.next7 ?? "2000-01-08", s.now ?? "2000-01-01T00:00:00Z"];
 
+const actionListPageStatement = (scope: ActionListScope, view: NonNullable<ActionFilters["view"]>, pageSize: number, cursor: ActionListKey | null) => {
+  const statement = {
+    text: `${SCOPED} SELECT ${COLUMNS},
+        (SELECT m.email FROM workspace_members m WHERE m.workspace_id=phased.workspace_id AND m.user_id=phased.assignee_user_id AND m.accepted_at IS NOT NULL ORDER BY m.created_at,m.id LIMIT 1) AS assignee_name
+        FROM phased
+        WHERE (($14='completed' AND action_state='completed') OR ($14<>'completed' AND ($5::text IS NOT NULL OR ${OPEN}) AND
+          ($14='all' OR ($14='needs_input' AND action_state='needs_input') OR ($14='drafts' AND phase IN ('draft_ready','generating')) OR ($14='awaiting_approval' AND phase IN ('draft_ready','changes_requested')))))
+          AND ($15::numeric IS NULL OR (COALESCE(priority_score,0),updated_at,id)<($15::numeric,$16::timestamptz,$17::uuid))
+        ORDER BY COALESCE(priority_score,0) DESC,phased.updated_at DESC,id DESC LIMIT $18`,
+    values: [...scopeValues(scope), view, cursor?.score ?? null, cursor?.updatedAt ?? null, cursor?.id ?? null, pageSize + 1],
+  };
+  return statement;
+};
+
+export { actionListPageStatement };
+
 export function actionListRepository(client?: Pick<Pool, "query">) {
   const db = () => client ?? getPool();
   return {
@@ -78,13 +99,8 @@ export function actionListRepository(client?: Pick<Pool, "query">) {
     },
     async page(scope: ActionListScope, view: NonNullable<ActionFilters["view"]>, pageSize: number, cursor: ActionListKey | null): Promise<ActionListProjection[]> {
       actionPageSize(pageSize);
-      const result = await db().query<ActionListProjection>(`${SCOPED} SELECT ${COLUMNS},
-        (SELECT m.email FROM workspace_members m WHERE m.workspace_id=phased.workspace_id AND m.user_id=phased.assignee_user_id AND m.accepted_at IS NOT NULL ORDER BY m.created_at,m.id LIMIT 1) AS assignee_name
-        FROM phased
-        WHERE (($14='completed' AND action_state='completed') OR ($14<>'completed' AND ($5::text IS NOT NULL OR ${OPEN}) AND
-          ($14='all' OR ($14='needs_input' AND action_state='needs_input') OR ($14='drafts' AND phase IN ('draft_ready','generating')) OR ($14='awaiting_approval' AND phase IN ('draft_ready','changes_requested')))))
-          AND ($15::numeric IS NULL OR (COALESCE(priority_score,0),updated_at,id)<($15::numeric,$16::timestamptz,$17::uuid))
-        ORDER BY COALESCE(priority_score,0) DESC,phased.updated_at DESC,id DESC LIMIT $18`, [...scopeValues(scope), view, cursor?.score ?? null, cursor?.updatedAt ?? null, cursor?.id ?? null, pageSize + 1]);
+      const { text: sql, values } = actionListPageStatement(scope, view, pageSize, cursor);
+      const result = await db().query<ActionListProjection>(sql, values);
       return result.rows;
     },
     async counts(scope: ActionListScope): Promise<ActionListResult["counts"]> {

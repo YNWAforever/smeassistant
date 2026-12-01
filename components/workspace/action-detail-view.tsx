@@ -2,7 +2,7 @@ import { ActionDetailClient } from "@/components/workspace/action-detail-client"
 import { ActionProgress } from "@/components/workspace/action-progress"
 import type { PrototypeLocale } from "@/lib/copy"
 import type { WorkspaceRole } from "@/lib/workspace/authorize-workspace"
-import type { OfferCardData } from "@/components/workspace/action-detail-client"
+import type { ActionDetailClientProps, OfferCardData } from "@/components/workspace/action-detail/types"
 import type { ActionDetail, AuditEventRow } from "@/lib/workspace/queries-pages"
 import type { InstagramPublishPanel, PublishPanel } from "@/lib/publishing/page-state"
 import type { OwnerCheckContext } from "@/lib/workspace/owner-review-check"
@@ -18,11 +18,13 @@ export interface ActionDetailViewProps {
   detail: ActionDetail
   auditRows: AuditEventRow[]
   locations: Array<{ slug: string; name: string }>
-  approvedAssets: Array<{ id: string; filename: string }>
+  approvedAssets: ActionDetailClientProps["approvedAssets"]
   offer?: OfferCardData | null
   latestVersionOfferRevision?: number | null
   offersEnabled?: boolean
   initialVersionId?: string | null
+  initialCaptionPhotoId?: ActionDetailClientProps["initialCaptionPhotoId"]
+  queueReturn?: ActionDetailClientProps["queueReturn"]
   /** P4.6: the Google publish card's data; null hides it (any other template, or a failed read). */
   publishPanel?: PublishPanel | null
   /** P20.2c: the Instagram publish card's data; null hides it (any other template, or a failed read). */

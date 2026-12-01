@@ -17,11 +17,12 @@ import type { BulkApproveItem } from "@/lib/workspace/bulk-approve"
 import { copy, type PrototypeLocale } from "@/lib/copy"
 import { resolveText } from "@/lib/domain"
 import type { WorkspaceRole } from "@/lib/workspace/authorize-workspace"
-import { effortLabel, formatDateTime, priorityClass, priorityLabel, withLocation } from "@/lib/workspace/format"
+import { actionDescription, effortLabel, formatDateTime, priorityClass, priorityLabel, withLocation } from "@/lib/workspace/format"
 import type { ActionOverview } from "@/lib/workspace/overview"
 import type { ActionFilters, ActionListResult } from "@/lib/workspace/queries-pages"
 import { evidenceValueLabel, sourceLabel } from "@/lib/workspace/source-label"
 import { fill } from "@/lib/copy-ui"
+import { actionFromQueueHref, actionQueueTabHref as tabHref } from "@/lib/workspace/action-queue-links"
 
 export interface ActionsListViewProps {
   locale: PrototypeLocale
@@ -42,29 +43,8 @@ export interface ActionsListViewProps {
   bulkApprove?: BulkApproveItem[]
 }
 
-/** A queue tab's URL. Status tabs keep the list's filters; Due and Fix Pack keep only the location. */
-export function tabHref(base: string, filters: ActionFilters, view: string): string {
-  const query = new URLSearchParams()
-  if (view === "due" || view === "fixpack") {
-    if (filters.location) query.set("location", filters.location)
-    query.set("view", view)
-    return `${base}/actions?${query}`
-  }
-  if (filters.location) query.set("location", filters.location)
-  if (filters.channel) query.set("channel", filters.channel)
-  if (filters.status) query.set("status", filters.status)
-  if (filters.pageSize) query.set("pageSize", String(filters.pageSize))
-  if (filters.q) query.set("q", filters.q)
-  if (filters.assignee) query.set("assignee", filters.assignee)
-  if (filters.due) query.set("due", filters.due)
-  if (view !== "all") query.set("view", view)
-  const qs = query.toString()
-  return qs ? `${base}/actions?${qs}` : `${base}/actions`
-}
-
-function ActionCard({ action, locale, base, timezone, location, previewHref, canAct = true }: { action: ActionOverview; locale: PrototypeLocale; base: string; timezone: string; location: string; previewHref?: string; canAct?: boolean }) {
+function ActionCard({ action, locale, href, timezone, previewHref, canAct = true }: { action: ActionOverview; locale: PrototypeLocale; href: string; timezone: string; previewHref?: string; canAct?: boolean }) {
   const pc = copy[locale].workspaceActions.actionsList
-  const href = withLocation(action.templateKey === "google-reconnect" ? `${base}/business/integrations` : `${base}/actions/${action.id}`, location)
   const phase = action.displayPhaseKey
   // Same verbs as Today: say what happens next. A confirmed text waits to be copied.
   const focus = copy[locale].ownerFocus
@@ -75,7 +55,7 @@ function ActionCard({ action, locale, base, timezone, location, previewHref, can
       <div className="action-card-top">
         <span className="action-scope"><MapPin />{resolveText(action.location.name, locale)}</span>
       </div>
-      <div className="action-card-content"><TemplateIcon templateKey={action.templateKey} /><div><h2>{resolveText(action.title, locale)}</h2><p>{resolveText(action.summary, locale)}</p></div></div>
+      <div className="action-card-content"><TemplateIcon templateKey={action.templateKey} /><div><h2>{resolveText(action.title, locale)}</h2><p className="break-words">{actionDescription(action, locale)}</p></div></div>
       {/* What an owner scans the list for, without opening anything: how urgent, where it stands, how long it takes. */}
       <div className="action-card-badges"><Badge variant="outline" className={priorityClass(action.priority)}>{priorityLabel(action.priority, locale)}</Badge><Badge variant="outline">{resolveText(action.displayPhase, locale)}</Badge><span className="action-card-effort"><Clock3 aria-hidden="true" />{effortLabel(action.effortMinutes, locale)}</span></div>
       <details className="trust-disclosure action-card-evidence">
@@ -105,7 +85,8 @@ export function ActionsListView({ locale, workspaceSlug, workspaceId, timezone, 
   const base = `/${locale}/owner/${workspaceSlug}`
   const view = filters.view ?? "all"
   const location = filters.location ?? "all"
-  const narrowed = Boolean(filters.channel || filters.status || filters.assignee || filters.due || view !== "all")
+  const narrowed = Boolean(filters.q || filters.channel || filters.status || filters.assignee || filters.due || view !== "all")
+  const clearHref = tabHref(base, { location: filters.location }, "all")
   // Preview opens the side panel and keeps the list's filters and page; google-reconnect has no detail to preview.
   const previewHref = (action: ActionOverview) => {
     if (action.templateKey === "google-reconnect") return undefined
@@ -115,7 +96,9 @@ export function ActionsListView({ locale, workspaceSlug, workspaceId, timezone, 
     extra.set("open", action.id)
     return `${list}${list.includes("?") ? "&" : "?"}${extra}`
   }
-  const card = (action: ActionOverview) => <ActionCard key={action.id} action={action} locale={locale} base={base} timezone={timezone} location={location} previewHref={previewHref(action)} canAct={role !== "viewer"} />
+  const card = (action: ActionOverview) => <ActionCard key={action.id} action={action} locale={locale} timezone={timezone}
+    href={action.templateKey === "google-reconnect" ? withLocation(`${base}/business/integrations`, location) : actionFromQueueHref(base, action.id, location, filters)}
+    previewHref={previewHref(action)} canAct={role !== "viewer"} />
   return (
     <ActionsQueueFrame
       locale={locale}
@@ -132,10 +115,10 @@ export function ActionsListView({ locale, workspaceSlug, workspaceId, timezone, 
           <section className="filter-bar" aria-label={pc.actionFilters}>
             <ActionSearch key={filters.q ?? ""} value={filters.q ?? ""} label={pc.searchTitleAndSummary} submitLabel={pc.search} />
           </section>
-          {narrowed && result.actions.length > 0 && <Link className="queue-clear-filters" href={tabHref(base, { location: filters.location }, "all")}>{copy[locale].shell.empty.filtered.action}</Link>}
+          {narrowed && result.actions.length > 0 && <Link className="queue-clear-filters" href={clearHref}>{copy[locale].shell.empty.filtered.action}</Link>}
           {role !== "viewer" && <BulkApprove locale={locale} items={bulkApprove} />}
           <div className="queue-summary"><span><strong>{result.actions.length}</strong> {pc.actionsOnThisPage}</span><span>{pc.sortedByPriorityUpdate}</span></div>
-          {result.actions.length === 0 ? <QueueEmpty locale={locale} filtered={Boolean(filters.q || filters.channel || filters.status || filters.assignee || filters.due || view !== "all")} clearHref={tabHref(base, { location: filters.location }, "all")} newHref={role === "viewer" ? null : withLocation(`${base}/actions/new`, location)} /> : bulkEnabled && role !== "viewer" ? <BulkActionSelection key={JSON.stringify([workspaceId,role,locationId,filters.q,filters.assignee,filters.due,filters.channel,filters.status,view])} locale={locale} workspaceId={workspaceId} timezone={timezone} members={members} items={result.actions.map(action => ({ actionId: action.id, expectedUpdatedAt: action.updatedAt, title: resolveText(action.title,locale), closed: ["completed","dismissed","cancelled","expired"].includes(action.actionState) }))} cards={result.actions.map(card)} /> : <div className="action-list">{result.actions.map(card)}</div>}
+          {result.actions.length === 0 ? <QueueEmpty locale={locale} filtered={narrowed} clearHref={clearHref} newHref={role === "viewer" ? null : withLocation(`${base}/actions/new`, location)} /> : bulkEnabled && role !== "viewer" ? <BulkActionSelection key={JSON.stringify([workspaceId,role,locationId,filters.q,filters.assignee,filters.due,filters.channel,filters.status,view])} locale={locale} workspaceId={workspaceId} timezone={timezone} members={members} items={result.actions.map(action => ({ actionId: action.id, expectedUpdatedAt: action.updatedAt, title: resolveText(action.title,locale), closed: ["completed","dismissed","cancelled","expired"].includes(action.actionState) }))} cards={result.actions.map(card)} /> : <div className="action-list">{result.actions.map(card)}</div>}
           <nav className="queue-pages" aria-label={pc.listPages}>
             {filters.cursor && <Link href={tabHref(base, filters, view)}>{pc.refreshFirstPage}</Link>}
             {result.nextCursor && <Link href={`${tabHref(base, filters, view)}${tabHref(base, filters, view).includes("?") ? "&" : "?"}cursor=${encodeURIComponent(result.nextCursor)}`}>{pc.nextPage}</Link>}

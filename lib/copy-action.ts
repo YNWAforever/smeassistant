@@ -65,6 +65,7 @@ export type ActionCopy = {
     notApproved: string
     clipboard: string
     counted: string
+    copied: string
     copiedAgain: string
     exportedAgain: string
     stillOffline: string
@@ -89,8 +90,15 @@ export type ActionCopy = {
   ownerSteps: { aria: string; edit: string; confirm: string; send: string }
   editor: {
     generatedOutput: string
-    approvedAsset: string
-    approved: string
+    captionPhoto: string
+    savedCaptionSource: string
+    editCaptionInputs: string
+    inheritedCaptionPhoto: string
+    captionPhotoUnavailable: string
+    captionPhotoRights: { approved: string; needs_review: string; rejected: string }
+    captionPhotoRightsWarning: string
+    changeCaptionPhoto: string
+    cancelCaptionPhoto: string
     sourceFinding: string
     sourcePreserved: string
     businessDetails: string
@@ -99,11 +107,13 @@ export type ActionCopy = {
     inputsAria: string
     neverGuesses: string
     assetPlaceholder: string
+    captionPhotoReselect: string
     textOnly: string
     noAssets: string
     goToAssets: string
     prefilled: string
     saveAndGenerate: string
+    inputSaveInterrupted: string
     caption: string
     draft: string
     placeholder: string
@@ -125,6 +135,9 @@ export type ActionCopy = {
     saveManual: string
     saving: string
     saveFailed: string
+    saveUnconfirmed: string
+    checkingSavedDraft: string
+    useMatchingVersion: string
     unsaved: string
     saved: string
     noSavedDraft: string
@@ -152,6 +165,8 @@ export type ActionCopy = {
     approve: string
     dialogTitle: string
     dialogBody: string
+    versionChanged: string
+    interrupted: string
     keepReviewing: string
     requestChanges: string
     editDraft: string
@@ -176,6 +191,9 @@ export type ActionCopy = {
     exportAgain: string
     exportApproved: string
     copyText: string
+    copyConfirmed: string
+    copyInterrupted: string
+    downloadInterrupted: string
     publishDirect: string
   }
   history: {
@@ -247,8 +265,9 @@ export const actionEn: ActionCopy = {
     rejected: "Version rejected",
     onlyApproved: "Only the selected saved and approved version can be exported.",
     notApproved: "This version is not approved.",
-    clipboard: "Clipboard unavailable; copy the text manually.",
+    clipboard: "Clipboard unavailable. You can download the approved text.",
     counted: "Export recorded; one approved delivery was added to monthly usage.",
+    copied: "Approved text copied. One delivery was added to this month’s usage.",
     copiedAgain: "Approved text copied; this version was already counted, nothing more was used.",
     exportedAgain: "Exported again; this version was already counted, nothing more was used.",
     stillOffline: "Still offline; check your connection.",
@@ -284,8 +303,15 @@ export const actionEn: ActionCopy = {
   ownerSteps: { aria: "What you do", edit: "Edit", confirm: "Confirm", send: "Copy" },
   editor: {
     generatedOutput: "Generated output",
-    approvedAsset: "Approved asset · {n} available",
-    approved: "Approved",
+    captionPhoto: "Photo used for this version",
+    savedCaptionSource: "Saved caption input",
+    editCaptionInputs: "Edit caption inputs",
+    inheritedCaptionPhoto: "Photo from the draft you edited",
+    captionPhotoUnavailable: "Photo used for this version is unavailable",
+    captionPhotoRights: { approved: "Usage rights confirmed", needs_review: "Usage rights need review", rejected: "Usage rights rejected" },
+    captionPhotoRightsWarning: "Check the photo’s usage rights before posting it with this caption.",
+    changeCaptionPhoto: "Change photo or use text only",
+    cancelCaptionPhoto: "Cancel photo change",
     sourceFinding: "Source finding",
     sourcePreserved: "Source preserved as evidence",
     businessDetails: "Shop details used",
@@ -294,11 +320,13 @@ export const actionEn: ActionCopy = {
     inputsAria: "Required inputs",
     neverGuesses: "The agent never guesses facts. Provide the inputs below, then generate again.",
     assetPlaceholder: "Choose an approved asset or text only",
+    captionPhotoReselect: "This photo is no longer available for this task. Choose another approved photo or use text only.",
     textOnly: "Text only (no photo)",
     noAssets: "No approved assets yet; upload and confirm rights first, or choose text only.",
     goToAssets: "Go to assets",
     prefilled: "Prefilled from a fact already saved in Brand settings; edit as needed.",
     saveAndGenerate: "Save inputs and generate",
+    inputSaveInterrupted: "The connection was interrupted while saving. Your inputs are still here. Try again.",
     caption: "Caption",
     draft: "Draft",
     placeholder: "No draft yet. Generate one, or write here and save it as version 1.",
@@ -320,6 +348,9 @@ export const actionEn: ActionCopy = {
     saveManual: "Save manual edits as a new version",
     saving: "Saving…",
     saveFailed: "Save failed; your content is retained. Retry or resolve the version conflict.",
+    saveUnconfirmed: "Kinnso couldn’t confirm the save. Your edits are still here. Choose Load latest safely to check the saved draft.",
+    checkingSavedDraft: "If a newer draft appears here, check its text before choosing it. If no newer draft appears, try saving again.",
+    useMatchingVersion: "Use saved {version}",
     unsaved: "Unsaved changes",
     saved: "Saved · {version}",
     noSavedDraft: "No saved draft yet",
@@ -353,6 +384,8 @@ export const actionEn: ActionCopy = {
     approve: "Confirm this version",
     dialogTitle: "Confirm this version?",
     dialogBody: "You are confirming {version}. Nothing posts automatically to Google or Instagram.",
+    versionChanged: "The version changed while this dialog was open. Close it and review the latest draft in History before confirming again.",
+    interrupted: "Kinnso couldn’t check whether {version} was approved. Choose Confirm this version again to recover the result.",
     keepReviewing: "Keep reviewing",
     requestChanges: "Request changes",
     editDraft: "Edit this draft",
@@ -377,6 +410,9 @@ export const actionEn: ActionCopy = {
     exportAgain: "Export again (not counted twice)",
     exportApproved: "Download text file",
     copyText: "Copy text",
+    copyConfirmed: "Copied {version}",
+    copyInterrupted: "Copy didn’t finish for {version}. Choose Copy text again. Retrying this version uses no extra deliveries.",
+    downloadInterrupted: "Couldn’t start the text download for {version}. Try downloading this version again.",
     publishDirect: "Publish directly · Connection required",
   },
   history: {
@@ -455,8 +491,9 @@ export const actionZhHK: ActionCopy = {
     rejected: "已拒絕此版本",
     onlyApproved: "只有目前已儲存及已確認的指定版本可以匯出。",
     notApproved: "此版本尚未確認。",
-    clipboard: "無法存取剪貼簿；請手動複製。",
+    clipboard: "無法存取剪貼簿。你可以下載已確認的文字。",
     counted: "已記錄匯出；本月已用次數增加 1 次。",
+    copied: "已複製確認文字。本月已用次數增加 1 次。",
     copiedAgain: "已複製確認文字；此版本已計算，不再重複扣除。",
     exportedAgain: "已再次匯出；此版本已計算，不再重複扣除。",
     stillOffline: "仍然離線；請檢查網絡連線。",
@@ -492,8 +529,15 @@ export const actionZhHK: ActionCopy = {
   ownerSteps: { aria: "你要做嘅三步", edit: "改稿", confirm: "確認", send: "複製文字" },
   editor: {
     generatedOutput: "改稿",
-    approvedAsset: "已確認相片 · 共 {n} 項可用",
-    approved: "已確認",
+    captionPhoto: "呢一版用嘅相片",
+    savedCaptionSource: "已儲存嘅帖文資料",
+    editCaptionInputs: "更改帖文資料",
+    inheritedCaptionPhoto: "修改前草稿用嘅相片",
+    captionPhotoUnavailable: "暫時睇唔到呢一版用嘅相片",
+    captionPhotoRights: { approved: "已確認使用權", needs_review: "有待確認使用權", rejected: "使用權已拒絕" },
+    captionPhotoRightsWarning: "用呢段帖文出相之前，請確認相片嘅使用權。",
+    changeCaptionPhoto: "換相或改用純文字",
+    cancelCaptionPhoto: "取消更改相片",
     sourceFinding: "來源發現",
     sourcePreserved: "原始來源保留作證據",
     businessDetails: "寫稿用嘅舖頭資料",
@@ -502,11 +546,13 @@ export const actionZhHK: ActionCopy = {
     inputsAria: "所需資料",
     neverGuesses: "Agent 不會猜測事實。請提供以下資料，再重新生成。",
     assetPlaceholder: "選擇已確認相片或純文字",
+    captionPhotoReselect: "呢張相而家唔可以用喺呢個待辦。請揀另一張已確認使用權嘅相，或者改用純文字。",
     textOnly: "純文字（不使用相片）",
     noAssets: "尚未有已確認相片；可先上載並確認使用權，或選擇純文字。",
     goToAssets: "前往相片",
     prefilled: "已按品牌設定中已儲存的資料預填，可自行修改。",
     saveAndGenerate: "儲存資料並重新生成",
+    inputSaveInterrupted: "儲存資料期間連線中斷。資料仲喺表格入面，請再試。",
     caption: "帖文說明",
     draft: "草稿",
     placeholder: "尚未生成草稿。按「生成草稿」或直接撰寫，儲存後成為第 1 版。",
@@ -528,6 +574,9 @@ export const actionZhHK: ActionCopy = {
     saveManual: "儲存手動修改為新版本",
     saving: "儲存中…",
     saveFailed: "儲存失敗；內容仍保留，請重試或處理版本衝突。",
+    saveUnconfirmed: "未能確認修改有冇儲存。你嘅修改仲喺度。請撳「安全載入最新狀態」睇吓已儲存嘅草稿。",
+    checkingSavedDraft: "如果呢度顯示較新嘅草稿，請先睇清楚內容。如果冇新版本，可以再試儲存。",
+    useMatchingVersion: "用已儲存嘅{version}",
     unsaved: "有未儲存修改",
     saved: "已儲存 · {version}",
     noSavedDraft: "尚未儲存草稿",
@@ -561,6 +610,8 @@ export const actionZhHK: ActionCopy = {
     approve: "確認呢一版",
     dialogTitle: "確認呢一版？",
     dialogBody: "只會確認{version}，唔會自動貼上 Google 或 Instagram。",
+    versionChanged: "確認視窗開咗之後，草稿版本有變。請關閉視窗，去「紀錄」睇最新草稿，再確認。",
+    interrupted: "Kinnso 未能核實{version}有冇確認成功。請再撳「確認呢一版」攞返結果。",
     keepReviewing: "繼續審閱",
     requestChanges: "要求改稿",
     editDraft: "改呢一版",
@@ -578,6 +629,8 @@ export const actionZhHK: ActionCopy = {
     eyebrow: "發出",
     titleSocial: "發出去 Instagram",
     title: "發出呢一版",
+    copyInterrupted: "未能完成{version}嘅複製。請再撳「複製」。重試同一版唔會額外扣次數。",
+    downloadInterrupted: "未能開始下載{version}嘅文字檔，請再試下載呢一版。",
     noConnector: "未連接發佈，所以唔會自動貼上 Google 或 Instagram。複製後要你自己貼上。",
     allowanceTitle: "本月可用次數已用完",
     allowanceBody: "版本仍已確認並保留；升級方案或等待下月額度後即可匯出。",
@@ -585,6 +638,7 @@ export const actionZhHK: ActionCopy = {
     exportAgain: "再次匯出（不重複計算）",
     exportApproved: "下載文字檔",
     copyText: "複製",
+    copyConfirmed: "已複製{version}",
     publishDirect: "直接發佈 · 需要連接",
   },
   history: {
@@ -663,8 +717,9 @@ export const actionZhTW: ActionCopy = {
     rejected: "已拒絕此版本",
     onlyApproved: "只有目前已儲存及已確認的指定版本可以匯出。",
     notApproved: "此版本尚未確認。",
-    clipboard: "無法存取剪貼簿；請手動複製。",
+    clipboard: "無法存取剪貼簿。你可以下載已確認的文字。",
     counted: "已記錄匯出；本月已用次數增加 1 次。",
+    copied: "已複製確認文字。本月已用次數增加 1 次。",
     copiedAgain: "已複製確認文字；此版本已計算，不再重複扣除。",
     exportedAgain: "已再次匯出；此版本已計算，不再重複扣除。",
     stillOffline: "仍然離線；請檢查網絡連線。",
@@ -700,8 +755,15 @@ export const actionZhTW: ActionCopy = {
   ownerSteps: { aria: "你要做的三步", edit: "改稿", confirm: "確認", send: "複製文字" },
   editor: {
     generatedOutput: "生成輸出",
-    approvedAsset: "已確認照片 · 共 {n} 項可用",
-    approved: "已確認",
+    captionPhoto: "這一版使用的照片",
+    savedCaptionSource: "已儲存的貼文資料",
+    editCaptionInputs: "編輯貼文資料",
+    inheritedCaptionPhoto: "編輯前的草稿使用的照片",
+    captionPhotoUnavailable: "目前無法顯示這一版使用的照片",
+    captionPhotoRights: { approved: "已確認使用權", needs_review: "待確認使用權", rejected: "使用權已遭拒絕" },
+    captionPhotoRightsWarning: "使用這段貼文搭配照片發布前，請確認照片的使用權。",
+    changeCaptionPhoto: "更換照片或改用純文字",
+    cancelCaptionPhoto: "取消更換照片",
     sourceFinding: "來源發現",
     sourcePreserved: "原始來源保留作證據",
     businessDetails: "寫稿用的店家資料",
@@ -710,11 +772,13 @@ export const actionZhTW: ActionCopy = {
     inputsAria: "所需資料",
     neverGuesses: "Agent 不會猜測事實。請提供以下資料，再重新生成。",
     assetPlaceholder: "選擇已確認照片或純文字",
+    captionPhotoReselect: "這張照片目前無法用於這項待辦事項。請選擇另一張已確認使用權的照片，或改用純文字。",
     textOnly: "純文字（不使用相片）",
     noAssets: "尚未有已確認照片；可先上傳並確認使用權，或選擇純文字。",
     goToAssets: "前往照片",
     prefilled: "已按品牌設定中已儲存的資料預填，可自行修改。",
     saveAndGenerate: "儲存資料並重新生成",
+    inputSaveInterrupted: "儲存資料時連線中斷。資料仍在這個表單內，請再試一次。",
     caption: "帖文說明",
     draft: "草稿",
     placeholder: "尚未生成草稿。按「生成草稿」或直接撰寫，儲存後成為第 1 版。",
@@ -736,6 +800,9 @@ export const actionZhTW: ActionCopy = {
     saveManual: "儲存手動修改為新版本",
     saving: "儲存中…",
     saveFailed: "儲存失敗；內容仍保留，請重試或處理版本衝突。",
+    saveUnconfirmed: "無法確認修改是否已儲存。您的修改仍保留在這裡。請按「安全載入最新狀態」查看已儲存的草稿。",
+    checkingSavedDraft: "如果這裡顯示較新的草稿，請先檢查內容。如果沒有新版本，可以再試一次儲存。",
+    useMatchingVersion: "使用已儲存的{version}",
     unsaved: "有未儲存修改",
     saved: "已儲存 · {version}",
     noSavedDraft: "尚未儲存草稿",
@@ -769,6 +836,8 @@ export const actionZhTW: ActionCopy = {
     approve: "確認這一版",
     dialogTitle: "確認這個指定版本？",
     dialogBody: "決定會記錄在{version}，不會自動發佈或扣除用量。",
+    versionChanged: "確認視窗開啟後，草稿版本已變更。請關閉視窗，到「紀錄」審閱最新草稿後再確認。",
+    interrupted: "Kinnso 無法核實{version}是否已確認。請再次選擇「確認這一版」取得結果。",
     keepReviewing: "繼續審閱",
     requestChanges: "要求修改",
     editDraft: "改這一版",
@@ -786,6 +855,8 @@ export const actionZhTW: ActionCopy = {
     eyebrow: "送出",
     titleSocial: "匯出至 Instagram",
     title: "匯出已確認版本",
+    copyInterrupted: "未能完成{version}的複製。請再次選擇「複製」。重試相同版本不會額外扣除次數。",
+    downloadInterrupted: "無法開始下載{version}的文字檔，請再次下載此版本。",
     noConnector: "尚未連接發布，所以不會自動貼上 Google 或 Instagram。複製後請自行貼上。",
     allowanceTitle: "本月可用次數已用完",
     allowanceBody: "版本仍已確認並保留；升級方案或等待下月額度後即可匯出。",
@@ -793,6 +864,7 @@ export const actionZhTW: ActionCopy = {
     exportAgain: "再次匯出（不重複計算）",
     exportApproved: "下載文字檔",
     copyText: "複製",
+    copyConfirmed: "已複製{version}",
     publishDirect: "直接發佈 · 需要連接",
   },
   history: {

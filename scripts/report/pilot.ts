@@ -1,20 +1,20 @@
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 import { assertDatabaseUrl, assertTarget } from "../neon/target";
-import { lastCompleteWeek, parseIsoWeek, type ReportWeek } from "./week";
+import { lastCompleteWeek, parseIsoWeek, parseZonedTimestamp, weekCloseCutoff, type ReportWeek } from "./week";
 import { collectPilotReport, type PilotReport } from "./pilot-queries";
 import { formatPilotText } from "./pilot-format";
-import { PackError, writePilotPack } from "./pack";
-import { ReportError } from "./value";
+import { PackError, packRecoveryAdvice, writePilotPack } from "./pack";
+import { assertReportDatabase, ReportError } from "./value";
 
 type Env = Record<string, string | undefined>;
 
 export interface PilotConfig {
   url: string;
-  target: { host: string; database: string };
+  target: { host: string; database: string; port: number };
   cohort: string;
   week: ReportWeek;
-  asOf: Date;
+  asOf: string;
   json: boolean;
   /** Directory for the weekly decision pack, or null when not requested. */
   pack: string | null;
@@ -23,9 +23,15 @@ export interface PilotConfig {
 
 const COHORT = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
+function parseTargetPort(value: string): number {
+  const port = Number(value);
+  if (!/^[0-9]{1,5}$/.test(value) || port < 1 || port > 65_535) throw new ReportError("configuration");
+  return port;
+}
+
 /**
- * Same target guard as the weekly value report: an explicit host and database
- * must match the URL, so a stray DATABASE_URL cannot be read for pilot data.
+ * The host and database must match the URL. A pack replay also names the
+ * expected port so a different service on the same host fails before connection.
  */
 export function configurePilot(env: Env, argv: string[], now: Date = new Date()): PilotConfig {
   const raw = env.DATABASE_URL?.trim();
@@ -45,9 +51,13 @@ export function configurePilot(env: Env, argv: string[], now: Date = new Date())
     throw new ReportError(cause instanceof Error && cause.message === "target" ? "target" : "configuration", { cause });
   }
 
+  const port = parseTargetPort(url.port || env.PGPORT || "5432");
+  // Pin the value that pg will use, including its fallback when the URL omits a port.
+  url.port = String(port);
+  let expectedPort: number | undefined;
   let cohort = env.PILOT_COHORT?.trim() ?? "";
   let requestedWeek: ReportWeek | null = null;
-  let explicitAsOf: Date | null = null;
+  let explicitAsOf: string | null = null;
   let json = false;
   let pack: string | null = null;
   let force = false;
@@ -62,17 +72,17 @@ export function configurePilot(env: Env, argv: string[], now: Date = new Date())
       force = true;
       continue;
     }
-    if (arg === "--cohort" || arg === "--week" || arg === "--as-of" || arg === "--pack") {
+    if (arg === "--cohort" || arg === "--week" || arg === "--as-of" || arg === "--pack" || arg === "--target-port") {
       const value = argv[++i];
       if (!value) throw new ReportError("configuration");
       try {
         if (arg === "--cohort") cohort = value;
         if (arg === "--week") requestedWeek = parseIsoWeek(value);
         if (arg === "--pack") pack = value;
+        if (arg === "--target-port") expectedPort = parseTargetPort(value);
         if (arg === "--as-of") {
-          const parsed = new Date(value);
-          if (Number.isNaN(parsed.getTime())) throw new Error("configuration");
-          explicitAsOf = parsed;
+          explicitAsOf = parseZonedTimestamp(value, 6);
+          if (!explicitAsOf) throw new Error("configuration");
         }
       } catch (cause) {
         throw new ReportError("configuration", { cause });
@@ -82,14 +92,22 @@ export function configurePilot(env: Env, argv: string[], now: Date = new Date())
     throw new ReportError("configuration");
   }
   if (!COHORT.test(cohort)) throw new ReportError("configuration");
+  if (expectedPort !== undefined && expectedPort !== port) throw new ReportError("target");
   // Forcing a pack write without naming a directory would silently do nothing.
   if (force && !pack) throw new ReportError("configuration");
-  // A report without --as-of is the requested week's final instant (default:
-  // the last complete week). --as-of is deliberately an explicit preview knob;
-  // otherwise old runbooks would silently report a different decision clock.
+  const nowIso = now.toISOString();
+  if (explicitAsOf) {
+    const cutoffMs = Date.parse(explicitAsOf);
+    // The normalizer emits extra digits only for a nonzero sub-millisecond part.
+    if (cutoffMs > now.getTime() || (cutoffMs === now.getTime() && explicitAsOf.length > nowIso.length)) {
+      throw new ReportError("future_cutoff");
+    }
+  }
+  // Use the last complete week by default. For a week still in progress,
+  // default to the current observation time and leave week-close reporting for later.
   const week = requestedWeek ?? lastCompleteWeek(now);
-  const asOf = explicitAsOf ?? new Date(Math.min(now.getTime(), week.end.getTime() - 1));
-  return { url: raw, target: { host, database }, cohort, week, asOf, json, pack, force };
+  const asOf = explicitAsOf ?? (now < week.end ? nowIso : weekCloseCutoff(week.end));
+  return { url: url.href, target: { host, database, port }, cohort, week, asOf, json, pack, force };
 }
 
 export async function runPilotReport(
@@ -101,10 +119,8 @@ export async function runPilotReport(
   try {
     const client = await pool.connect();
     try {
-      // A write in this transaction is rejected by PostgreSQL, not merely unused.
-      await client.query("BEGIN TRANSACTION READ ONLY");
-      const identity = (await client.query<{ database: string }>("SELECT current_database() AS database")).rows[0];
-      if (identity?.database !== config.target.database) throw new ReportError("target");
+      await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      await assertReportDatabase(client, config.target.database);
       return await collectPilotReport(client, { cohort: config.cohort, asOf: config.asOf, week: config.week });
     } finally {
       await client.query("ROLLBACK").catch(() => {});
@@ -122,8 +138,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const config = configurePilot(process.env, process.argv.slice(2));
     const report = await runPilotReport(config);
-    const text = config.json ? JSON.stringify(report, null, 2) : formatPilotText(report);
-    console.log(text);
+    const summary = formatPilotText(report);
+    console.log(config.json ? JSON.stringify(report, null, 2) : summary);
     if (config.pack) {
       const path = await writePilotPack(config.pack, {
         cohort: config.cohort,
@@ -131,15 +147,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         asOf: config.asOf,
         generatedAt: new Date(),
         target: config.target,
-      }, text, { force: config.force });
+      }, summary, { force: config.force });
       // stderr keeps stdout a clean report for pipes and `--json` consumers.
       console.error(`pack: ${path}`);
     }
   } catch (error) {
-    // Fixed categories/error codes only: never echo a URL, driver message or
-    // cause, which can contain connection details.
+    // Use fixed codes and recovery text because raw causes can contain private details.
     const category = error instanceof ReportError || error instanceof PackError ? error.category : "query_failed";
     console.error(`report:pilot failed: ${category}`);
+    if (error instanceof PackError) console.error(packRecoveryAdvice(error));
     process.exitCode = 1;
   }
 }

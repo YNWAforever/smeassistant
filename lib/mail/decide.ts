@@ -80,7 +80,7 @@ export function mailKindsForScan(job: ScanJobForMail, diff: ScanDiffForMail | nu
 export interface RecipientFacts {
   /** workspace_members.accepted_at is not null for this member. */
   accepted: boolean;
-  /** The workspace-level notify_rescan_complete / notify_regression_alert toggle for this kind. */
+  /** The current workspace or weekly pilot gate for this kind. */
   kindAllowed: boolean;
   /** The member's own mail_rescan_complete / mail_regression_alert opt-in for this kind. */
   optedIn: boolean;

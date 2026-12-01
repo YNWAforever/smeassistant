@@ -4,7 +4,6 @@ const mocks = vi.hoisted(() => ({
   authorizeWorkspaceRequest: vi.fn(),
   getAsset: vi.fn(),
   updateAssetRights: vi.fn(),
-  recordNeonEvent: vi.fn(async () => undefined),
 }));
 
 vi.mock("@/lib/auth", () => ({ authorizeWorkspaceRequest: mocks.authorizeWorkspaceRequest }));
@@ -12,7 +11,7 @@ vi.mock("@/lib/workspace/assets", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/workspace/assets")>();
   return { ...original, getAsset: mocks.getAsset, updateAssetRights: mocks.updateAssetRights };
 });
-vi.mock("@/lib/workspace/audit", () => ({ recordNeonEvent: mocks.recordNeonEvent, ipHashFor: () => "hash" }));
+vi.mock("@/lib/workspace/audit", () => ({ ipHashFor: () => "hash" }));
 
 import { PATCH } from "./route";
 
@@ -41,6 +40,7 @@ describe("PATCH /api/workspaces/[workspaceId]/assets/[assetId]", () => {
   it("400s invalid JSON and bodies, 404s malformed ids, before auth", async () => {
     expect((await patch("{nope")).status).toBe(400);
     expect((await patch({ rights_status: "needs_review" })).status).toBe(400);
+    expect((await patch({ rights_status: "approved", decision_key: "invalid" })).status).toBe(400);
     expect((await patch({ rights_status: "approved" }, "not-a-uuid")).status).toBe(404);
     expect(mocks.authorizeWorkspaceRequest).not.toHaveBeenCalled();
   });
@@ -60,22 +60,57 @@ describe("PATCH /api/workspaces/[workspaceId]/assets/[assetId]", () => {
     expect(mocks.updateAssetRights).not.toHaveBeenCalled();
   });
 
+  it("reserves shared asset rights decisions for members with workspace-wide edit access", async () => {
+    mocks.getAsset.mockResolvedValue({ ...ROW, location_id: null });
+    expect((await patch({ rights_status: "approved" })).status).toBe(403);
+    expect(mocks.updateAssetRights).not.toHaveBeenCalled();
+
+    mocks.authorizeWorkspaceRequest.mockResolvedValueOnce({ ok: true, user: USER, membership: { ...MEMBER, locationScope: null } });
+    expect((await patch({ rights_status: "approved" })).status).toBe(200);
+    expect(mocks.updateAssetRights).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ locationId: null }));
+  });
+
   it("404s an asset from another workspace", async () => {
     mocks.getAsset.mockResolvedValueOnce(null);
     expect((await patch({ rights_status: "approved" })).status).toBe(404);
-    expect(mocks.recordNeonEvent).not.toHaveBeenCalled();
+    expect(mocks.updateAssetRights).not.toHaveBeenCalled();
   });
 
-  it("sets rights_confirmed_at and records asset.rights_confirmed", async () => {
+  it("passes the authorized asset and audit context with the rights decision", async () => {
     const res = await patch({ rights_status: "approved", alt_text: "Lunch set", locale: "en" });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, rights_status: "approved", rights_confirmed_at: "2026-09-03T10:00:00Z" });
-    expect(mocks.updateAssetRights).toHaveBeenCalledWith({ workspaceId: WORKSPACE, assetId: ASSET, rightsStatus: "approved", altText: "Lunch set" });
-    expect(mocks.recordNeonEvent).toHaveBeenCalledWith(expect.objectContaining({ event: "asset.rights_confirmed", entityType: "asset", entityId: ASSET, locationId: LOCATION, actorId: USER.id, locale: "en", payload: { rights_status: "approved", filename: "lunch.jpg" } }));
+    expect(mocks.updateAssetRights).toHaveBeenCalledWith({
+      workspaceId: WORKSPACE, assetId: ASSET, locationId: LOCATION, rightsStatus: "approved", altText: "Lunch set",
+      actorId: USER.id, locale: "en", ipHash: "hash",
+    });
+  });
+
+  it("scopes the same decision key and reports a later conflicting decision", async () => {
+    const decision = { rights_status: "approved", decision_key: "36ad2974-5b2d-41c3-9e9b-2baae1894068" };
+    const first = await patch(decision);
+    expect(first.status).toBe(200);
+    expect(first.headers.get("cache-control")).toBe("no-store");
+    const key = mocks.updateAssetRights.mock.calls[0]?.[0].idempotencyKey;
+    expect(key).toMatch(/^[\da-f-]{36}$/);
+
+    mocks.updateAssetRights.mockResolvedValueOnce({ ...ROW, rights_status: "rejected" });
+    const late = await patch(decision);
+    expect(late.status).toBe(409);
+    expect(await late.json()).toEqual({ error: "rights_decision_superseded" });
+    expect(mocks.updateAssetRights.mock.calls[1]?.[0].idempotencyKey).toBe(key);
+
+    mocks.updateAssetRights.mockResolvedValueOnce({ ...ROW, rights_status: "approved", alt_text: "" });
+    const edited = await patch({ ...decision, alt_text: "" });
+    expect(edited.status).toBe(200);
+    expect(mocks.updateAssetRights.mock.calls[2]?.[0].idempotencyKey).not.toBe(key);
   });
 
   it("leaves alt_text untouched when it is omitted", async () => {
     await patch({ rights_status: "rejected" });
-    expect(mocks.updateAssetRights).toHaveBeenCalledWith({ workspaceId: WORKSPACE, assetId: ASSET, rightsStatus: "rejected" });
+    expect(mocks.updateAssetRights).toHaveBeenCalledWith({
+      workspaceId: WORKSPACE, assetId: ASSET, locationId: LOCATION, rightsStatus: "rejected",
+      actorId: USER.id, locale: null, ipHash: "hash",
+    });
   });
 });

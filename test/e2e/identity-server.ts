@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 
-import { assertLocalOrigin, listen } from './safety';
+import { assertLocalOrigin, closeLocalServer, listen } from './safety';
 
 type Link = { email: string; callbackURL: string; expires: number };
 type FixtureFault = 'binding' | 'mapping' | 'revoked' | 'upstream' | 'cancelled' | null;
@@ -23,12 +23,20 @@ export async function startIdentityServer(app: string, secret: string) {
  let nextFault: FixtureFault = null;
  let completionHold: Promise<void> | null = null;
  let releaseCompletionHold: (() => void) | null = null;
+ let stopping: Promise<void> | undefined;
+ const releaseHeldCompletion = () => {
+  const release = releaseCompletionHold;
+  completionHold = null;
+  releaseCompletionHold = null;
+  release?.();
+ };
  const session = (email: string, fault: FixtureFault = null): Session => ({
   email, subject: `fixture:${email}`, fault, expires: Date.now() + 24 * 60 * 60_000,
  });
 
  const server = createServer(async (req, res) => {
   const json = (value: unknown, status = 200, headers: Record<string, string> = {}) => {
+   if (res.destroyed || stopping) return;
    res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify(value));
   };
   const redirect = (location: string) => res.writeHead(303, { location }).end();
@@ -128,6 +136,7 @@ export async function startIdentityServer(app: string, secret: string) {
    if (req.url === '/session') {
     const hold = completionHold;
     if (hold) await hold;
+    if (res.destroyed || stopping) return;
     const identity = sessions.get(String(body.token ?? ''));
     if (!identity || identity.fault === 'revoked' || identity.expires <= Date.now()) {
      sessions.delete(String(body.token ?? ''));
@@ -167,10 +176,7 @@ export async function startIdentityServer(app: string, secret: string) {
    }
    if (req.url === '/test/completion-release') {
     if (!completionHold || !releaseCompletionHold) return json({ error: 'completion_hold_missing' }, 409);
-    const release = releaseCompletionHold;
-    completionHold = null;
-    releaseCompletionHold = null;
-    release();
+    releaseHeldCompletion();
     return json({ ok: true });
    }
    return json({ error: 'not_found' }, 404);
@@ -187,10 +193,11 @@ export async function startIdentityServer(app: string, secret: string) {
    if (!entry) throw new Error('fixture_link_missing');
    entry.expires = 0;
   },
-  async stop() {
-   if (releaseCompletionHold) { const release = releaseCompletionHold; completionHold = null; releaseCompletionHold = null; release(); }
-   server.closeAllConnections();
-   await new Promise<void>(resolve => server.close(() => resolve()));
+  stop() {
+   if (stopping) return stopping;
+   stopping = closeLocalServer(server);
+   releaseHeldCompletion();
+   return stopping;
   },
  };
 }

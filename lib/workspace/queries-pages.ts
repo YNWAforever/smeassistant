@@ -11,6 +11,7 @@ import { mailAvailability, parseRecipientAllowlist } from "@/lib/mail/availabili
 import { artifactRepository } from "@/lib/repositories/artifacts";
 import { assetRepository } from "@/lib/repositories/assets";
 import { mailOutboxRepository } from "@/lib/repositories/mail-outbox";
+import { assetLocationScope, assetUsableByAction } from "@/lib/workspace/assets";
 import { getBrand, type BrandProfile } from "@/lib/workspace/brand";
 import { deriveFaqQuestions } from "@/lib/workspace/faq-questions";
 import { applicationRepository } from "@/lib/repositories/applications";
@@ -23,6 +24,7 @@ import type { GuardrailFlag, VersionOrigin } from "@/lib/workspace/version-meta"
 import type { AttributionBasis } from "@/lib/workspace/applications";
 import { filterSelectedReviews, scannedReviewKey, selectScannedReviews } from "@/lib/workspace/evidence-inputs";
 import { buildActionOverview, type ActionOverview, type ActionRow } from "@/lib/workspace/overview";
+import { captionPhotoFromObjectiveKey } from "@/lib/workspace/objective-key";
 import { currentPeriod, type LocationSummary, type WorkspaceContext } from "@/lib/workspace/queries";
 import { monthWindow } from "@/lib/workspace/month-window";
 import type { HomeCopyFollowUp } from "@/lib/workspace/copy-follow-up";
@@ -161,6 +163,13 @@ export interface VersionRow {
   acceptanceCriteria: string[];
   /** The offer revision this version recorded; null for a non-offer action or when none was recorded. */
   offerRevision: number | null;
+  /** A saved social run or a recorded base version references this photo. */
+  captionPhoto?: {
+    id: string | null;
+    filename: string | null;
+    rightsStatus: "approved" | "needs_review" | "rejected" | null;
+    inherited: boolean;
+  } | null;
 }
 
 export interface RunRow {
@@ -267,6 +276,8 @@ export interface ActionDetail {
   measurements: MeasurementRow[];
   scanInputs: ScanInputEvidence[];
   businessContext: BusinessContextSummary;
+  captionPhotoUnavailable?: boolean;
+  savedCaptionSource?: { kind: "text_only" } | { kind: "photo"; id: string; filename: string; description: string | null };
   faqQuestions: FaqQuestionField[];
 }
 
@@ -455,7 +466,7 @@ const ASSET_RIGHTS_LABEL: Record<string, LocalizedText> = {
 };
 
 /** P2.3 item 17. Reads the same brand profile and asset the agent prompt itself will use, so this can never show a different value than what generation actually grounds on. */
-async function buildBusinessContext(ctx: WorkspaceContext, row: ActionRow, action: ActionOverview, brand: BrandProfile): Promise<BusinessContextSummary> {
+async function buildBusinessContext(ctx: WorkspaceContext, row: ActionRow, action: ActionOverview, brand: BrandProfile, hasVersion: boolean): Promise<Pick<ActionDetail, "businessContext" | "captionPhotoUnavailable" | "savedCaptionSource">> {
   const location = ctx.locations.find((l) => l.id === row.location_id) ?? null;
   const marketLabel = ctx.workspace.market === "tw" ? localized("Taiwan (TWD)", "台灣（新台幣）", "台灣（新台幣）") : localized("Hong Kong (HKD)", "香港（港元）", "香港（港元）");
   const rows: BusinessContextRow[] = [
@@ -493,9 +504,14 @@ async function buildBusinessContext(ctx: WorkspaceContext, row: ActionRow, actio
       origin: FROM_LATEST_SCAN,
     },
   ];
+  let captionPhotoUnavailable = false;
+  let savedCaptionSource: ActionDetail["savedCaptionSource"];
+  const reviewSavedSource = !hasVersion && row.template_key === "social-post"
+    && ctx.membership.role !== "viewer" && inLocationScope(ctx.membership, row.location_id);
   if (TEMPLATE_REQUIRES_ASSET.has(row.template_key)) {
     const provided = row.provided_inputs && typeof row.provided_inputs === "object" ? (row.provided_inputs as Record<string, unknown>) : {};
     if (provided.text_only === true) {
+      if (reviewSavedSource) savedCaptionSource = { kind: "text_only" };
       rows.push({
         key: "asset_rights",
         label: localized("Photo", "相片", "照片"),
@@ -503,8 +519,23 @@ async function buildBusinessContext(ctx: WorkspaceContext, row: ActionRow, actio
         origin: FROM_ASSETS,
       });
     } else {
-      const assetId = typeof provided.asset_id === "string" ? provided.asset_id : null;
-      const asset = assetId ? await assetRepository().get(ctx.workspace.id, assetId) : null;
+      const locationScope = assetLocationScope(ctx.membership);
+      const canRestoreHandoff = reviewSavedSource && row.source === "owner_objective" && row.action_state === "needs_input"
+        && (row.location_id !== null || locationScope === null);
+      const savedId = typeof provided.asset_id === "string" ? provided.asset_id : null;
+      // This is a prefill only. The task's confirmed inputs still come from the owner.
+      const assetId = savedId ?? (canRestoreHandoff ? captionPhotoFromObjectiveKey(row.dedupe_key, row.workspace_id, row.location_id) : null);
+      const candidate = assetId ? await assetRepository().get(ctx.workspace.id, assetId) : null;
+      const asset = candidate?.kind === "image" && assetUsableByAction(candidate, row.location_id, locationScope)
+        ? candidate : null;
+      captionPhotoUnavailable = row.template_key === "social-post" && assetId !== null && asset?.rights_status !== "approved";
+      if (reviewSavedSource && assetId && asset?.rights_status === "approved") {
+        const description = savedId ? provided.alt_text : asset.alt_text;
+        savedCaptionSource = {
+          kind: "photo", id: assetId, filename: asset.filename,
+          description: typeof description === "string" ? description.trim() || null : null,
+        };
+      }
       rows.push({
         key: "asset_rights",
         label: localized("Photo rights", "相片版權", "照片版權"),
@@ -515,7 +546,7 @@ async function buildBusinessContext(ctx: WorkspaceContext, row: ActionRow, actio
       });
     }
   }
-  return rows;
+  return { businessContext: rows, captionPhotoUnavailable, savedCaptionSource };
 }
 
 /**
@@ -899,7 +930,9 @@ export async function getAction(ctx: WorkspaceContext, actionId: string): Promis
   await reapStrandedRuns(ctx.workspace.id, [actionId]);
   const repository = workspaceReadRepository();
   const [versions, runs, measurements, scanInputs] = await read("action detail", () => Promise.all([
-    repository.versions(ctx.workspace.id, [actionId]),
+    row.template_key === "social-post"
+      ? repository.versions(ctx.workspace.id, [actionId], { locationScope: assetLocationScope(ctx.membership) })
+      : repository.versions(ctx.workspace.id, [actionId]),
     repository.runs(ctx.workspace.id, [actionId]),
     repository.measurements(ctx.workspace.id, actionId),
     loadScanInputEvidence(ctx.membership, ctx.workspace.id, row),
@@ -908,11 +941,11 @@ export async function getAction(ctx: WorkspaceContext, actionId: string): Promis
   // reporting an input the workspace can already answer.
   const [action] = await overviewsFor(ctx, [row], scanInputs.map((entry) => entry.key));
   const brand = await getBrand(ctx.workspace.id);
-  const [businessContext, faqQuestions] = await Promise.all([
-    buildBusinessContext(ctx, row, action, brand),
+  const [business, faqQuestions] = await Promise.all([
+    buildBusinessContext(ctx, row, action, brand, versions.length > 0),
     buildFaqQuestions(ctx, row, brand),
   ]);
-  return { action, offerId: row.offer_id ?? null, versions, runs, measurements, scanInputs, businessContext, faqQuestions };
+  return { action, offerId: row.offer_id ?? null, versions, runs, measurements, scanInputs, ...business, faqQuestions };
 }
 
 // ---------------------------------------------------------------------------

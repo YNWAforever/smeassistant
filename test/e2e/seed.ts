@@ -15,6 +15,10 @@ export async function seedMerchant(env: AcceptanceEnvironment, market: "hk" | "t
   return { workspaceId, slug, locationId, otherLocationId, actionId, emails };
 }
 
+export function setPilotRestaurant(env: AcceptanceEnvironment, merchant: MerchantSeed): void {
+  sql(env.db, `update workspaces set business_name='錦汶館', industry='餐飲' where id='${merchant.workspaceId}';`);
+}
+
 /**
  * AI budget checks scan action_runs globally. Remove only the runs owned by
  * this test merchant so an intentionally unresolved provider case cannot

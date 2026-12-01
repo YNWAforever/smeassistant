@@ -12,6 +12,8 @@ const {
   deliverMail,
   mailOutboxRepositoryMock,
   createMailTransportMock,
+  weeklyOptIns,
+  pickWeeklyTask,
 } = vi.hoisted(() => ({
   notifyDueSchedules: vi.fn(),
   claimableJobIds: vi.fn(),
@@ -24,6 +26,8 @@ const {
   deliverMail: vi.fn(),
   mailOutboxRepositoryMock: vi.fn(() => ({})),
   createMailTransportMock: vi.fn(() => ({})),
+  weeklyOptIns: vi.fn(),
+  pickWeeklyTask: vi.fn(),
 }));
 vi.mock("@/lib/db/client", () => ({ getPool }));
 vi.mock("@/lib/scan/notify-due-schedules", () => ({ notifyDueSchedules }));
@@ -40,6 +44,9 @@ vi.mock("@/lib/mail/deliver", () => ({ deliverMail }));
 vi.mock("@/lib/repositories/mail-outbox", () => ({ mailOutboxRepository: mailOutboxRepositoryMock }));
 vi.mock("@/lib/mail/transport", () => ({ createMailTransport: createMailTransportMock }));
 
+vi.mock("@/lib/repositories/weekly-tasks", () => ({ weeklyTaskRepository: () => ({ optIns: weeklyOptIns, pickFor: pickWeeklyTask }) }));
+
+import { assertExecutionBudget, currentExecutionBudget } from "@/lib/jobs/execution-budget";
 import { GET, POST } from "./route";
 
 const SECRET = "a".repeat(32);
@@ -371,6 +378,41 @@ describe("dispatch shared 55-second work deadline (T-11)", () => {
     expect(body.deferredSteps).toEqual(["reclaim_abandoned_scans", "close_exhausted_scans", "reconcile_stuck_completions", "verify_website_actions", "enqueue_weekly_tasks", "deliver_mail"]);
     for (const fn of [claimableJobIds, closeExhausted, reconcileWorkspaceScans, runWebsiteVerification, deliverMail, fetchMock]) expect(fn).not.toHaveBeenCalled();
   });
+  it("defers a slow weekly lookup and still runs the shared mail sender", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-16T01:05:00.000Z"));
+    vi.stubEnv("WEEKLY_TASK_MAIL_ENABLED", "1");
+    let elapsed = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    notifyDueSchedules.mockImplementation(async () => {
+      elapsed = 45_000;
+      return { due: 0, notified: 0 };
+    });
+    weeklyOptIns.mockImplementationOnce(async () => {
+      expect(currentExecutionBudget()?.remainingMs()).toBe(5_000);
+      return [{ userId: "owner-1", locale: "en" }];
+    });
+    pickWeeklyTask.mockImplementationOnce(async () => {
+      elapsed = 50_000;
+      assertExecutionBudget();
+      throw new Error("Expected the shorter deadline to expire");
+    });
+    deliverMail.mockImplementationOnce(async ({ budget }) => {
+      expect(budget.remainingMs()).toBe(5_000);
+      expect(currentExecutionBudget()).toBe(budget);
+      return { ...DEFAULT_MAIL_SUMMARY, sent: 1 };
+    });
+    try {
+      const body = await (await POST(request())).json();
+      expect(body.weekly).toEqual({ state: "ran", considered: 1, enqueued: 0, held: 0, failed: 0, deferred: true });
+      expect(body.deferredSteps).toEqual(["enqueue_weekly_tasks"]);
+      expect(body.mail).toEqual({ ...DEFAULT_MAIL_SUMMARY, sent: 1 });
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("charges reclaim headers and body against time already spent by earlier steps", async () => {
     let elapsed = 0;
     vi.spyOn(performance, "now").mockImplementation(() => elapsed);

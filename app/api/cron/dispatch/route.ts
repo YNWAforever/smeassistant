@@ -31,6 +31,8 @@ const AUTO_CLOSE_BATCH_LIMIT = 20;
  * spending the route's 60s budget, not about how much work gets done per day.
  */
 const VERIFY_LOCATION_LIMIT = 5;
+/** Keep time for the shared sender even when a weekly lookup or insert runs slowly. */
+const MAIL_DELIVERY_RESERVE_MS = 5_000;
 
 function logFailure(step: string, cause: unknown) {
   console.error(`[cron/dispatch] ${step} failed`, {
@@ -163,14 +165,26 @@ async function dispatchTick(budget: ExecutionBudget): Promise<Response> {
   let weekly: WeeklyRunSummary | null = null;
   try {
     assertExecutionBudget(budget);
-    const pool = getPool();
-    weekly = await sendWeeklyTaskMail({
-      now: () => new Date(),
-      env: process.env,
-      repo: mailOutboxRepository(pool),
-      tasks: weeklyTaskRepository(pool),
-      budget,
+    const enqueueBudget = createExecutionBudget({
+      durationMs: Math.max(0, budget.remainingMs() - MAIL_DELIVERY_RESERVE_MS),
+      reserveMs: 0,
     });
+    try {
+      // Create the repositories inside the shorter scope so the database
+      // connection, statement and lock timeouts honor the enqueue deadline.
+      weekly = await withExecutionBudget(enqueueBudget, () => {
+        const pool = getPool();
+        return sendWeeklyTaskMail({
+          now: () => new Date(),
+          env: process.env,
+          repo: mailOutboxRepository(pool),
+          tasks: weeklyTaskRepository(pool),
+          budget: enqueueBudget,
+        });
+      });
+    } finally {
+      enqueueBudget.dispose();
+    }
     if (weekly.deferred) deferredSteps.push("enqueue_weekly_tasks");
   } catch (cause) {
     failure("enqueue_weekly_tasks", cause);

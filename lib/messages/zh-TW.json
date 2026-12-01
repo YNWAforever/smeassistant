@@ -119,6 +119,7 @@
     "regressionAlert": "有項目變差",
     "weeklyTask": "每週一件待辦",
     "weeklyTaskNote": "每星期最多一封，而且只在店裡真的有待辦時寄送。沒有待辦的星期不會寄送。",
+    "preferencesUnconfirmed": "無法確認電子郵件偏好是否已儲存。請確認您的選擇，再按一次「儲存偏好設定」。",
     "weeklyTaskPilot": "試行期間，開啟通知的店主可能會被分到不收每週電子郵件的組別，方便比較兩組差異。你隨時可以更改。",
     "monthlyDigest": "每月摘要 · 規劃中",
     "closedNote": "電子郵件功能尚未開啟。你的選擇已儲存，開啟後生效。",

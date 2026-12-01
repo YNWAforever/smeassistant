@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   AlertTriangle, ArrowRight, CheckCircle2, ChevronRight, ExternalLink, FileImage, Globe, Image as ImageIcon, Languages, LoaderCircle, MapPinned, MessageSquareText,
   Newspaper, Search, Sparkles, Star, UserRoundPen, WandSparkles, XCircle,
@@ -36,6 +36,7 @@ export interface CreateViewProps {
   location: string
   locationId: string | null
   locations: Array<{ slug: string; name: string }>
+  captionPhotoId?: string
   /** Open actions in the scoped location: template → { id, evidence detail }. Marks a goal "evidence-led". */
   openActions: Array<{ id: string; templateKey: TemplateKey; evidence: string; freshness: string; factType?:EvidenceFactType; source?:string }>
 }
@@ -83,7 +84,7 @@ export function fimmickPortalHref(locale: PrototypeLocale, path: string) {
   return `https://aip.fimmick.com/${locale === "en" ? "en" : "zh-HK"}${path}`
 }
 
-export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, foodBusiness = false, location, locationId, locations, openActions }: CreateViewProps) {
+export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, foodBusiness = false, location, locationId, locations, openActions, captionPhotoId }: CreateViewProps) {
   const pc = copy[locale].workspaceActions.create
   const router = useRouter()
   const base = `/${locale}/owner/${workspaceSlug}`
@@ -97,16 +98,38 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
   const [objective, setObjective] = useState("")
   const [stage, setStage] = useState<"idle" | "queued" | "failed">("idle")
   const [failure, setFailure] = useState<string | null>(null)
+  const startPending = useRef(false)
+  const assetsLinkRef = useRef<HTMLAnchorElement>(null)
+  const focusAssetsAfterFailure = useRef(false)
+  const photoUnavailable = stage === "failed" && failure === "caption_photo_unavailable"
+  const connectionFailed = failure === "network" || failure === "offline"
   const selected = GOALS.find((goal) => goal.key === selectedKey) ?? leadGoals[0]
-  const existing = openByTemplate.get(selected.key) ?? null
+  const photoId = selected.key === "social-post" ? captionPhotoId : undefined
+  const existing = photoId ? null : openByTemplate.get(selected.key) ?? null
   const canCreate = role !== "viewer" && inScope
 
-  async function startDraft() {
-    if (!canCreate || stage === "queued") return
+  useEffect(() => {
+    if (!photoUnavailable || !focusAssetsAfterFailure.current) return
+    focusAssetsAfterFailure.current = false
+    const link = assetsLinkRef.current
+    if (link && link.ownerDocument.activeElement === link.ownerDocument.body) link.focus()
+  }, [photoUnavailable])
+
+  async function startDraft(trigger: HTMLButtonElement) {
+    if (!canCreate || startPending.current) return
+    startPending.current = true
     setStage("queued")
     setFailure(null)
-    const result = await createObjectiveAction({ workspace_id: workspaceId, template_key: selected.key, location_id: locationId, objective: objective.trim() || labels[selected.key].title, run: true })
+    const result = await createObjectiveAction({
+      workspace_id: workspaceId,
+      template_key: selected.key,
+      location_id: locationId,
+      objective: objective.trim() || labels[selected.key].title,
+      ...(photoId ? { caption_photo_id: photoId, run: false } : { run: true }),
+    })
     if (!result.ok) {
+      startPending.current = false
+      focusAssetsAfterFailure.current = result.error === "caption_photo_unavailable" && trigger.ownerDocument.activeElement === trigger
       setStage("failed")
       setFailure(result.error)
       if (result.status === 403) toast.error(pc.yourRoleOrLocation)
@@ -137,7 +160,9 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
     } else {
       toast.success(pc.actionCreated)
     }
-    router.push(withLocation(`${base}/actions/${actionId}`, location))
+    const detailPath = `${base}/actions/${actionId}`
+    const photoPath = photoId ? `${detailPath}?photo=${encodeURIComponent(photoId.toLowerCase())}` : detailPath
+    router.push(`${withLocation(photoPath, location)}${photoId ? "#inputs" : ""}`)
   }
 
   /**
@@ -186,7 +211,7 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
             </a></li>
           ))}
         </ul>
-        <Link className="text-link" href={withLocation(`${base}/business/assets`, location)}>{pc.uploadResult}<ArrowRight aria-hidden="true" /></Link>
+        <Link className="text-link" href={withLocation(`${base}/business/assets?upload=photo`, location)}>{pc.uploadResult}<ArrowRight aria-hidden="true" /></Link>
       </section>}
       <div className="create-tabs">
         <div className="goal-card-grid">{leadGoals.map(goalCard)}</div>
@@ -195,9 +220,9 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
           <div className="goal-card-grid">{secondaryGoals.map(goalCard)}</div>
         </details>
       </div>
-      <div className="create-review-layout">
+      <section className="create-review-layout scroll-mt-20" id="caption-draft" aria-labelledby="goal-review-title" tabIndex={-1}>
         <SectionCard>
-          <p className="eyebrow">{existing ? pc.whyThisIsSuggested : pc.ownerObjective}</p><h2>{labels[selected.key].title}</h2>
+          <p className="eyebrow">{existing ? pc.whyThisIsSuggested : pc.ownerObjective}</p><h2 id="goal-review-title">{labels[selected.key].title}</h2>
           <details className="owner-disclosure"><summary>{copy[locale].home.trust}</summary><div className="fact-stack">{existing ? <div><FactType type={existing.factType ?? "Unknown"} /><p>{existing.source ? `${existing.source} · ` : ""}{existing.evidence}{existing.freshness ? ` · ${existing.freshness}` : ""}</p></div> : <div><FactType type="Unknown" /><p>{pc.noMeasuredEvidenceBacks}</p></div>}<div><FactType type="Recommended" /><p>{labels[selected.key].summary}</p></div></div></details>
           <div className="field-stack"><Label htmlFor="objective">{pc.objectiveLabel}</Label><Textarea id="objective" maxLength={500} rows={4} value={objective} onChange={(event) => setObjective(event.target.value)} placeholder={pc.forExamplePromoteThis} disabled={!canCreate || stage === "queued"} /><small>{pc.theObjectiveIsRecorded}</small></div>
           <div className="required-inputs"><strong>{pc.requiredBeforeStarting}</strong>{selected.requiredInputs.length === 0 ? <span><CheckCircle2 /> {pc.noExtraInputsNeeded}</span> : selected.requiredInputs.map((key) => <span key={key}><AlertTriangle /> {inputs[key] ?? key}</span>)}<span><CheckCircle2 /> {pc.ownerStillConfirmsFactual}</span></div>
@@ -206,12 +231,21 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
         <SectionCard className="usage-before-generation">
           <p className="eyebrow">{pc.usageAndDelivery}</p><h2>{pc.generationAndRevisionUse}</h2>
           <p>{pc.oneApprovedDeliveryIs}</p>
-          {stage === "idle" && <Button className="w-full" onClick={() => void startDraft()} disabled={!canCreate}><WandSparkles /> {role === "viewer" ? copy[locale].shell.access.askOwnerAction : pc.createTheActionAnd}</Button>}
-          {stage === "queued" && <div className="run-state-box run-running" role="status"><LoaderCircle className="animate-spin" /><div><strong>{pc.creatingTheActionAnd}</strong><span>{pc.validatingSourceEvidenceGuardrails}</span></div></div>}
-          {stage === "failed" && <div className="run-state-box run-failed" role="alert"><XCircle /><div><strong>{pc.theActionCouldNot}</strong><span>{pc.existingWorkIsPreserved}{failure ? ` · ${failure}` : ""}</span></div><Button variant="outline" onClick={() => void startDraft()}>{copy[locale].workspace.packs.retry}</Button></div>}
+          {!photoUnavailable && <Button className="w-full aria-disabled:pointer-events-none aria-disabled:opacity-50"
+            onClick={(event) => void startDraft(event.currentTarget)} disabled={!canCreate}
+            aria-disabled={stage === "queued" || undefined} aria-describedby={stage === "failed" ? "create-task-error" : undefined}>
+            <WandSparkles /> {role === "viewer" ? copy[locale].shell.access.askOwnerAction : stage === "failed" ? copy[locale].workspace.packs.retry : pc.createTheActionAnd}
+          </Button>}
+          {stage === "queued" && <div className="run-state-box run-running" role="status"><LoaderCircle className="animate-spin" /><div><strong>{photoId ? pc.openingCaptionTask : pc.creatingTheActionAnd}</strong>{!photoId && <span>{pc.validatingSourceEvidenceGuardrails}</span>}</div></div>}
+          {stage === "failed" && <div className="run-state-box run-failed" role="alert">
+            <XCircle /><div id="create-task-error"><strong>{pc.theActionCouldNot}</strong>
+              <span>{photoUnavailable ? pc.captionPhotoUnavailable : connectionFailed ? pc.taskConnectionFailed : pc.existingWorkIsPreserved}</span>
+            </div>
+            {photoUnavailable && <Button asChild variant="outline"><Link ref={assetsLinkRef} aria-describedby="create-task-error" href={withLocation(`${base}/business/assets`, location)}>{copy[locale].workspaceBusiness.assets.brandAssets}</Link></Button>}
+          </div>}
           <small>{fill(pc.scope, { scope: location === "all" ? pc.scopeAll : locations.find((l) => l.slug === location)?.name ?? location })}</small>
         </SectionCard>
-      </div>
+      </section>
     </div>
   )
 }
