@@ -62,6 +62,46 @@ describe("assertOwnedPostgresContainer", () => {
   });
 });
 
+it.each(["owned", "different launch", "no result", "multiple results"] as const)(
+  "recovers a lost Docker run receipt only for its own launch (%s)", async outcome => {
+    const timeout = Object.assign(new Error("Docker timed out"), { code: "ETIMEDOUT" });
+    const id = "a".repeat(64);
+    const target = ["--context", "local-tls"];
+    const launchLabel = "com.sme-scanner.integration.launch";
+    let labels: Record<string, string> = {};
+    runDocker.mockImplementation((_command, args) => {
+      expect(args.slice(0, target.length)).toEqual(target);
+      switch (args[target.length]) {
+        case "run":
+          labels = Object.fromEntries(args.flatMap((arg, i) => arg === "--label" ? [args[i + 1].split("=")] : []));
+          throw timeout;
+        case "ps":
+          expect(labels[launchLabel]).toMatch(/^[a-f0-9-]{36}$/);
+          expect(args.slice(target.length + 1)).toEqual(["-aq", "--no-trunc", "--filter", `label=${launchLabel}=${labels[launchLabel]}`]);
+          if (outcome === "no result") return "";
+          if (outcome === "multiple results") return `${id}\n${"b".repeat(64)}`;
+          return id;
+        case "inspect":
+          return JSON.stringify([{ Id: id, Config: { Labels: { ...labels, [launchLabel]: outcome === "owned" ? labels[launchLabel] : "other" } } }]);
+        case "rm": return id;
+        default: throw new Error("Unexpected Docker command");
+      }
+    });
+    try {
+      const result = startNeonDatabaseFixture("test", { dockerArgs: target });
+      if (outcome === "owned") {
+        await expect(result).rejects.toBe(timeout);
+        expect(runDocker.mock.lastCall).toEqual(["docker", [...target, "rm", "-f", "--volumes", id], expect.anything()]);
+      } else {
+        await expect(result).rejects.toMatchObject({ name: "PostgresFixtureCleanupError", errors: [timeout, expect.any(Error)] });
+        expect(runDocker.mock.calls.some(([, args]) => args.includes("rm"))).toBe(false);
+      }
+    } finally {
+      runDocker.mockReset();
+    }
+  },
+);
+
 it.each([
   { removalSucceeds: true, dockerArgs: [] },
   { removalSucceeds: true, dockerArgs: ["--host", "unix:///var/run/docker.sock"] },
@@ -93,7 +133,7 @@ it.each([
     const failure = await startNeonDatabaseFixture("test", { signal: abort.signal, dockerArgs }).catch((error: unknown) => error);
     expect(runDocker.mock.calls.map(([, args]) => args[dockerArgs.length])).toEqual(["run", "exec", "inspect", "rm"]);
     expect(runDocker.mock.calls.map(([, args]) => args.slice(0, dockerArgs.length))).toEqual(Array(4).fill(dockerArgs));
-    expect(runDocker.mock.lastCall).toEqual(["docker", [...dockerArgs, "rm", "-f", containerId], expect.anything()]);
+    expect(runDocker.mock.lastCall).toEqual(["docker", [...dockerArgs, "rm", "-f", "--volumes", containerId], expect.anything()]);
     if (removalSucceeds) expect(failure).toBe(startupError);
     else expect(failure).toMatchObject({
       name: "PostgresFixtureCleanupError", errors: [startupError, cleanupError],

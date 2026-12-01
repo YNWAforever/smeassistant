@@ -11,7 +11,7 @@ The owner platform and the weekly task email are built and verified locally. The
 | Owner flows (Today, Tasks, photo round trip, caption and review delivery) | Built; exercised in local Chromium rehearsals |
 | Weekly task email | Built behind a closed flag; checks and runbook ready; never sent |
 | Observation tooling for the first session | Complete: worksheet export, record check, set tally, session-time cues |
-| Release candidate | Local candidate `d077936aee5cdacaf0e0418205a2061c9f1a3d2d` passed its release matrix. The acquisition reporting change follows this candidate. |
+| Release candidate | `d077936a` passed the 1 December release matrix. The 2 December reporting candidate `b6bdcda6` has the additional database and shop rehearsal results below. The release engineer selects the SHA for hosted acceptance. |
 | Hosted acceptance, staff mail, enrolment, G2 | Not started |
 
 ## Local verification
@@ -29,6 +29,10 @@ The 1 December candidate passed 728 PostgreSQL integration cases across 68 files
 The candidate passed 129 default merchant acceptance cases. All 21 cases intentionally skipped in that configuration passed in the enabled configuration. The matching public and offline suites passed 40 and 52 cases respectively. The [launch record](../implementation/owner-platform-v1/PHASE-22-LAUNCH.md#current-handoff) identifies the candidate used for these results.
 
 On 2 December, the reporting change committed as `295597d9` passed 18 acquisition checks and 19 pilot database integration cases. The application suite passed 7,615 tests, the isolated media suite passed 62 and the workspace packages passed 525. Typechecking, the guarded production build, route budgets and repository boundary checks passed. Lint reported zero errors and 13 warnings. The disposable fixture recorded 300 recruitment and onboarding minutes, 60 observation minutes, 100 verified owners and 40 qualifying repeats. The JSON report and dated pack agreed on 7.5 staff minutes per qualifying repeat, 3 minutes per verified owner and HK$30 per qualifying repeat. [Acquisition measures and input format](../ux/owner-weekly-pilot.md#add-the-acquisition-figures-to-a-weekly-pack)
+
+On pilot commit `b6bdcda6`, all 28 migrations applied through `0031` and replay found zero pending. Of the 728 database integration cases, 720 passed in the full run. Docker timed out while starting the fixture for the other eight. All eight passed in isolation. The Chromium shop rehearsal on that commit exported both approved texts, verified its decision pack and cleared its files. The earlier browser reports cover the same application and browser test sources. Each of the 21 default merchant skips matched an enabled pass by test ID.
+
+The Docker timeout left a temporary database running after creation. The follow-up fixture fix labels each launch, verifies the container ID and labels before removal, and removes its anonymous data volume. With the revised fixture, all 728 database tests passed in one run across 68 files. A live Docker check confirmed removal of its exact container and data volume. The full suite restored the labelled container inventory. The follow-up also passed 7,619 application tests, 62 media tests, 525 package tests, the guarded build across 112 public artifacts, and all 45 route budgets. Lint reported zero errors and 13 warnings. Two anonymous volumes created during that window had no fixture ownership label or retained Docker event identifying their creator, so the machine-wide volume comparison remains inconclusive.
 
 ## What blocks the launch
 

@@ -5,6 +5,7 @@ import { createServer, type Socket } from "node:net";
 export const POSTGRES_FIXTURE_IMAGE = "postgres:16";
 const OWNERSHIP_LABEL = "com.sme-scanner.integration";
 const DATABASE_LABEL = "com.sme-scanner.integration.database";
+const LAUNCH_LABEL = "com.sme-scanner.integration.launch";
 const DATABASE_PREFIX = "sme_neon_it_";
 
 export interface OwnedPostgresFixtureIdentity {
@@ -99,7 +100,8 @@ export function assertOwnedPostgresContainer(
     assertOwnedPostgresFixture(identity);
     const owned = actual.labels[OWNERSHIP_LABEL] === identity.containerLabels[OWNERSHIP_LABEL];
     const sameDatabase = actual.labels[DATABASE_LABEL] === identity.databaseName;
-    if (actual.id !== expectedContainerId || !owned || !sameDatabase) throw new Error("unsafe");
+    const launch = identity.containerLabels[LAUNCH_LABEL];
+    if (actual.id !== expectedContainerId || !owned || !sameDatabase || (launch && actual.labels[LAUNCH_LABEL] !== launch)) throw new Error("unsafe");
   } catch {
     throw new Error("unsafe_postgres_container");
   }
@@ -121,7 +123,8 @@ export async function startNeonDatabaseFixture(
   const containerName = `sme-neon-it-db-${suffix}`;
   const port = await freePort();
   const databaseUrl = `postgresql://postgres:postgres@127.0.0.1:${port}/${databaseName}`;
-  const containerLabels = { [OWNERSHIP_LABEL]: "neon-postgres", [DATABASE_LABEL]: databaseName };
+  const launchId = randomUUID();
+  const containerLabels = { [OWNERSHIP_LABEL]: "neon-postgres", [DATABASE_LABEL]: databaseName, [LAUNCH_LABEL]: launchId };
   const identity = { databaseUrl, databaseName, containerLabels, nodeEnv };
   assertOwnedPostgresFixture(identity);
 
@@ -147,13 +150,13 @@ export async function startNeonDatabaseFixture(
         : {},
     };
     assertOwnedPostgresContainer(containerId, inspectedContainer, identity);
-    run(["rm", "-f", containerId]);
+    run(["rm", "-f", "--volumes", containerId]);
     containerId = undefined;
   };
 
+  signal?.throwIfAborted();
   try {
-    signal?.throwIfAborted();
-    containerId = run(["run", "--pull=never", "-d", "--name", containerName, "--label", `${OWNERSHIP_LABEL}=neon-postgres`, "--label", `${DATABASE_LABEL}=${databaseName}`, "-e", "POSTGRES_PASSWORD=postgres", "-e", `POSTGRES_DB=${databaseName}`, "--network", "none",
+    containerId = run(["run", "--pull=never", "-d", "--name", containerName, "--label", `${OWNERSHIP_LABEL}=neon-postgres`, "--label", `${DATABASE_LABEL}=${databaseName}`, "--label", `${LAUNCH_LABEL}=${launchId}`, "-e", "POSTGRES_PASSWORD=postgres", "-e", `POSTGRES_DB=${databaseName}`, "--network", "none",
       ...(options.tmpfs ? ["--tmpfs", "/var/lib/postgresql/data:rw,nosuid,size=256m"] : []), POSTGRES_FIXTURE_IMAGE]);
     await waitForPostgres(run, containerName, databaseName, signal);
     signal?.throwIfAborted();
@@ -186,6 +189,16 @@ export async function startNeonDatabaseFixture(
     return { databaseUrl, databaseName, containerName, containerId, stop };
   } catch (startupError) {
     try {
+      if (!containerId) {
+        // Docker can create the container before its CLI returns the ID. Recover
+        // just this launch, then let stop() verify the name, ID and live labels.
+        const found = run(["ps", "-aq", "--no-trunc", "--filter", `label=${LAUNCH_LABEL}=${launchId}`]);
+        if (found && !/^[a-f0-9]{64}$/.test(found)) throw new Error("ambiguous_postgres_fixture");
+        if (!found && (startupError as NodeJS.ErrnoException).code === "ETIMEDOUT") {
+          throw new Error("postgres_fixture_creation_unconfirmed");
+        }
+        containerId = found || undefined;
+      }
       stop();
     } catch (cleanupError) {
       throw new PostgresFixtureCleanupError(startupError, cleanupError, containerName, containerId);
