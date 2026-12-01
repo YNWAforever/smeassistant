@@ -75,21 +75,25 @@ function channelMetrics(row: z.infer<typeof channel>, gate: AcquisitionGate, sel
     if (row.verified === 0) return unavailable("zero verified owners");
     return measured(minutes / row.verified);
   }
-  function perRepeat(): Metric {
-    if (gate.decision === "pending") return unavailable("first 100 still pending");
-    if (!repeats) return unavailable("zero qualifying repeats");
+  function perRepeat() {
+    const missing = (reason: string) => ({ staffMinutesPerRepeat: unavailable(reason), costHkdPerRepeat: unavailable(reason) });
+    if (gate.decision === "pending") return missing("first 100 still pending");
+    if (!repeats) return missing("zero qualifying repeats");
     const matched = row.selectedCosts ?? (row.costsMatchSelectedGroup ? row : null);
     if (!matched?.sourceRef || (row.verified != null && row.verified < selected)) {
-      return unavailable("costs unverified for the selected group and period");
+      return missing("costs unverified for the selected group and period");
     }
     const { recruitmentMinutes, onboardingMinutes, spendHkd, partnerFeesHkd, hourlyRateHkd } = matched;
-    if (recruitmentMinutes == null || onboardingMinutes == null || spendHkd == null || partnerFeesHkd == null || hourlyRateHkd == null) {
-      return unavailable("missing cost or staff time");
+    if (recruitmentMinutes == null || onboardingMinutes == null) {
+      return { staffMinutesPerRepeat: unavailable("missing staff time"), costHkdPerRepeat: unavailable("missing cost or staff time") };
     }
-    const labour = (recruitmentMinutes + onboardingMinutes) * hourlyRateHkd / 60;
-    return measured((spendHkd + partnerFeesHkd + labour) / repeats);
+    const matchedMinutes = recruitmentMinutes + onboardingMinutes;
+    const costHkdPerRepeat = spendHkd == null || partnerFeesHkd == null || hourlyRateHkd == null
+      ? unavailable("missing cost or staff time")
+      : measured((spendHkd + partnerFeesHkd + matchedMinutes * hourlyRateHkd / 60) / repeats);
+    return { staffMinutesPerRepeat: measured(matchedMinutes / repeats), costHkdPerRepeat };
   }
-  return { staffMinutesPerVerified: perVerified(), costHkdPerRepeat: perRepeat() };
+  return { staffMinutesPerVerified: perVerified(), ...perRepeat() };
 }
 
 export function acquisitionReview(input: ReturnType<typeof parseAcquisition>, gate: AcquisitionGate) {
@@ -121,5 +125,6 @@ export function acquisitionLines(review: AcquisitionReview): string[] {
     ] : []),
     `    Selected ${row.selected}, first deliveries ${row.firstDeliveries}, qualifying repeats ${row.qualifyingRepeats}`,
     `    Staff minutes per verified owner ${metric(row.staffMinutesPerVerified)}. HKD per qualifying repeat ${metric(row.costHkdPerRepeat)}.`,
+    `    Staff minutes per qualifying repeat ${metric(row.staffMinutesPerRepeat)}.`,
   ])];
 }

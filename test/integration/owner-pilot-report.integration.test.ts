@@ -529,12 +529,13 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("owner pilot cohort report"
       expect(gate).toMatchObject({ selected: 100, numerator: 40, decision: "met" });
       expect(acquisition.channels).toMatchObject([
         { source: "direct", selected: 100, firstDeliveries: 40, qualifyingRepeats: 40,
-          staffMinutesPerVerified: { value: 3 }, costHkdPerRepeat: { value: 30 } },
+          staffMinutesPerVerified: { value: 3 }, costHkdPerRepeat: { value: 30 }, staffMinutesPerRepeat: { value: 7.5 } },
         { source: "partner", selected: 0 }, { source: "unknown", selected: 0, costHkdPerRepeat: { value: null } },
       ]);
       const packPath = join(directory, `pilot-${metCohort}-${WEEK.label}-as-of-2026-03-01T00-00-00.000Z.md`);
       const original = await readFile(packPath, "utf8");
       expect(original).toContain("Staff minutes per verified owner 3.00. HKD per qualifying repeat 30.00.");
+      expect(original).toContain("Staff minutes per qualifying repeat 7.50.");
       expect(original).toContain(acquisition.sha256);
       expect(original).toContain('--acquisition "$env:ACQUISITION_FILE"');
       expect(original).not.toContain(file);

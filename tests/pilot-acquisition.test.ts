@@ -45,6 +45,26 @@ describe("acquisition review", () => {
     expect(() => review({ ...file, channels: [{ ...row, costsMatchSelectedGroup: true }] })).toThrow("acquisition_format");
   });
 
+  it("uses matched staff minutes for returns even when the hourly rate is unavailable", () => {
+    const allocated = { ...file, channels: [{ ...direct, costsMatchSelectedGroup: false,
+      selectedCosts: { recruitmentMinutes: 30, onboardingMinutes: 12, sourceRef: "subset-12" } }] };
+    expect(review(allocated).channels[0]).toMatchObject({
+      staffMinutesPerVerified: { value: 10 }, staffMinutesPerRepeat: { value: 10.5 }, costHkdPerRepeat: { value: null } });
+    expect(review(file).channels[0].staffMinutesPerRepeat).toEqual({ value: 30, reason: null });
+    expect(review({ ...file, channels: [{ ...direct, recruitmentMinutes: 0, onboardingMinutes: 0 }] })
+      .channels[0].staffMinutesPerRepeat.value).toBe(0);
+  });
+
+  it("withholds minutes per return if the gate, denominator or matched time is unavailable", () => {
+    expect(review(file, "pending").channels[0].staffMinutesPerRepeat.reason).toBe("first 100 still pending");
+    expect(review(file).channels[2].staffMinutesPerRepeat.reason).toBe("zero qualifying repeats");
+    for (const patch of [{ sourceRef: null }, { costsMatchSelectedGroup: false }, { verified: 10 }]) {
+      expect(review({ ...file, channels: [{ ...direct, ...patch }] }).channels[0].staffMinutesPerRepeat.value).toBeNull();
+    }
+    expect(review({ ...file, channels: [{ ...direct, onboardingMinutes: null }] }).channels[0].staffMinutesPerRepeat)
+      .toEqual({ value: null, reason: "missing staff time" });
+  });
+
   it("accepts UTF-8 with a byte order mark and fingerprints the original input", () => {
     const plain = JSON.stringify(file);
     expect(parseAcquisition("\uFEFF" + plain, config).sha256).not.toBe(parseAcquisition(plain, config).sha256);
