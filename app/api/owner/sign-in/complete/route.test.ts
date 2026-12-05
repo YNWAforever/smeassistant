@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   createCompletionPorts: vi.fn(),
@@ -61,6 +61,23 @@ describe("POST /api/owner/sign-in/complete", () => {
     expect(response.status).toBe(400);
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(mocks.createCompletionPorts).not.toHaveBeenCalled();
+  });
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ["https://app.test", 200],
+    ["https://0.0.0.0:10000", 400],
+    ["https://other.test", 400],
+  ])("checks browser origin %s against the configured public origin behind the proxy", async (origin, status) => {
+    vi.stubEnv("APP_ORIGIN", "https://app.test");
+    const input = new Request("https://0.0.0.0:10000/api/owner/sign-in/complete", {
+      method: "POST",
+      headers: { origin, "content-type": "application/json", "sec-fetch-site": "same-origin" },
+      body: JSON.stringify({ locale: "zh-HK", method: "google" }),
+    });
+    expect((await POST(input)).status).toBe(status);
+    expect(mocks.createCompletionPorts).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
   });
 
   it("returns a fixed successful redirect response", async () => {

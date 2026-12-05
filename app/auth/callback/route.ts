@@ -1,5 +1,6 @@
 import { NextResponse, NextRequest } from "next/server";
 
+import { authAppOrigin } from "@/lib/identity/app-origin";
 import { cleanCallbackHandoff } from "@/lib/identity/callback-handoff";
 import { identityProvider } from "@/lib/identity/composition";
 import { MANAGED_SESSION_COOKIES, expiredAuthCookie } from "@/lib/identity/cookies";
@@ -33,7 +34,7 @@ async function failedAttempt(url: URL): Promise<NextResponse> {
 }
 
 function landing(request: Request, flow: AuthFlow, error?: string): URL {
-  const url = new URL(authFlowHref(flow, error ? "start" : "complete"), request.url);
+  const url = new URL(authFlowHref(flow, error ? "start" : "complete"), authAppOrigin(request));
   if (error) url.searchParams.set("error", error);
   return url;
 }

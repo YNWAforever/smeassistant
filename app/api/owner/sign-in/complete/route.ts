@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { authAppOrigin } from "@/lib/identity/app-origin";
 import { completeSignIn } from "@/lib/identity/complete-sign-in";
 import { createCompletionPorts } from "@/lib/identity/complete-sign-in-ports";
 import { parseAuthFlow } from "@/lib/identity/sign-in-flow";
@@ -44,8 +45,7 @@ function sameOrigin(request: Request): boolean {
   if (!origin || origin === "null") return false;
   try {
     return (
-      new URL(origin).origin === new URL(request.url).origin &&
-      origin === new URL(origin).origin &&
+      origin === authAppOrigin(request) &&
       !["cross-site", "same-site"].includes(
         request.headers.get("sec-fetch-site") ?? "",
       )

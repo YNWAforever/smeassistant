@@ -3,6 +3,7 @@
  * exact verifier-free callback URL. The SDK cookies remain intact while the
  * browser is redirected to the completion screen for application authorization.
  */
+import { authAppOrigin } from "./app-origin";
 import { authFlowHref, parseAuthFlow } from "./sign-in-flow";
 
 export function cleanCallbackHandoff(request: Request, exchanged: Response): Response | null {
@@ -12,6 +13,6 @@ export function cleanCallbackHandoff(request: Request, exchanged: Response): Res
   if (exchanged.headers.get("location") !== clean.toString()) return null;
   const flow = parseAuthFlow(clean.searchParams);
   const headers = new Headers(exchanged.headers);
-  headers.set("location", new URL(authFlowHref(flow, "complete"), clean).toString());
+  headers.set("location", new URL(authFlowHref(flow, "complete"), authAppOrigin(request)).toString());
   return new Response(exchanged.body, { status: exchanged.status, statusText: exchanged.statusText, headers });
 }
