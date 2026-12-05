@@ -64,7 +64,8 @@ export async function POST(req: Request) {
     // validated and the request origin is only the fallback.
     const appOrigin = safeAppOrigin(process.env.NEXT_PUBLIC_SITE_URL) ?? new URL(req.url).origin;
 
-    if (!await membershipRepository.hasSignInMembership(email)) return NextResponse.json({ ok: true });
+    const pilotCodeRecipient = body.delivery === "code" && email === process.env.PILOT_EMAIL_CODE_RECIPIENT?.trim().toLowerCase();
+    if (!pilotCodeRecipient && !await membershipRepository.hasSignInMembership(email)) return NextResponse.json({ ok: true });
 
     const redirect = new URL(callbackHref(flow), appOrigin);
 

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { authAppOrigin } from "@/lib/identity/app-origin";
 import { getNeonAuth } from "@/lib/identity/neon";
 import { callbackHref, parseAuthFlow } from "@/lib/identity/sign-in-flow";
 import { MANAGED_AUTH_COOKIES, expiredAuthCookie } from "@/lib/identity/cookies";
@@ -31,7 +32,7 @@ export async function POST(request: Request, context: Context) {
   let response: Response;
   try {
     if (path === "sign-in/email-otp") {
-      if (request.headers.get("origin") !== new URL(request.url).origin) {
+      if (request.headers.get("origin") !== authAppOrigin(request)) {
         return NextResponse.json({ error: "invalid_origin" }, { status: 400 });
       }
       let body: Record<string, unknown>;

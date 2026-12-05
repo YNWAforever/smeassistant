@@ -82,6 +82,18 @@ describe("POST /api/workspace-invites/magic-link", () => {
     expect(signInWithOtp).not.toHaveBeenCalled();
   });
 
+  it("allows only sign-in codes for the configured pilot address without membership", async () => {
+    vi.stubEnv("PILOT_EMAIL_CODE_RECIPIENT", " Staff@example.test ");
+    try {
+      signInRecipient.mockResolvedValue(false);
+      await post({ email: "unlisted@example.test", delivery: "code" });
+      await post({ email: "staff@example.test" });
+      await post({ email: "STAFF@example.test", delivery: "code" });
+      expect(sendCode).toHaveBeenCalledExactlyOnceWith({ email: "staff@example.test", type: "sign-in" });
+      expect(signInWithOtp).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("mails a returning accepted member even after the pending invitation is consumed", async () => {
     from.mockResolvedValue(false);
     signInRecipient.mockResolvedValue(true);

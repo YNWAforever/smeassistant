@@ -44,7 +44,8 @@ it("the same-origin SDK code verification returns a fresh session without an OAu
     return Response.json(session);
   }));
   const { POST } = await import("@/app/api/auth/[...path]/route");
-  const response = await POST(new Request("https://app.test/api/auth/sign-in/email-otp", {
+  vi.stubEnv("APP_ORIGIN", "https://app.test");
+  const response = await POST(new Request("https://0.0.0.0:10000/api/auth/sign-in/email-otp", {
     method: "POST", headers: { origin: "https://app.test", cookie: "__Secure-neon-auth.session_token=old-account" },
     body: JSON.stringify({ email: "OWNER@example.test", otp: "123456" }),
   }), { params: Promise.resolve({ path: ["sign-in", "email-otp"] }) });
