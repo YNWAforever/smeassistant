@@ -29,6 +29,8 @@ export function OwnerSteps({ locale, index }: { locale: PrototypeLocale; index: 
 }
 
 /** Local editing belongs to one immutable version; a newly saved version returns to Confirm. */
-export function editorStep(ed: { isApprovedCurrent: boolean; dirty: boolean; approval: string | null; selectedVersion: { id: string } | null; editingVersionId: string | null; showInputForm?: boolean; changingCaptionPhoto?: boolean }): 0 | 1 | 2 {
-  return ownerStepIndex({ ...ed, hasVersion: ed.selectedVersion != null, editing: ed.changingCaptionPhoto || ed.showInputForm && !ed.isApprovedCurrent || ed.selectedVersion != null && ed.editingVersionId === ed.selectedVersion.id })
+export function editorStep(ed: { isApprovedCurrent: boolean; dirty: boolean; approval: string | null; selectedVersion: { id: string; author_type?: string } | null; editingVersionId: string | null; showInputForm?: boolean; changingCaptionPhoto?: boolean }): 0 | 1 | 2 {
+  const needsGenerationInputs = ed.showInputForm && !ed.isApprovedCurrent && ed.selectedVersion?.author_type !== "user"
+  const editingSelectedVersion = ed.selectedVersion != null && ed.editingVersionId === ed.selectedVersion.id
+  return ownerStepIndex({ ...ed, hasVersion: ed.selectedVersion != null, editing: ed.changingCaptionPhoto || needsGenerationInputs || editingSelectedVersion })
 }
