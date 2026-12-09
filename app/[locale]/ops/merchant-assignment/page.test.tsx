@@ -22,7 +22,8 @@ beforeEach(() => {
   vi.stubEnv('PILOT_ASSIGNMENT_USER_IDS', `${staff},${other}`);
   for (const [key, value] of Object.entries(merchantEnv)) vi.stubEnv(key, value);
   mocks.user.mockResolvedValue({ id: staff, verified: true });
-  mocks.query.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+  // Render reads the assigned decision, then the authorised staff address.
+  mocks.query.mockResolvedValueOnce({ rows: [], rowCount: 0 }).mockResolvedValueOnce({ rows: [{ email: 'staff@example.test' }], rowCount: 1 });
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -45,15 +46,39 @@ it('disables the page entirely when the merchant definition is incomplete', asyn
   await expect(MerchantAssignment()).rejects.toThrow();
 });
 
-it('creates the configured merchant with a pending owner and records the consent', async () => {
+it('creates the configured merchant with a pending owner plus the observing staff member', async () => {
   const action = await formAction();
-  const db = { query: vi.fn().mockResolvedValueOnce({}).mockResolvedValueOnce({ rowCount: 0 }).mockResolvedValue({}) };
+  const db = {
+    query: vi.fn()
+      .mockResolvedValueOnce({})                       // advisory lock
+      .mockResolvedValueOnce({ rowCount: 0 })          // no previous decision
+      .mockResolvedValueOnce({ rowCount: 1, rows: [{ email: 'staff@example.test' }] })
+      .mockResolvedValue({}),
+  };
   mocks.tx.mockImplementation(fn => fn(db));
   mocks.create.mockResolvedValue({ id: 'workspace', slug: 'test-shop' });
   await expect(action()).rejects.toThrow(/REDIRECT/);
-  expect(mocks.create).toHaveBeenCalledWith({ businessName: '測試茶餐廳', industry: '餐飲', district: '灣仔區', market: 'hk', ownerEmail: 'owner@example.test' }, db);
+  expect(mocks.create).toHaveBeenCalledWith(
+    { businessName: '測試茶餐廳', industry: '餐飲', district: '灣仔區', market: 'hk', ownerEmail: 'owner@example.test' },
+    { userId: staff, email: 'staff@example.test' },
+    db,
+  );
   expect(db.query).toHaveBeenCalledWith(expect.stringContaining('is_internal=false'), ['workspace']);
-  expect(db.query).toHaveBeenCalledWith(expect.stringContaining('workspace.assigned'), ['workspace', staff, { owner_email: 'owner@example.test', purpose: 'pilot_merchant_hk', consent: merchantEnv.PILOT_MERCHANT_CONSENT }, 'pilot:merchant:hk:first:assignment']);
+  expect(db.query).toHaveBeenCalledWith(expect.stringContaining('workspace.assigned'), ['workspace', staff, { owner_email: 'owner@example.test', purpose: 'pilot_merchant_hk', consent: merchantEnv.PILOT_MERCHANT_CONSENT, staff_observer_user_id: staff }, 'pilot:merchant:hk:first:assignment']);
+});
+
+it('refuses to create the merchant when the confirming staff has no application account', async () => {
+  const action = await formAction();
+  const db = {
+    query: vi.fn()
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ rowCount: 0 })
+      .mockResolvedValueOnce({ rowCount: 0, rows: [] })
+      .mockResolvedValue({}),
+  };
+  mocks.tx.mockImplementation(fn => fn(db));
+  await expect(action()).rejects.toThrow(/pilot_staff_unavailable/);
+  expect(mocks.create).not.toHaveBeenCalled();
 });
 
 it('reuses an existing decision on replay', async () => {
@@ -65,7 +90,7 @@ it('reuses an existing decision on replay', async () => {
 
 it('shows the assigned state instead of the form once recorded', async () => {
   mocks.query.mockReset();
-  mocks.query.mockResolvedValueOnce({ rows: [{ '?column?': 1 }], rowCount: 1 });
+  mocks.query.mockResolvedValueOnce({ rows: [{ '?column?': 1 }], rowCount: 1 }).mockResolvedValueOnce({ rows: [{ email: 'staff@example.test' }], rowCount: 1 });
   const page = await MerchantAssignment();
   expect(page.props.children.some((child: ReactElement) => child.type === 'form')).toBe(false);
 });

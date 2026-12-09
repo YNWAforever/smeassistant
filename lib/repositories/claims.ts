@@ -55,14 +55,19 @@ export const claimsRepository = {
   * (membershipRepository.bindPending), so staff assignment never borrows an
   * account that does not exist yet. Callers supply the address from reviewed
   * configuration, never from the request.
+  *
+  * `observer` adds the confirming staff account as an accepted manager. The
+  * weekly pilot email needs a member whose inbox staff control, and the audit
+  * payload names that same account, so the membership is never anonymous.
   */
- async createWorkspaceWithPendingOwner(input:{businessName:string;industry:string|null;district:string|null;market:string|null;ownerEmail:string},db?:Pick<Pool,"query">):Promise<{id:string;slug:string}> {
+ async createWorkspaceWithPendingOwner(input:{businessName:string;industry:string|null;district:string|null;market:string|null;ownerEmail:string},observer?:{userId:string;email:string},db?:Pick<Pool,"query">):Promise<{id:string;slug:string}> {
   const run = async (client:Pick<Pool,"query">) => {
    const base=slugify(input.businessName);
    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[`workspace-slug:${base}`]);
    const slug=await uniqueWorkspaceSlug(client,base);
    const row=(await client.query<{id:string;slug:string}>("INSERT INTO workspaces(business_name,industry,district,market,slug) VALUES($1,$2,$3,$4,$5) RETURNING id,slug",[input.businessName,input.industry,input.district,input.market==="tw"?"tw":"hk",slug])).rows[0];
    await client.query("INSERT INTO workspace_members(workspace_id,email,role,invited_at) VALUES($1,$2,'owner',now())",[row.id,input.ownerEmail]);
+   if (observer) await client.query("INSERT INTO workspace_members(workspace_id,user_id,email,role,accepted_at) VALUES($1,$2,$3,'manager',now())",[row.id,observer.userId,observer.email]);
    return row;
   };
   return db ? run(db) : withTransaction(run);
