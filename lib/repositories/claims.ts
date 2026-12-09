@@ -49,6 +49,24 @@ export const claimsRepository = {
   };
   return db ? run(db) : withTransaction(run);
  },
+ /**
+  * A pilot merchant whose owner has not signed in yet. The owner row is a
+  * pending invitation, bound on the first verified sign-in with that address
+  * (membershipRepository.bindPending), so staff assignment never borrows an
+  * account that does not exist yet. Callers supply the address from reviewed
+  * configuration, never from the request.
+  */
+ async createWorkspaceWithPendingOwner(input:{businessName:string;industry:string|null;district:string|null;market:string|null;ownerEmail:string},db?:Pick<Pool,"query">):Promise<{id:string;slug:string}> {
+  const run = async (client:Pick<Pool,"query">) => {
+   const base=slugify(input.businessName);
+   await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[`workspace-slug:${base}`]);
+   const slug=await uniqueWorkspaceSlug(client,base);
+   const row=(await client.query<{id:string;slug:string}>("INSERT INTO workspaces(business_name,industry,district,market,slug) VALUES($1,$2,$3,$4,$5) RETURNING id,slug",[input.businessName,input.industry,input.district,input.market==="tw"?"tw":"hk",slug])).rows[0];
+   await client.query("INSERT INTO workspace_members(workspace_id,email,role,invited_at) VALUES($1,$2,'owner',now())",[row.id,input.ownerEmail]);
+   return row;
+  };
+  return db ? run(db) : withTransaction(run);
+ },
  async attachJob(jobId:string,workspaceId:string,db:Pick<Pool,"query">=getPool()):Promise<boolean> {
   return Boolean((await db.query("UPDATE audit_jobs SET workspace_id=$2 WHERE id=$1 AND workspace_id IS NULL RETURNING id",[jobId,workspaceId])).rows.length);
  },
