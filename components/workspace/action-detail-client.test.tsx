@@ -1980,6 +1980,16 @@ describe("copying an approved version", () => {
     );
   }
 
+  it("puts the edit control beside Copy instead of only inside the folded record", async () => {
+    mountApproved();
+    const edits = screen.getAllByRole("button", { name: "Edit" });
+    expect(edits).toHaveLength(1);
+    expect(edits[0].closest("details")).toBeNull();
+    await act(async () => { fireEvent.click(edits[0]); });
+    // Editing the approved version returns to the draft step, where Copy is not offered.
+    expect(screen.queryAllByRole("button", { name: /^Copy text/ })).toHaveLength(0);
+  });
+
   it("does not claim the text was copied when the clipboard refused it", async () => {
     downloadMocks.copyToClipboard.mockResolvedValue(false);
     clientMocks.exportVersion.mockResolvedValue({ ok: true, data: { counted: false } });

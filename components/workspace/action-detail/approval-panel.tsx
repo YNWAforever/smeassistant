@@ -168,7 +168,13 @@ export function ApprovalPanel({ ed }: { ed: ActionEditor }) {
           ? copy[locale].workspace.instagramPublish.deliveryIntro
           : ac.delivery.noConnector}</p>
       {allowanceBlocked && <div role="alert"><strong>{ac.delivery.allowanceTitle}</strong><p>{ac.delivery.allowanceBody}</p><Link href={`${base}/settings/plan`}>{ac.delivery.billing}</Link></div>}
-      <StepPrimary ed={ed} copyButtonRef={copyButtonRef} />
+      {/* The only way to revise an approved version used to sit inside the folded
+          「點解咁講」 record at the foot of the page, so owners could not find it. Keep
+          it beside Copy, where the owner is already looking. */}
+      <div className="draft-editor-actions">
+        <StepPrimary ed={ed} copyButtonRef={copyButtonRef} />
+        <Button variant="outline" disabled={!ed.canEdit} onClick={event => ed.editSelectedVersion(event.currentTarget)}>{ac.ownerSteps.edit}</Button>
+      </div>
       {ed.copyInterrupted && <p id="copy-interrupted" role="alert" className="text-sm text-destructive">{fill(ac.delivery.copyInterrupted, { version: versionName })}</p>}
       {ed.clipboardCopied && <p>{fill(ac.delivery.copyConfirmed, { version: versionName })}</p>}
       {clipboardFailed && <DownloadVersionButton ed={ed} label={ac.delivery.exportApproved} ref={downloadButtonRef} />}
@@ -184,7 +190,7 @@ export function VersionDetails({ ed }: { ed: ActionEditor }) {
     <p className="action-detail-badges">{resolveText(ed.action.displayPhase, ed.locale)} · {priorityLabel(ed.action.priority, ed.locale)}</p>
     <CapabilityBadge value={ed.action.capability} context="action" />
     {ed.selectedVersion && <div className="approved-state version-approval-record"><strong>{ed.isApprovedCurrent ? fill(ac.approval.approvedTitle, { version: ed.versionName }) : ed.approvalText(ed.approval)}</strong><span>{formatDateTime(ed.selectedVersion.approved_at, ed.locale, ed.timezone)}{ed.selectedVersion.reviewer_comment ? ` · ${ed.selectedVersion.reviewer_comment}` : ""}</span></div>}
-    {ed.isApprovedCurrent && ed.selectedVersion && (ed.activeTab !== "draft" || ed.editingVersionId !== ed.selectedVersion.id) && <Button variant="ghost" disabled={!ed.canEdit} onClick={event => ed.editSelectedVersion(event.currentTarget)}>{ac.ownerSteps.edit}</Button>}
+    {ed.isApprovedCurrent && ed.selectedVersion && ed.activeTab !== "draft" && <Button variant="ghost" disabled={!ed.canEdit} onClick={event => ed.editSelectedVersion(event.currentTarget)}>{ac.ownerSteps.edit}</Button>}
     {editorStep(ed) !== 2 && ed.selectedVersion && ed.publishPanel?.deliveries.some((row) => row.versionId === ed.selectedVersion!.id) && <PublishControls ed={ed} />}
     {ed.selectedVersion && !ed.isApprovedCurrent && <div className="field-stack"><Label htmlFor="reviewer-comment">{ac.approval.comment}</Label><Textarea id="reviewer-comment" value={ed.comment} onChange={(event) => ed.setComment(event.target.value)} disabled={!ed.canApprove} rows={3} /></div>}
     {ed.selectedVersion && !ed.isApprovedCurrent && <details><summary>{ac.approval.requestChanges}</summary><Button disabled={!ed.canApprove || ed.dirty || ed.approval === "changes_requested"} onClick={() => void ed.setDecision("changes_requested")}>{ac.approval.recordChanges}</Button><details><summary>{ac.approval.reject}</summary><AlertDialog><AlertDialogTrigger asChild><Button variant="ghost" disabled={!ed.canApprove || ed.dirty || ed.approval === "rejected"}>{ac.approval.reject}</Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{ac.approval.rejectTitle}</AlertDialogTitle><AlertDialogDescription>{ac.approval.rejectBody}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{ac.approval.cancel}</AlertDialogCancel><AlertDialogAction onClick={() => void ed.setDecision("rejected")}>{ac.approval.rejectVersion}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog></details></details>}
