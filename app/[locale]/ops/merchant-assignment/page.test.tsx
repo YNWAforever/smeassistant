@@ -81,6 +81,30 @@ it('refuses to create the merchant when the confirming staff has no application 
   expect(mocks.create).not.toHaveBeenCalled();
 });
 
+it('omits the observer when the shop owner is the confirming staff account', async () => {
+  // A self-operated shop: the owner row already carries this address, and the
+  // unique (workspace_id, lower(email)) index forbids a second row for it.
+  vi.stubEnv('PILOT_MERCHANT_OWNER_EMAIL', 'staff@example.test');
+  const action = await formAction();
+  const db = {
+    query: vi.fn()
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ rowCount: 0 })
+      .mockResolvedValueOnce({ rowCount: 1, rows: [{ email: 'staff@example.test' }] })
+      .mockResolvedValue({}),
+  };
+  mocks.tx.mockImplementation(fn => fn(db));
+  mocks.create.mockResolvedValue({ id: 'workspace', slug: 'test-shop' });
+  await expect(action()).rejects.toThrow(/REDIRECT/);
+  expect(mocks.create).toHaveBeenCalledWith(
+    expect.objectContaining({ ownerEmail: 'staff@example.test' }),
+    undefined,
+    db,
+  );
+  const payload = db.query.mock.calls.at(-1)?.[1]?.[2] as Record<string, unknown>;
+  expect(payload).not.toHaveProperty('staff_observer_user_id');
+});
+
 it('reuses an existing decision on replay', async () => {
   const action = await formAction();
   mocks.tx.mockImplementation(fn => fn({ query: vi.fn().mockResolvedValue({ rowCount: 1 }) }));
