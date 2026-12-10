@@ -31,8 +31,12 @@ async function saveBrand(page: Page, merchant: MerchantSeed, facts: Record<strin
 async function editSaved(page: Page, chinese = false) {
   const text = page.locator("#draft-content");
   if ((await text.getAttribute("readonly")) === null) return;
-  const change = page.locator(".approval-panel").getByRole("button", { name: chinese ? "改呢一版" : "Edit this draft", exact: true });
+  const panel = page.locator(".approval-panel");
+  const change = panel.getByRole("button", { name: chinese ? "改呢一版" : "Edit this draft", exact: true });
+  // A confirmed version is edited from the control beside Copy (73f5bf3d).
+  const editConfirmed = panel.getByRole("button", { name: chinese ? "改稿" : "Edit", exact: true });
   if (await change.count()) await change.click();
+  else if (await editConfirmed.count()) await editConfirmed.click();
   else {
     const why = page.locator("details.owner-workflow-disclosure");
     await why.evaluate(element => { (element as HTMLDetailsElement).open = true; });

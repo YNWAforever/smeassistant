@@ -31,7 +31,7 @@ export type WorkspaceActionsCopy = {
     otherCapabilities: string; whyThisIsSuggested: string; noMeasuredEvidenceBacks: string; objectiveLabel: string; forExamplePromoteThis: string;
     theObjectiveIsRecorded: string; requiredBeforeStarting: string; noExtraInputsNeeded: string; ownerStillConfirmsFactual: string; anOpenActionOf: string;
     openTheExistingAction: string; usageAndDelivery: string; generationAndRevisionUse: string; oneApprovedDeliveryIs: string; createTheActionAnd: string;
-    creatingTheActionAnd: string; openingCaptionTask: string; validatingSourceEvidenceGuardrails: string; theActionCouldNot: string; existingWorkIsPreserved: string; taskConnectionFailed: string; captionPhotoUnavailable: string; scope: string;
+    writeMyOwnDraft: string; openingTask: string; creatingTheActionAnd: string; openingCaptionTask: string; validatingSourceEvidenceGuardrails: string; theActionCouldNot: string; existingWorkIsPreserved: string; taskConnectionFailed: string; captionPhotoUnavailable: string; scope: string;
     scopeAll: string; scopeEvidenceLed: string;
   }
   fixPack: {
@@ -126,6 +126,8 @@ export const workspaceActionsEn: WorkspaceActionsCopy = {
     oneApprovedDeliveryIs: "Writing and editing are free. 1 use counts only when you copy or export a confirmed text. Kinnso only uses facts you confirmed and asks you when something is missing.",
     createTheActionAnd: "Start writing",
     creatingTheActionAnd: "Creating the action and preparing a draft",
+    writeMyOwnDraft: "Write my own draft",
+    openingTask: "Opening the task",
     openingCaptionTask: "Opening the caption task",
     validatingSourceEvidenceGuardrails: "Validating source evidence, guardrails and required facts.",
     theActionCouldNot: "The action could not be created",
@@ -237,6 +239,8 @@ export const workspaceActionsZhHK: WorkspaceActionsCopy = {
     validatingSourceEvidenceGuardrails: "同時驗證來源證據、品牌規則及必要資料。",
     theActionCouldNot: "未能建立待辦",
     existingWorkIsPreserved: "現有內容已保留，也不會計入已用次數。",
+    writeMyOwnDraft: "自己寫草稿",
+    openingTask: "正在開啟待辦",
     openingCaptionTask: "正在開啟帖文待辦",
     taskConnectionFailed: "連線中斷，請再試開啟待辦。",
     captionPhotoUnavailable: "呢張相而家唔可以用。返去相片同餐牌，揀一張已確認使用權嘅相。",
@@ -336,6 +340,8 @@ export const workspaceActionsZhTW: WorkspaceActionsCopy = {
     validatingSourceEvidenceGuardrails: "同時驗證來源證據、品牌規則及必要資料。",
     theActionCouldNot: "未能建立待辦",
     existingWorkIsPreserved: "現有內容已保留，也不會計入已用次數。",
+    writeMyOwnDraft: "自己寫草稿",
+    openingTask: "正在開啟待辦",
     openingCaptionTask: "正在開啟貼文待辦",
     taskConnectionFailed: "連線中斷，請再試著開啟待辦。",
     captionPhotoUnavailable: "這張照片目前無法使用。請到照片與菜單，選擇已確認使用權的照片。",

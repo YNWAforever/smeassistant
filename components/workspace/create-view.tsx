@@ -97,6 +97,7 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
   const [selectedKey, setSelectedKey] = useState<TemplateKey>("social-post")
   const [objective, setObjective] = useState("")
   const [stage, setStage] = useState<"idle" | "queued" | "failed">("idle")
+  const [draftMode, setDraftMode] = useState<"assisted" | "manual">("assisted")
   const [failure, setFailure] = useState<string | null>(null)
   const startPending = useRef(false)
   const assetsLinkRef = useRef<HTMLAnchorElement>(null)
@@ -115,9 +116,10 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
     if (link && link.ownerDocument.activeElement === link.ownerDocument.body) link.focus()
   }, [photoUnavailable])
 
-  async function startDraft(trigger: HTMLButtonElement) {
+  async function startDraft(trigger: HTMLButtonElement, mode: "assisted" | "manual") {
     if (!canCreate || startPending.current) return
     startPending.current = true
+    setDraftMode(mode)
     setStage("queued")
     setFailure(null)
     const result = await createObjectiveAction({
@@ -125,7 +127,8 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
       template_key: selected.key,
       location_id: locationId,
       objective: objective.trim() || labels[selected.key].title,
-      ...(photoId ? { caption_photo_id: photoId, run: false } : { run: true }),
+      run: mode === "assisted" && !photoId,
+      ...(photoId ? { caption_photo_id: photoId } : {}),
     })
     if (!result.ok) {
       startPending.current = false
@@ -162,7 +165,8 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
     }
     const detailPath = `${base}/actions/${actionId}`
     const photoPath = photoId ? `${detailPath}?photo=${encodeURIComponent(photoId.toLowerCase())}` : detailPath
-    router.push(`${withLocation(photoPath, location)}${photoId ? "#inputs" : ""}`)
+    const section = mode === "manual" ? "#draft-content" : photoId ? "#inputs" : ""
+    router.push(`${withLocation(photoPath, location)}${section}`)
   }
 
   /**
@@ -232,11 +236,16 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
           <p className="eyebrow">{pc.usageAndDelivery}</p><h2>{pc.generationAndRevisionUse}</h2>
           <p>{pc.oneApprovedDeliveryIs}</p>
           {!photoUnavailable && <Button className="w-full aria-disabled:pointer-events-none aria-disabled:opacity-50"
-            onClick={(event) => void startDraft(event.currentTarget)} disabled={!canCreate}
-            aria-disabled={stage === "queued" || undefined} aria-describedby={stage === "failed" ? "create-task-error" : undefined}>
-            <WandSparkles /> {role === "viewer" ? copy[locale].shell.access.askOwnerAction : stage === "failed" ? copy[locale].workspace.packs.retry : pc.createTheActionAnd}
+            onClick={(event) => void startDraft(event.currentTarget, "assisted")} disabled={!canCreate}
+            aria-disabled={stage === "queued" || undefined} aria-describedby={stage === "failed" && draftMode === "assisted" ? "create-task-error" : undefined}>
+            <WandSparkles /> {role === "viewer" ? copy[locale].shell.access.askOwnerAction : stage === "failed" && draftMode === "assisted" ? copy[locale].workspace.packs.retry : pc.createTheActionAnd}
           </Button>}
-          {stage === "queued" && <div className="run-state-box run-running" role="status"><LoaderCircle className="animate-spin" /><div><strong>{photoId ? pc.openingCaptionTask : pc.creatingTheActionAnd}</strong>{!photoId && <span>{pc.validatingSourceEvidenceGuardrails}</span>}</div></div>}
+          {canCreate && !photoId && <Button variant="outline" className="w-full aria-disabled:pointer-events-none aria-disabled:opacity-50"
+            onClick={event => void startDraft(event.currentTarget, "manual")} aria-disabled={stage === "queued" || undefined}
+            aria-describedby={stage === "failed" && draftMode === "manual" ? "create-task-error" : undefined}>
+            {pc.writeMyOwnDraft}
+          </Button>}
+          {stage === "queued" && <div className="run-state-box run-running" role="status"><LoaderCircle className="animate-spin" /><div><strong>{photoId ? pc.openingCaptionTask : draftMode === "manual" ? pc.openingTask : pc.creatingTheActionAnd}</strong>{!photoId && draftMode === "assisted" && <span>{pc.validatingSourceEvidenceGuardrails}</span>}</div></div>}
           {stage === "failed" && <div className="run-state-box run-failed" role="alert">
             <XCircle /><div id="create-task-error"><strong>{pc.theActionCouldNot}</strong>
               <span>{photoUnavailable ? pc.captionPhotoUnavailable : connectionFailed ? pc.taskConnectionFailed : pc.existingWorkIsPreserved}</span>

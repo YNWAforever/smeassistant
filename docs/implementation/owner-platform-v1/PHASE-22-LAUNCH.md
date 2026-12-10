@@ -4,7 +4,7 @@ This file records the evidence for each candidate and the local working tree. Th
 
 ## Current handoff
 
-The next milestone is the observed local 錦汶館 practice session. Keep its pseudonymous worksheet in private notes. Staging remains deferred. The release and hosted rows below identify the evidence to collect when those steps are authorised.
+On 10 December 2026 the hosted G0 owner journey passed on pilot staging. The authorised G1 staff send is scheduled for 14 December, with inbox verification still open. The [current pilot handoff](../../operations/pilot-readiness.md) records the staging release, send window and independent-owner observation plan.
 
 | Milestone | Evidence to capture | Where to start |
 |---|---|---|
@@ -16,7 +16,7 @@ The next milestone is the observed local 錦汶館 practice session. Keep its ps
 
 The local sequence is: save the blank worksheet with `pilot:local --observation-template`, run `pilot:local --preflight`, run the session with `pilot:local`, then check the record with `--worksheet-check` and count the set with `--worksheet-tally`. `pilot:local --check` rehearses the same files without an owner present. For a one-page decision summary, see the [pilot readiness brief](../../operations/pilot-readiness.md).
 
-**State at this handoff.** The candidate passed typecheck, lint, application and package tests, migration replay through `0031`, 728 database integration tests, the guarded production build and all 45 route budgets. The default merchant suite passed 129 cases on the follow-up SHA. Public, offline and enabled runs used matching suite and application sources. The local evidence record is `work/release-checks/d077936aee5cdacaf0e0418205a2061c9f1a3d2d.md`. The subsequent acquisition report passed 105 report and runbook checks and all 19 pilot PostgreSQL integration cases, with changed-code lint and typechecking green. In the disposable fixture, the operator command reported 3 staff minutes per verified owner and HK$30 per qualifying repeat for 40 returns among 100 selected owners. It rejected a mismatched cutoff and preserved the dated pack on a duplicate write. The owner and facilitator still need to agree a practice time. Hosted acceptance requires a selected staging origin, database and Auth target. The staff send, recruitment and G2 readouts follow the hosted gates.
+**Local release record, 1–2 December.** The candidate passed typecheck, lint, application and package tests, migration replay through `0031`, 728 database integration tests, the guarded production build and all 45 route budgets. The default merchant suite passed 129 cases on the follow-up SHA. Public, offline and enabled runs used matching suite and application sources. The local evidence record is `work/release-checks/d077936aee5cdacaf0e0418205a2061c9f1a3d2d.md`. The subsequent acquisition report passed 105 report and runbook checks and all 19 pilot PostgreSQL integration cases, with changed-code lint and typechecking green. In the disposable fixture, the operator command reported 3 staff minutes per verified owner and HK$30 per qualifying repeat for 40 returns among 100 selected owners. It rejected a mismatched cutoff and preserved the dated pack on a duplicate write. The follow-up fixture fix (`44a94b04`) passed 7,619 application tests and 728 database integration cases.
 
 ## P22.0 — the commit gate
 

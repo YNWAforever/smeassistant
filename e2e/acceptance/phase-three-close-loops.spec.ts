@@ -90,6 +90,8 @@ test("inline facts stay on Edit for a saved draft and persist before generation"
   expect(saved.status()).toBe(201);
   sql(environment.db, `update actions set action_state='needs_input',required_inputs='["brand_voice","approved_claim","opening_hours","asset_or_text_only"]',provided_inputs='{}' where id='${merchant.actionId}';`);
   await page.goto(`/zh-HK/owner/${merchant.slug}/actions/${merchant.actionId}`);
+  // An owner-written draft opens for review (413f1511); editing it brings the facts back.
+  await page.locator(".approval-panel").getByRole("button", { name: "改呢一版", exact: true }).click();
   for (const [key, value] of [["brand_voice", "warm"], ["approved_claim", "本店每日現做"], ["opening_hours", "每日 10:00–20:00"]]) await page.locator(`#input-${key}`).fill(value);
   await page.locator("#input-asset_or_text_only").click();
   await page.getByRole("option", { name: "純文字（不使用相片）" }).click();
