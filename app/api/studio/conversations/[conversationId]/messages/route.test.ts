@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => ({
   acquireStudioTurnLock: vi.fn(),
   recordNeonEvent: vi.fn(),
   executor: { query: vi.fn() },
+  listenForCancel: vi.fn(),
   listConversationDocuments: vi.fn(),
   findSearchBrief: vi.fn(),
 }));
@@ -71,7 +72,7 @@ vi.mock("@/lib/studio/context", () => ({ buildStudioBriefing: (...args: unknown[
 vi.mock("@/lib/studio/orchestrator", () => ({ runStudioTurn: (...args: unknown[]) => mocks.runStudioTurn(...args) }));
 vi.mock("@/lib/studio/turn-session", () => ({ acquireStudioTurnSession: async (id: string) => {
   const release = await mocks.acquireStudioTurnLock(id);
-  return release ? { release, executor: mocks.executor, transaction: vi.fn() } : null;
+  return release ? { release, executor: mocks.executor, transaction: vi.fn(), listenForCancel: (...args: unknown[]) => mocks.listenForCancel(...args) } : null;
 } }));
 vi.mock("@/lib/workspace/audit", () => ({
   recordNeonEvent: (...args: unknown[]) => mocks.recordNeonEvent(...args),
@@ -145,6 +146,7 @@ beforeEach(() => {
   mocks.studioRepository.mockReturnValue({ getConversation: mocks.getConversation });
   mocks.buildStudioBriefing.mockResolvedValue(briefingStub);
   mocks.acquireStudioTurnLock.mockResolvedValue(async () => {});
+  mocks.listenForCancel.mockResolvedValue(undefined);
   mocks.recordNeonEvent.mockResolvedValue(undefined);
   mocks.listConversationDocuments.mockResolvedValue([]);
   mocks.findSearchBrief.mockResolvedValue(null);
@@ -663,6 +665,74 @@ describe("the SSE turn", () => {
     expect((await delivered).filter(event => event.type === "done")).toHaveLength(1);
     expect(release).toHaveBeenCalledTimes(1);
     audit.resolve();
+  });
+
+  describe("Stop", () => {
+    const TURN_ID = "0b6f3d1e-7c2a-4f5b-9d8e-1a2b3c4d5e6f";
+    type StopInput = {
+      emit: (event: StudioStreamEvent) => Promise<void> | void;
+      cancelSignal: AbortSignal;
+      executionBudget: { signal: AbortSignal; remainingMs(): number };
+    };
+
+    it("listens for the client's turn id, as the asker, before the stream starts", async () => {
+      const order: string[] = [];
+      mocks.listenForCancel.mockImplementation(async () => { order.push("listen"); });
+      mocks.buildStudioBriefing.mockImplementation(async () => { order.push("briefing"); return briefingStub; });
+      await frames(await send(body({ turnId: TURN_ID })));
+      expect(mocks.listenForCancel).toHaveBeenCalledWith({ turnId: TURN_ID, actorId: "user-1" }, expect.any(Function));
+      expect(order).toEqual(["listen", "briefing"]);
+    });
+
+    it("rejects a malformed turn id before any lock or model work", async () => {
+      const res = await send(body({ turnId: "not-a-uuid" }));
+      expect(res.status).toBe(400);
+      expect(mocks.acquireStudioTurnLock).not.toHaveBeenCalled();
+      expect(mocks.runStudioTurn).not.toHaveBeenCalled();
+    });
+
+    it("aborts the turn's provider budget on a cancel signal, ends the stream and releases the lock once", async () => {
+      const release = vi.fn(async () => {});
+      mocks.acquireStudioTurnLock.mockResolvedValue(release);
+      let onCancel!: () => void;
+      mocks.listenForCancel.mockImplementation(async (_target: unknown, callback: () => void) => { onCancel = callback; });
+      let seen: { cancelled: boolean; budgetAborted: boolean; remaining: number } | null = null;
+      mocks.runStudioTurn.mockImplementationOnce(async (input: StopInput) => {
+        await input.emit({ type: "status", stage: "thinking" });
+        await input.emit({ type: "delta", text: "Half" });
+        onCancel();
+        seen = { cancelled: input.cancelSignal.aborted, budgetAborted: input.executionBudget.signal.aborted, remaining: input.executionBudget.remainingMs() };
+        return { ok: false, stopped: true, persisted: false };
+      });
+      const events = await frames(await send(body({ turnId: TURN_ID })));
+      await Promise.all(retained);
+      expect(seen).toEqual({ cancelled: true, budgetAborted: true, remaining: 0 });
+      expect(events.map(event => event.type)).toEqual(["status", "delta", "stopped", "done"]);
+      expect(events.some(event => event.type === "message")).toBe(false);
+      expect(mocks.recordNeonEvent).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it("audits a stored stop with enumerated fields and adds no second terminal pair", async () => {
+      mocks.runStudioTurn.mockImplementationOnce(async (input: StopInput) => {
+        await input.emit({ type: "message", message: { ...assistantMessage, content: "stopped" }, conversation });
+        await input.emit({ type: "done" });
+        return { ok: false, stopped: true, persisted: true, turn: "chat" };
+      });
+      const events = await frames(await send(body({ turnId: TURN_ID })));
+      expect(events.map(event => event.type)).toEqual(["message", "done"]);
+      expect(mocks.recordNeonEvent).toHaveBeenCalledTimes(1);
+      expect((mocks.recordNeonEvent.mock.calls[0][0] as { payload: unknown }).payload).toEqual({ surface: "studio", intent: null, artifact: false, turn: "chat", stopped: true });
+    });
+
+    it("still runs the turn when LISTEN fails; Stop then falls back on the client", async () => {
+      mocks.listenForCancel.mockRejectedValue(new Error("listen failed"));
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      const events = await frames(await send(body({ turnId: TURN_ID })));
+      expect(events.map(event => event.type)).toContain("message");
+      expect(errors).toHaveBeenCalledWith("[api/studio/messages] failed", { category: "cancel_listen_failed" });
+      errors.mockRestore();
+    });
   });
 
   it("pins the studio_message rate-limit policy at 60 turns an hour", async () => {

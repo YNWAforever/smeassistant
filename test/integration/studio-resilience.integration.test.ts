@@ -113,10 +113,19 @@ vi.mock("@/lib/llm", async importOriginal => {
       const script = scriptFor(messages); script.calls.push("classify");
       return { ok: true, result: { text: JSON.stringify(script.classification), usage: { inputTokens: 3, outputTokens: 2 } } };
     },
-    llmChatStreamDetailed: async (messages: LLMChatMessage[], _options: LLMOptions, onDelta: (text: string) => void) => {
+    llmChatStreamDetailed: async (messages: LLMChatMessage[], options: LLMOptions, onDelta: (text: string) => void) => {
       const script = scriptFor(messages); script.calls.push("answer");
       onDelta("Fixture partial. "); script.entered.resolve();
-      await script.release.promise;
+      // Like the real transport, a budget abort (deadline or Stop) ends the stream.
+      const budget = options.executionBudget;
+      const aborted = new Promise<"aborted">(resolve => {
+        if (budget?.signal.aborted) resolve("aborted");
+        else budget?.signal.addEventListener("abort", () => resolve("aborted"), { once: true });
+      });
+      if (await Promise.race([script.release.promise.then(() => "released" as const), aborted]) === "aborted") {
+        script.calls.push("aborted");
+        return { ok: false as const, code: "timeout" as const, retryable: false, usagePending: true, streamed: true, text: "Fixture partial. ", usage: { inputTokens: 7, outputTokens: null } };
+      }
       onDelta(script.text.slice("Fixture partial. ".length));
       return { ok: true as const, streamed: true, result: { text: script.text, usage: script.usage } };
     },
@@ -139,6 +148,8 @@ vi.mock("@/lib/llm", async importOriginal => {
 });
 
 import { POST } from "@/app/api/studio/conversations/[conversationId]/messages/route";
+import { POST as CANCEL } from "@/app/api/studio/conversations/[conversationId]/messages/cancel/route";
+import { studioText } from "@/lib/studio/copy";
 import { studioRepository } from "@/lib/repositories/studio";
 import { actionRunRepository } from "@/lib/repositories/artifacts";
 import { withTransaction } from "@/lib/db/transaction";
@@ -185,6 +196,8 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Studio real-session resili
   });
   afterAll(async () => {
     await Promise.allSettled(state.pools.map(pool => pool.end()));
+    // The cancel route uses the shared application pool, as in production.
+    await (await import("@/lib/db/client")).getPool().end().catch(() => {});
     await Promise.allSettled([runtime?.end(), owner?.end()]);
     fixture?.stop(); vi.unstubAllEnvs();
   });
@@ -219,11 +232,33 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Studio real-session resili
     if (!hold) value.release.resolve();
     state.scripts.set(key, value); return value;
   }
-  function send(scope: Awaited<ReturnType<typeof seed>>, text: string) {
+  function send(scope: Awaited<ReturnType<typeof seed>>, text: string, turnId?: string) {
     return POST(new Request("http://localhost/api/studio/conversations/messages?locale=en", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ workspaceId: scope.workspaceId, text }),
+      body: JSON.stringify({ workspaceId: scope.workspaceId, text, ...(turnId ? { turnId } : {}) }),
     }), { params: Promise.resolve({ conversationId: scope.conversationId }) });
+  }
+  function stop(scope: Awaited<ReturnType<typeof seed>>, turnId: string) {
+    return CANCEL(new Request("http://localhost/api/studio/conversations/messages/cancel", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId: scope.workspaceId, turnId }),
+    }), { params: Promise.resolve({ conversationId: scope.conversationId }) });
+  }
+  async function readUntil(reader: ReadableStreamDefaultReader<Uint8Array>, marker: string) {
+    let received = "";
+    while (!received.includes(marker)) {
+      const chunk = await reader.read();
+      expect(chunk.done).toBe(false);
+      received += new TextDecoder().decode(chunk.value);
+    }
+    return received;
+  }
+  async function readRest(reader: ReadableStreamDefaultReader<Uint8Array>, received: string) {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) return received;
+      received += new TextDecoder().decode(chunk.value);
+    }
   }
   async function lockAvailable(client: PoolClient, conversationId: string) {
     const args = [STUDIO_TURN_LOCK_NAMESPACE, conversationId];
@@ -283,6 +318,67 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Studio real-session resili
         .toEqual(expected.map(value => [value.text, value.usage.inputTokens, value.usage.outputTokens, null]));
       expect((await runtime.query("SELECT workspace_id,actor_id FROM audit_events WHERE event='assistant.run' AND entity_id=$1", [scope.conversationId])).rows).toEqual(Array.from({ length: turns }, () => ({ workspace_id: scope.workspaceId, actor_id: scope.actorId })));
     }
+  });
+
+  it("stops a running answer across connections: NOTIFY reaches the lock-owning session, no answer is saved and the lock is free", async () => {
+    const scope = await seed();
+    const held = script("turn-stop", { intent: "answer" }, true);
+    const turnId = randomUUID();
+    const response = await send(scope, "turn-stop", turnId);
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    const before = await readUntil(reader, "Fixture partial.");
+    await held.entered.promise;
+    const probe = await runtime.connect();
+    try {
+      expect(await lockAvailable(probe, scope.conversationId)).toBe(false);
+      // The cancel route runs on its own pooled connection, as another instance would.
+      const cancelled = await stop(scope, turnId);
+      expect(cancelled.status).toBe(200);
+      expect(await cancelled.json()).toEqual({ status: "ended" });
+      const delivery = await readRest(reader, before);
+      await Promise.all(state.retained);
+      expect(held.calls).toEqual(["classify", "answer", "aborted"]);
+      const notice = studioText("en").notices.stopped;
+      expect(delivery).toContain('"type":"message"');
+      expect(delivery).toContain(JSON.stringify(notice).slice(1, -1));
+      expect(delivery).not.toContain("Fixture complete.");
+      expect(delivery.match(/"type":"done"/g)).toHaveLength(1);
+      const rows = (await runtime.query("SELECT role,content,input_tokens,output_tokens FROM studio_messages WHERE conversation_id=$1 ORDER BY seq", [scope.conversationId])).rows;
+      expect(rows).toEqual([
+        { role: "user", content: "turn-stop", input_tokens: null, output_tokens: null },
+        // Tokens already used are kept; the partial text is not.
+        { role: "assistant", content: notice, input_tokens: 7, output_tokens: null },
+      ]);
+      expect((await runtime.query("SELECT payload FROM audit_events WHERE event='assistant.run' AND entity_id=$1", [scope.conversationId])).rows)
+        .toMatchObject([{ payload: { surface: "studio", intent: null, artifact: false, turn: "chat", stopped: true } }]);
+      expect(await lockAvailable(probe, scope.conversationId)).toBe(true);
+      // The conversation takes the next turn normally.
+      script("turn-after-stop");
+      const next = await send(scope, "turn-after-stop");
+      expect(next.status).toBe(200);
+      expect(await next.text()).toContain("Fixture complete.");
+    } finally { probe.release(); }
+  });
+
+  it("ignores a stop for another turn id and lets the running answer finish", async () => {
+    const scope = await seed();
+    const held = script("turn-kept", { intent: "answer" }, true);
+    const response = await send(scope, "turn-kept", randomUUID());
+    const reader = response.body!.getReader();
+    const before = await readUntil(reader, "Fixture partial.");
+    await held.entered.promise;
+    const cancelled = await stop(scope, randomUUID());
+    // Nobody listens on that channel: the real turn still holds its lock.
+    expect(cancelled.status).toBe(202);
+    expect(await cancelled.json()).toEqual({ status: "pending" });
+    held.release.resolve();
+    const delivery = await readRest(reader, before);
+    await Promise.all(state.retained);
+    expect(held.calls).toEqual(["classify", "answer"]);
+    expect(delivery).toContain("Fixture complete.");
+    expect((await runtime.query("SELECT content FROM studio_messages WHERE conversation_id=$1 AND role='assistant'", [scope.conversationId])).rows)
+      .toEqual([{ content: held.text }]);
   });
 
   it("destroys the real session at final cutoff and fences a held accounting transaction without converting unknown usage to zero", async () => {

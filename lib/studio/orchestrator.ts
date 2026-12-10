@@ -94,7 +94,13 @@ export type StudioTurnEmit = (event: StudioStreamEvent) => void | Promise<void>;
 
 export type StudioTurnResult =
   | { ok: true; intent: AssistantIntentId | null; turn: StudioTurnKind; artifact: boolean }
-  | { ok: false; code: StudioErrorCode; persisted: boolean; intent?: AssistantIntentId | null; turn?: StudioTurnKind };
+  | { ok: false; code: StudioErrorCode; persisted: boolean; intent?: AssistantIntentId | null; turn?: StudioTurnKind }
+  /**
+   * The owner pressed Stop. `persisted` is true when a short "stopped" notice
+   * was stored (and `message` + `done` emitted) after the user's message; false
+   * when nothing was written for this turn, or the notice could not be stored.
+   */
+  | { ok: false; stopped: true; persisted: boolean; turn?: StudioTurnKind };
 
 export interface StudioTurnInput {
   membership: Membership;
@@ -117,6 +123,12 @@ export interface StudioTurnInput {
   liveAssistant?: StudioTurnLiveAssistant;
   /** Shared route-origin work cutoff; persistence uses the route's reserved lifetime. */
   executionBudget?: ExecutionBudget;
+  /**
+   * Aborted when the owner presses Stop. The route also folds it into
+   * `executionBudget` and the provider budgets, so model work ends at once;
+   * this signal tells the orchestrator the cutoff was a stop, not a timeout.
+   */
+  cancelSignal?: AbortSignal;
   emit: StudioTurnEmit;
   /** The route acquires the advisory lock before SSE; the orchestrator releases it in `finally`. */
   lock?: () => Promise<StudioTurnRelease | null>;
@@ -132,6 +144,10 @@ const HISTORY_MESSAGE_MAX = 600;
 
 function workExpired(input: StudioTurnInput): boolean {
   return Boolean(input.executionBudget && (input.executionBudget.signal.aborted || input.executionBudget.remainingMs() <= 0));
+}
+
+function stopRequested(input: StudioTurnInput): boolean {
+  return Boolean(input.cancelSignal?.aborted);
 }
 
 function budgetCode(decision: Extract<AiBudgetDecision, { allowed: false }>): StudioErrorCode {
@@ -221,6 +237,8 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
   }
 
   try {
+    // Nothing has been written yet: a stop here leaves no trace of the turn.
+    if (stopRequested(input)) return { ok: false, stopped: true, persisted: false };
     if (workExpired(input)) return { ok: false, code: "unavailable", persisted: false };
     if (input.budget) {
       const decision = await input.budget();
@@ -268,6 +286,7 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
     const userParts: StudioMessagePart[] = [{ kind: "text", text }];
     if (input.evidenceRefs?.length) userParts.push({ kind: "citation", refs: input.evidenceRefs });
 
+    if (stopRequested(input)) return { ok: false, stopped: true, persisted: false };
     if (workExpired(input)) return { ok: false, code: "unavailable", persisted: false };
     let userMessage: StudioMessage;
     try {
@@ -338,6 +357,9 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
       }
     }
 
+    const common = { input, emitter, db, conversationId, workspaceId, actorId, locale, evidenceById, cost, copy };
+    if (stopRequested(input)) return await persistStopped(common, null, studioTurnKind(classification));
+
     if (classification.intent === "answer") {
       return await executeAnswer({
         input, emitter, db, conversationId, workspaceId, actorId, locale, text, history, documents,
@@ -391,7 +413,10 @@ function nextStepPart(classification: StudioClassification): StudioMessagePart[]
 async function persistAndEmit(
   common: Pick<ExecuteCommon, "input" | "emitter" | "db" | "conversationId" | "workspaceId" | "actorId" | "cost">,
   message: { content: string; parts: StudioMessagePart[]; intent: AssistantIntentId | null; usage: LLMUsage | null },
-  outcome: { ok: true; intent: AssistantIntentId | null; turn: StudioTurnKind; artifact: boolean } | { ok: false; code: StudioErrorCode; turn: StudioTurnKind },
+  outcome:
+    | { ok: true; intent: AssistantIntentId | null; turn: StudioTurnKind; artifact: boolean }
+    | { ok: false; code: StudioErrorCode; turn: StudioTurnKind }
+    | { ok: false; stopped: true; turn: StudioTurnKind },
 ): Promise<StudioTurnResult> {
   const { input, emitter, db, conversationId, workspaceId, actorId } = common;
   await emitter.flush();
@@ -416,13 +441,29 @@ async function persistAndEmit(
     // The user turn is already stored. The route turns this into an honest
     // in-stream error; nothing further can be persisted.
     void error;
+    if ("stopped" in outcome) return { ok: false, stopped: true, persisted: false, turn: outcome.turn };
     return { ok: false, code: "unavailable", persisted: false };
   }
   await emitter.send({ type: "message", message: stored.message, conversation: stored.conversation });
   await emitter.send({ type: "done" });
-  return outcome.ok
-    ? { ok: true, intent: outcome.intent, turn: outcome.turn, artifact: outcome.artifact }
-    : { ok: false, code: outcome.code, persisted: true, intent: message.intent, turn: outcome.turn };
+  if (outcome.ok) return { ok: true, intent: outcome.intent, turn: outcome.turn, artifact: outcome.artifact };
+  if ("stopped" in outcome) return { ok: false, stopped: true, persisted: true, turn: outcome.turn };
+  return { ok: false, code: outcome.code, persisted: true, intent: message.intent, turn: outcome.turn };
+}
+
+/**
+ * The owner stopped the turn after their message was stored. Keep the thread
+ * continuous with one short, honest notice instead of the reply: no partial
+ * text, no draft, no evidence. Tokens the provider already used are recorded
+ * on the notice so cost accounting stays complete; nothing more is spent.
+ */
+async function persistStopped(
+  common: Pick<ExecuteCommon, "input" | "emitter" | "db" | "conversationId" | "workspaceId" | "actorId" | "cost" | "copy">,
+  usage: LLMUsage | null,
+  turn: StudioTurnKind,
+): Promise<StudioTurnResult> {
+  const notice = common.copy.notices.stopped;
+  return persistAndEmit(common, { content: notice, parts: [{ kind: "text", text: notice }], intent: null, usage }, { ok: false, stopped: true, turn });
 }
 
 interface AnswerInput extends ExecuteCommon {
@@ -450,6 +491,10 @@ async function executeAnswer(args: AnswerInput): Promise<StudioTurnResult> {
   } catch {
     outcome = { ok: false, code: "network_error", retryable: true };
   }
+
+  // A stop wins over whatever the aborted stream returned, even a complete
+  // answer that raced it: the owner asked for no reply, so none is stored.
+  if (stopRequested(input)) return persistStopped(args, outcome.ok ? outcome.result.usage : outcome.usage ?? null, "chat");
 
   if (outcome.ok) {
     const parts: StudioMessagePart[] = [
@@ -553,6 +598,9 @@ async function executeLive(args: LiveInput): Promise<StudioTurnResult> {
       contextual: true,
       ...(input.executionBudget ? { executionBudget: input.executionBudget } : {}),
     });
+    // The live assistant settles its own run and usage when its budget ends;
+    // the thread records the stop instead of the answer it returned.
+    if (stopRequested(input)) return persistStopped(args, null, studioTurnKind(classification));
     const parts = liveParts(result, classification, input.briefing.briefing);
     return persistAndEmit(args, {
       content: result.answer,
@@ -561,6 +609,7 @@ async function executeLive(args: LiveInput): Promise<StudioTurnResult> {
       usage: null,
     }, { ok: true, intent: studioClassificationIntentId(classification), turn: studioTurnKind(classification), artifact: Boolean(result.output) });
   } catch (error) {
+    if (stopRequested(input)) return persistStopped(args, null, studioTurnKind(classification));
     // A viewer asking for a draft: runLiveAssistant's manager floor refused it.
     // Show the deterministic answer for the equivalent explain intent plus the
     // role boundary, so the thread stays useful without granting anything.
@@ -611,6 +660,7 @@ async function refusalFallback(args: LiveInput): Promise<StudioTurnResult> {
 
 /** Persist an assistant warning so a post-persistence failure is visible and retryable. */
 async function storedFailure(args: LiveInput, code: StudioErrorCode, notice: string): Promise<StudioTurnResult> {
+  if (stopRequested(args.input)) return persistStopped(args, null, studioTurnKind(args.classification));
   const { copy } = args;
   const content = `${copy.notices.failed}\n\n${notice}`;
   const parts: StudioMessagePart[] = [

@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button"
 import type { PrototypeLocale } from "@/lib/copy"
 import {
   archiveStudioConversation,
+  cancelStudioTurn,
   conversationTitleFromMessage,
   createLocalUserMessage,
   createStudioConversation,
@@ -16,8 +17,10 @@ import {
   isRetryableStudioFailure,
   listStudioConversations,
   readStudioConversation,
+  newStudioTurnId,
   renameStudioConversation,
   streamStudioMessage,
+  type StudioClientResult,
 } from "@/lib/studio/client"
 import { studioText } from "@/lib/studio/copy"
 import { STUDIO_MESSAGE_MAX } from "@/lib/studio/types"
@@ -65,17 +68,34 @@ type Recovery = {
   text: string
   savedUserId: string | null
   failureMessage?: string
-  /** The owner pressed Stop; the server may still finish and save the reply. */
-  stopped?: boolean
+  /**
+   * The owner pressed Stop. `ended`: the server confirms no turn is running,
+   * so the thread is final. `pending`: the turn was told to stop and is still
+   * closing. `unconfirmed`: the stop could not be delivered, so the server may
+   * still finish and save the reply.
+   */
+  stopped?: StopState
   /** Automatic re-checks already made after a stop. */
   attempt?: number
 }
 
+type StopState = "ended" | "pending" | "unconfirmed"
+
+/** One turn's Stop bookkeeping; it outlives the operation that started it. */
+type TurnRecord = {
+  conversationId: string
+  turnId: string | undefined
+  /** Response headers arrived: the turn holds the lock and listens for Stop. */
+  accepted: boolean
+  stopRequested: boolean
+  cancel: Promise<StudioClientResult<{ status: "ended" | "pending" }>> | null
+}
+
 /**
- * Stop ends delivery, not the server's turn, which stays durable through a
- * dropped connection. After a stop the view re-reads the conversation on this
- * schedule (about a minute, past the turn's own deadline) so a reply that the
- * server finishes anyway appears without a reload.
+ * Stop asks the server to end the turn (`cancelStudioTurn`). When that cannot
+ * be confirmed, the turn may still finish and save its reply, so the view
+ * re-reads the conversation on this schedule (about a minute, past the turn's
+ * own deadline) and a reply that arrives anyway appears without a reload.
  */
 export const STUDIO_STOP_RECHECK_MS = [2_000, 4_000, 8_000, 15_000, 30_000] as const
 /** Newest pages bridged back to the sequence this reader already had. */
@@ -179,7 +199,7 @@ export function StudioView({
   const listRequest = useRef(0)
   const [listFailed, setListFailed] = useState(false)
   const operationRef = useRef(0)
-  const stoppedRef = useRef(false)
+  const turnRef = useRef<TurnRecord | null>(null)
   const recheckTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   function clearRecheck() {
@@ -344,6 +364,13 @@ export function StudioView({
     // on recovery; never automatically append a second copy of this question.
     const ambiguous = !recovery.savedUserId && latest.some((message) => message.role === "user" && message.content === recovery.text && message.seq > recovery.afterSeq)
     if (!user && !recovery.savedUserId) setDraftText((current) => current || recovery.text)
+    if (!ambiguous && recovery.stopped === "ended") {
+      // No turn is running any more, so what the thread shows is final. A
+      // question that was never saved is back in the box, and says so.
+      setRetryIntent(null)
+      setError(user ? null : { code: "stopped", tone: "notice", message: t.message.stoppedNotSaved, retryable: false })
+      return
+    }
     if (!ambiguous && scheduleStoppedRecheck(user ? { ...recovery, savedUserId: user.id } : recovery, operation)) return
     setError({
       code: "stream",
@@ -360,7 +387,10 @@ export function StudioView({
   function scheduleStoppedRecheck(recovery: Recovery, operation: number): boolean {
     if (!recovery.stopped) return false
     const attempt = recovery.attempt ?? 0
-    setError({ code: "stopped", tone: "notice", message: t.message.stoppedPending, retryable: true, retryLabel: t.message.checkResponse })
+    // Only an undelivered stop may still end in a saved reply; a delivered one
+    // is closing and will leave a "stopped" notice in the thread.
+    const message = recovery.stopped === "unconfirmed" ? t.message.stoppedPending : t.message.stopping
+    setError({ code: "stopped", tone: "notice", message, retryable: true, retryLabel: t.message.checkResponse })
     const delay = STUDIO_STOP_RECHECK_MS[attempt]
     if (delay === undefined) return true
     clearRecheck()
@@ -376,7 +406,6 @@ export function StudioView({
     const content = text.trim()
     if (!content || content.length > STUDIO_MESSAGE_MAX || composerDisabled) return
     setAiBlocked(null)
-    stoppedRef.current = false
     const operation = beginOperation()
     setError(null)
     setRetryIntent(null)
@@ -414,6 +443,9 @@ export function StudioView({
     const controller = new AbortController()
     abortRef.current = controller
     let savedUserId: string | null = null
+    const turnId = newStudioTurnId()
+    const turn: TurnRecord = { conversationId, turnId, accepted: false, stopRequested: false, cancel: null }
+    turnRef.current = turn
 
     const documentVersionIds = evidence.filter((ref) => ref.source === "document").map((ref) => ref.documentVersionId)
     const searchBriefIds = evidence.filter((ref) => ref.source === "search_brief").map((ref) => ref.searchBriefId)
@@ -425,12 +457,23 @@ export function StudioView({
         ...(turnLocationId ? { locationId: turnLocationId } : {}),
         ...(documentVersionIds.length ? { documentVersionIds } : {}),
         ...(searchBriefIds.length ? { searchBriefIds } : {}),
+        ...(turnId ? { turnId } : {}),
       },
       {
         signal: controller.signal,
         locale,
+        onAccepted: () => {
+          turn.accepted = true
+          // A Stop pressed before the turn was listening is delivered now.
+          if (turn.stopRequested) {
+            requestCancel(turn)
+            controller.abort()
+          }
+        },
         onEvent: (event) => {
           if (operation !== operationRef.current) return
+          // Stored messages stay authoritative after a stop; progress does not.
+          if (turn.stopRequested && (event.type === "status" || event.type === "delta")) return
           if (event.type === "status") {
             setPending((current) => ({ stage: event.stage, text: current?.text ?? "" }))
             return
@@ -467,6 +510,7 @@ export function StudioView({
       },
     )
 
+    if (turnRef.current === turn) turnRef.current = null
     if (operation !== operationRef.current) return
     abortRef.current = null
     setStreaming(false)
@@ -477,6 +521,8 @@ export function StudioView({
 
     if (result.ok) {
       setRetryIntent(null)
+      // The reply finished before the stop reached it; it is in the thread.
+      if (turn.stopRequested) setError(null)
       // A gap was already marked synchronously from the user event. Reuse
       // recovery (with this turn's acknowledged id) to bridge it; a failed read
       // surfaces the normal check-response banner instead of being forgotten.
@@ -500,7 +546,17 @@ export function StudioView({
     const providerRefused = result.code === "ai_paused" || result.code === "ai_unavailable"
     if (savedUserId || result.code === "aborted" || result.code === "network" || result.code === "stream" || (result.status >= 500 && !providerRefused)) {
       setOptimisticUser(null)
-      await reconcile({ conversationId, afterSeq: baseSeq, text: content, savedUserId, stopped: result.code === "aborted" && stoppedRef.current }, operation)
+      let stopped: StopState | undefined
+      if (turn.stopRequested && result.code === "aborted") {
+        if (result.error === "stopped") {
+          stopped = "ended"
+        } else {
+          const cancelled = turn.cancel ? await turn.cancel : null
+          if (operation !== operationRef.current) return
+          stopped = cancelled?.ok ? cancelled.data.status : "unconfirmed"
+        }
+      }
+      await reconcile({ conversationId, afterSeq: baseSeq, text: content, savedUserId, ...(stopped ? { stopped } : {}) }, operation)
       return
     }
 
@@ -512,13 +568,27 @@ export function StudioView({
     setError({ code: result.code, message: studioErrorText(t, result.code), retryable: isRetryableStudioFailure(result.code) })
   }
 
+  /** Ask the server to end this turn, once; the answer is awaited by `send`. */
+  function requestCancel(turn: TurnRecord) {
+    if (!turn.turnId || turn.cancel) return
+    turn.cancel = cancelStudioTurn(workspaceId, turn.conversationId, turn.turnId)
+  }
+
   function stopTurn() {
-    stoppedRef.current = true
-    abortRef.current?.abort()
-    abortRef.current = null
+    const turn = turnRef.current
+    if (turn) turn.stopRequested = true
+    // Before the response headers arrive the turn may not be listening yet:
+    // keep the request open and let `onAccepted` deliver the stop. Either way
+    // the owner sees the reply stop at once.
+    if (!turn || turn.accepted) {
+      if (turn) requestCancel(turn)
+      abortRef.current?.abort()
+      abortRef.current = null
+    }
     setStreaming(false)
     setPending(null)
     setOptimisticUser(null)
+    setError({ code: "stopped", tone: "notice", message: t.message.stopping, retryable: false })
     restoreTurnFocus()
   }
 

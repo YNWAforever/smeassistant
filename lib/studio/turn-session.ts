@@ -4,6 +4,7 @@ import { readDatabaseConfig } from "@/lib/db/config";
 import { assertExecutionBudget, BudgetExhausted, currentExecutionBudget, type ExecutionBudget } from "@/lib/jobs/execution-budget";
 import type { StudioDeadline } from "./deadline";
 import { studioSessionConnectionString } from "./session-connection";
+import { matchesStudioTurnCancel, studioTurnCancelChannel } from "./turn-cancel";
 import { STUDIO_TURN_LOCK_NAMESPACE } from "./turn-lock";
 
 type SessionPool = Pick<Pool, "connect" | "end"> & Partial<Pick<Pool, "on">>;
@@ -51,9 +52,11 @@ export async function acquireStudioTurnSession(
   let tail: Promise<void> = Promise.resolve();
   let ending: Promise<void> | undefined;
   let releasePromise: Promise<void> | undefined;
+  const detachments: Array<() => void> = [];
   const destroy = () => {
     if (destroyed) return;
     destroyed = true;
+    for (const detach of detachments.splice(0)) detach();
     try { client?.release(true); } catch { /* A dead session cannot be reused. */ }
     ending = pool.end().catch(() => {});
   };
@@ -151,7 +154,27 @@ export async function acquireStudioTurnSession(
       })();
       return releasePromise;
     };
-    return { executor, transaction, release };
+    /**
+     * Stop (see `turn-cancel.ts`): LISTEN on this turn's own channel, on the
+     * lock-owning session, and call `onCancel` once a notification names this
+     * conversation and the person who asked. Resolves once LISTEN is active.
+     */
+    const listenForCancel = (target: { turnId: string; actorId: string }, onCancel: () => void): Promise<void> => {
+      const channel = studioTurnCancelChannel(target.turnId);
+      const owner = client!;
+      let fired = false;
+      const onNotification = (message: { channel: string; payload?: string }) => {
+        if (fired || message.channel !== channel) return;
+        if (!matchesStudioTurnCancel(message.payload, { conversationId, actorId: target.actorId })) return;
+        fired = true;
+        onCancel();
+      };
+      owner.on?.("notification", onNotification);
+      detachments.push(() => { owner.removeListener?.("notification", onNotification); });
+      // The channel is built from a validated UUID only, so it is a safe identifier.
+      return admit(() => query(deadline.work, `LISTEN ${channel}`)).then(() => {});
+    };
+    return { executor, transaction, release, listenForCancel };
   } catch (error) {
     destroy();
     deadline.finalization.signal.removeEventListener("abort", destroy);

@@ -12,6 +12,7 @@ import { conversationStudioEnabled } from "@/lib/studio/flag";
 import { runStudioTurn } from "@/lib/studio/orchestrator";
 import type { StudioEvidenceContext } from "@/lib/studio/prompt";
 import { acquireStudioTurnSession } from "@/lib/studio/turn-session";
+import { cancellableBudget } from "@/lib/studio/turn-cancel";
 import { runStudioRequest, type StudioRequestLifetime } from "@/lib/studio/request-lifetime";
 import { BudgetExhausted, withExecutionBudget } from "@/lib/jobs/execution-budget";
 import { runLiveAssistant } from "@/lib/assistant/live";
@@ -42,6 +43,13 @@ import { studioCost, studioDraftPersistence, studioModel, studioTurnLlm, studioT
  *
  * One `assistant.run` audit row per settled turn records the intent and turn
  * kind only — never the message text, the answer or any evidence label.
+ *
+ * Stop: the client sends a fresh `turnId` (UUID) with the body. Once the turn
+ * holds the lock, its session LISTENs for that id before the SSE headers are
+ * returned, so `POST …/messages/cancel` (on any instance) can end it: the
+ * provider stream is aborted, a short "stopped" notice replaces the reply (or
+ * nothing is written, if the stop came before the user's message was saved),
+ * and the lock is released by the usual finally path. See `turn-cancel.ts`.
  */
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
@@ -111,6 +119,11 @@ async function handlePost(request: Request, params: Promise<{ conversationId: st
     return studioError("invalid_input");
   }
   if (documentVersionIds.length + searchBriefIds.length > 5) return studioError("invalid_input");
+  // Client-chosen so Stop can name the turn before any event arrives. Older
+  // clients omit it; their turns simply cannot be stopped on the server.
+  const requestedTurnId = optionalUuid(body.turnId);
+  if (requestedTurnId === null) return studioError("invalid_input");
+  const turnId = requestedTurnId ?? crypto.randomUUID();
 
   const auth = await lifetime.work(() => authorizationOrUnavailable(() => authorizeWorkspaceRequest({ id: workspaceId })));
   if (!auth) return studioError("unavailable");
@@ -228,6 +241,18 @@ async function handlePost(request: Request, params: Promise<{ conversationId: st
   lifetime.onFinally(releaseOnce);
   repository = studioRepository(turnSession.executor, turnSession.transaction);
 
+  // LISTEN before the headers go out: the client cancels only after it has
+  // them, so a Stop can never reach this turn before it is listening. Only the
+  // person who asked can stop it (the payload names them and the conversation).
+  const cancel = new AbortController();
+  try {
+    await lifetime.work(() => turnSession.listenForCancel({ turnId, actorId: membership.userId }, () => cancel.abort()));
+  } catch {
+    // The turn still runs; Stop falls back to the client's honest re-check.
+    console.error("[api/studio/messages] failed", { category: "cancel_listen_failed" });
+  }
+  const turnBudget = cancellableBudget(deadline.work, cancel.signal);
+
   let briefing: Awaited<ReturnType<typeof buildStudioBriefing>>;
   try {
     briefing = await lifetime.work(() => buildStudioBriefing({ membership, locale, locationId: effectiveLocationId }));
@@ -246,7 +271,7 @@ async function handlePost(request: Request, params: Promise<{ conversationId: st
       const turn = async () => {
       let terminalSent = false;
       let firstEventMs: number | null = null;
-      let outcome: "answered" | "persisted" | "failed" = "failed";
+      let outcome: "answered" | "persisted" | "stopped" | "failed" = "failed";
       let failureCode: StudioErrorCode | undefined;
       const emit = (event: StudioStreamEvent): void => {
         if (closed) return;
@@ -284,10 +309,11 @@ async function handlePost(request: Request, params: Promise<{ conversationId: st
             if (missing.length) await lifetime.work(() => loadEvidence(missing));
             return refs.map((ref) => evidenceCache.get(evidenceKey(ref))).filter((context): context is StudioEvidenceContext => Boolean(context));
           },
-          llm: studioTurnLlm(deadline.work),
-          executionBudget: deadline.work,
+          llm: studioTurnLlm(turnBudget),
+          executionBudget: turnBudget,
+          cancelSignal: cancel.signal,
           liveAssistant: input => runLiveAssistant({ ...input,
-            executionBudget: deadline.work,
+            executionBudget: turnBudget,
             persistence: studioDraftPersistence(turnSession, deadline),
             deferUsageSettlement: work => lifetime.completeWith(work),
           }),
@@ -298,8 +324,9 @@ async function handlePost(request: Request, params: Promise<{ conversationId: st
           model: studioModel(),
         });
 
-        outcome = result.ok ? "answered" : result.persisted ? "persisted" : "failed";
-        if (!result.ok && !result.persisted) failureCode = result.code;
+        const stopped = !result.ok && "stopped" in result;
+        outcome = stopped ? "stopped" : result.ok ? "answered" : result.persisted ? "persisted" : "failed";
+        if (!result.ok && !("stopped" in result) && !result.persisted) failureCode = result.code;
 
         if (result.ok || result.persisted) {
           await withExecutionBudget(deadline.finalization, () => recordNeonEvent({
@@ -315,14 +342,21 @@ async function handlePost(request: Request, params: Promise<{ conversationId: st
             // Enumerated values only: never the text, answer or evidence labels.
             payload: {
               surface: "studio",
-              intent: result.intent ?? null,
+              intent: "stopped" in result ? null : result.intent ?? null,
               artifact: result.ok ? Boolean(result.artifact) : false,
               turn: result.turn ?? "chat",
+              ...(stopped ? { stopped: true } : {}),
             },
           }, turnSession.executor));
         }
 
-        if (!result.ok && !result.persisted) {
+        if (!result.ok && "stopped" in result) {
+          // Stopped before anything (or the notice) could be stored.
+          if (!result.persisted) {
+            emit({ type: "stopped" });
+            emit({ type: "done" });
+          }
+        } else if (!result.ok && !result.persisted) {
           // Nothing was written (a race with archive, a vanished conversation,
           // a second turn); the stream still ends in the documented pair.
           emit({ type: "error", code: result.code, message: studioErrorMessage(locale, result.code), retryable: isRetryableStudioError(result.code) });
@@ -343,6 +377,7 @@ async function handlePost(request: Request, params: Promise<{ conversationId: st
           firstEventMs: firstEventMs === null ? null : Math.round(firstEventMs),
           completionMs: Math.round(performance.now() - startedAt),
           disconnected: clientGone,
+          stopped: cancel.signal.aborted,
           ...(failureCode ? { code: failureCode } : {}),
         });
       }
@@ -352,8 +387,9 @@ async function handlePost(request: Request, params: Promise<{ conversationId: st
       return completion;
     },
     cancel() {
-      // Disconnect stops delivery, not the durable turn. Its finally paths own
-      // the lock until model work and message persistence have settled.
+      // Disconnect stops delivery, not the durable turn (a dropped connection
+      // is not a Stop). Only `POST …/messages/cancel` ends the work. The finally
+      // paths own the lock until model work and message persistence settle.
       clientGone = true;
       closed = true;
     },

@@ -207,6 +207,8 @@ export type StudioSendMessageRequest = {
   documentVersionIds?: string[]
   /** Approved search briefs attached to this turn (≤3). */
   searchBriefIds?: string[]
+  /** A fresh UUID naming this turn, so Stop can end it on the server. */
+  turnId?: string
 }
 
 export const studioStreamStages = ["reading", "thinking", "drafting", "finishing"] as const
@@ -235,6 +237,8 @@ export type StudioErrorCode = (typeof studioErrorCodes)[number]
  * text part; a client must still treat the final `message` as authoritative.
  * A failure after the user message was accepted ends with `message` (a stored
  * assistant warning) and `done`; a failure before that is a JSON HTTP error.
+ * A stopped turn ends with `message` (a stored "stopped" notice) and `done`,
+ * or with `stopped` and `done` when nothing was stored.
  */
 export type StudioStreamEvent =
   | { type: "status"; stage: StudioStreamStage }
@@ -242,6 +246,8 @@ export type StudioStreamEvent =
   | { type: "delta"; text: string }
   | { type: "message"; message: StudioMessage; conversation: StudioConversation }
   | { type: "error"; code: StudioErrorCode; message: string; retryable: boolean }
+  /** The owner stopped the turn before anything for it was stored. */
+  | { type: "stopped" }
   | { type: "done" }
 
 export type StudioStreamStageEvent = Extract<StudioStreamEvent, { type: "status" }>
