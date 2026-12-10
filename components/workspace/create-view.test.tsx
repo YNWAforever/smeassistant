@@ -89,6 +89,14 @@ describe("Direct Fimmick tools", () => {
   });
 });
 
+it("offers manual writing to in-scope editors and keeps the photo handoff dedicated to captions", () => {
+  const label = copy.en.workspaceActions.create.writeMyOwnDraft;
+  expect(render({ role: "manager" }).textContent).toContain(label);
+  expect(render({ role: "manager", inScope: false }).textContent).not.toContain(label);
+  expect(render({ role: "viewer" }).textContent).not.toContain(label);
+  expect(render({ captionPhotoId: "photo-1" }).textContent).not.toContain(label);
+});
+
 describe("CreateView goal ordering", () => {
   it("leads with Instagram captions, reviews and FAQs for a general shop", () => {
     const titles = cardTitles(render());
