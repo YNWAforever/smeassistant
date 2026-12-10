@@ -80,9 +80,6 @@ export function StudioMessageThread({
     height?: number
   } | null>(null)
   const conversation = conversationId ?? messages[0]?.conversationId ?? null
-  // The optimistic turn the thread last saw. A new one means the owner just
-  // sent a message, and their own message always brings them to the bottom.
-  const lastSent = useRef<string | null>(null)
   const [showJump, setShowJump] = useState(false)
 
   function distanceFromBottom(node: HTMLElement) {
@@ -127,10 +124,10 @@ export function StudioMessageThread({
     const sameConversation = before?.conversation === conversation
     const prepended = sameConversation && before?.firstId !== undefined
       && messages.findIndex((message) => message.id === before.firstId) > 0
-    const justSent = optimisticUser !== null && optimisticUser.id !== lastSent.current
-    if (optimisticUser) lastSent.current = optimisticUser.id
     const heightBefore = node.scrollHeight
-    if (!before || !sameConversation || justSent || (before.atBottom && !prepended)) {
+    // Sending from history keeps the reading position (acceptance contract);
+    // the jump button below is the way back to the new turn.
+    if (!before || !sameConversation || (before.atBottom && !prepended)) {
       node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight)
     } else if (before.anchor && node.contains(before.anchor)) {
       const top = node.getBoundingClientRect().top + node.clientTop

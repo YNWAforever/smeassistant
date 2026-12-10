@@ -86,13 +86,19 @@ describe("StudioMessageThread reading position", () => {
     rerender(<StudioMessageThread {...base} conversationId="other-chat" />)
     expect(thread.scrollTop).toBe(140)
   })
-  it("always brings the owner to the bottom when they send, even after scrolling up", () => {
+  it("follows a send from the bottom, but keeps a reader's position and offers a jump when they send from history", () => {
+    const atBottom = render(<StudioMessageThread {...base} />)
+    const bottom = screen.getByRole("log")
+    atBottom.rerender(<StudioMessageThread {...base} optimisticUser={message(6)} streaming pending={{ stage: "thinking", text: "Hi" }} />)
+    expect(bottom.scrollTop).toBe(342)
+    atBottom.unmount()
+
     const { rerender } = render(<StudioMessageThread {...base} />)
     const thread = screen.getByRole("log")
     scroll(thread, 20)
-    rerender(<StudioMessageThread {...base} optimisticUser={message(6)} />)
-    expect(thread.scrollTop).toBe(240)
     rerender(<StudioMessageThread {...base} optimisticUser={message(6)} streaming pending={{ stage: "thinking", text: "Hi" }} />)
+    expect(thread.scrollTop).toBe(20)
+    fireEvent.click(screen.getByRole("button", { name: t.thread.jumpToLatest }))
     expect(thread.scrollTop).toBe(342)
   })
   it("keeps following when layout drift leaves the reader a few pixels short of the bottom", () => {
