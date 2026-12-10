@@ -452,6 +452,8 @@ export function parseStudioStreamEvent(raw: string): StudioStreamEvent | null {
       return typeof parsed.message === "string" && typeof parsed.retryable === "boolean"
         ? { type: "error", code: normaliseStudioErrorCode(parsed.code), message: parsed.message, retryable: parsed.retryable }
         : null
+    case "stopped":
+      return { type: "stopped" }
     case "done":
       return { type: "done" }
     default:
@@ -462,6 +464,7 @@ export function parseStudioStreamEvent(raw: string): StudioStreamEvent | null {
 type SseOutcome =
   | { kind: "done" }
   | { kind: "ended" }
+  | { kind: "stopped" }
   | { kind: "error"; code: StudioErrorCode; message: string }
 
 async function consumeStudioSse(
@@ -487,6 +490,7 @@ async function consumeStudioSse(
       return { kind: "done" }
     }
     if (event.type === "error") return { kind: "error", code: event.code, message: event.message }
+    if (event.type === "stopped") return { kind: "stopped" }
     return null
   }
 
@@ -530,7 +534,13 @@ export async function streamStudioMessage(
   workspaceId: string,
   conversationId: string,
   body: StudioSendMessageRequest,
-  handlers: { signal?: AbortSignal; onEvent?: (event: StudioStreamEvent) => void; locale?: PrototypeLocale } = {},
+  handlers: {
+    signal?: AbortSignal
+    onEvent?: (event: StudioStreamEvent) => void
+    /** The turn holds the lock and listens for Stop: a cancel can now reach it. */
+    onAccepted?: () => void
+    locale?: PrototypeLocale
+  } = {},
 ): Promise<StudioStreamResult> {
   if (isOffline()) return { ok: false, status: 0, code: "network", error: "offline" }
   let response: Response
@@ -547,6 +557,7 @@ export async function streamStudioMessage(
         ...(body.locationId ? { locationId: body.locationId } : {}),
         ...(body.documentVersionIds?.length ? { documentVersionIds: body.documentVersionIds } : {}),
         ...(body.searchBriefIds?.length ? { searchBriefIds: body.searchBriefIds } : {}),
+        ...(body.turnId ? { turnId: body.turnId } : {}),
       }),
       ...(handlers.signal ? { signal: handlers.signal } : {}),
     })
@@ -562,15 +573,47 @@ export async function streamStudioMessage(
     return failure
   }
   if (!response.body) return { ok: false, status: response.status, code: "stream", error: "stream_unavailable" }
+  try { handlers.onAccepted?.() } catch { /* the caller's bookkeeping must not break the stream */ }
 
   try {
     const outcome = await consumeStudioSse(response.body, handlers.onEvent)
     if (outcome.kind === "done") return { ok: true }
+    if (outcome.kind === "stopped") return { ok: false, status: response.status, code: "aborted", error: "stopped" }
     if (outcome.kind === "error") return { ok: false, status: response.status, code: outcome.code, error: outcome.message }
     return { ok: false, status: response.status, code: "stream", error: "stream_ended" }
   } catch (error) {
     if (isAbortError(error) || handlers.signal?.aborted) return { ok: false, status: 0, code: "aborted", error: "aborted" }
     return { ok: false, status: 0, code: "stream", error: "stream_failed" }
+  }
+}
+
+/**
+ * Stop a running turn on the server (any instance). `ended`: no turn is
+ * running any more, so the thread shows what was saved; `pending`: the turn
+ * was signalled and is still closing. A failure means the stop may not have
+ * reached it, and the caller falls back to re-checking.
+ */
+export async function cancelStudioTurn(
+  workspaceId: string,
+  conversationId: string,
+  turnId: string,
+): Promise<StudioClientResult<{ status: "ended" | "pending" }>> {
+  const result = await request<{ status?: unknown }>(`/api/studio/conversations/${encodeURIComponent(conversationId)}/messages/cancel`, {
+    method: "POST",
+    body: { workspaceId, turnId },
+  })
+  if (!result.ok) return result
+  const status = result.data.status
+  if (status !== "ended" && status !== "pending") return { ok: false, status: 200, code: "unavailable", error: "invalid_response" }
+  return { ok: true, data: { status } }
+}
+
+/** A fresh turn id, or none where the browser cannot make one (Stop then falls back). */
+export function newStudioTurnId(): string | undefined {
+  try {
+    return globalThis.crypto?.randomUUID?.()
+  } catch {
+    return undefined
   }
 }
 

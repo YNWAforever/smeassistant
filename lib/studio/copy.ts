@@ -106,6 +106,8 @@ export type StudioCopy = {
     checkResponse: string
     responsePending: string
     stoppedPending: string
+    stopping: string
+    stoppedNotSaved: string
     ambiguousRecovery: string
     historyLoadFailed: string
   }
@@ -167,6 +169,7 @@ export type StudioCopy = {
     needsFacts: string
     noDraftTarget: string
     failed: string
+    stopped: string
   }
 }
 
@@ -314,6 +317,8 @@ const en: StudioCopy = {
     checkResponse: "Check response",
     responsePending: "The response may still be finishing. Check its status without sending your message again.",
     stoppedPending: "Stopped. Kinnso may still finish this reply in the background. If it does, it will appear here.",
+    stopping: "Stopping this reply…",
+    stoppedNotSaved: "Stopped before your message was saved. It is back in the message box.",
     ambiguousRecovery: "We couldn’t confirm that your message was sent. Another tab or a teammate may have sent the same question. Your draft is still here. Check the conversation before sending again.",
     historyLoadFailed: "The answer is saved, but the earlier messages between turns could not be loaded. Choose Check response to try again.",
   },
@@ -358,6 +363,7 @@ const en: StudioCopy = {
     needsFacts: "I still need these confirmed details before drafting: {facts}.",
     noDraftTarget: "I could not match that request to an open action, so there is nothing safe to draft from yet.",
     failed: "I could not answer that turn. Nothing was approved, exported or published.",
+    stopped: "You stopped this reply before Kinnso finished. Nothing was approved, exported or published.",
   },
 }
 
@@ -497,6 +503,8 @@ const zhHK: StudioCopy = {
     checkResponse: "查看回答",
     responsePending: "回答可能仍在處理中。你可以查看最新狀態，不用再次傳送訊息。",
     stoppedPending: "已停止。Kinnso 可能仍會喺背景完成呢個回答，完成後會喺度顯示。",
+    stopping: "正在停止呢個回答…",
+    stoppedNotSaved: "你嘅訊息未儲存就已經停止，內容已放返入輸入框。",
     ambiguousRecovery: "呢句可能已經喺另一個分頁或者由同事傳送過，所以未能確認今次係咪你嘅訊息。你嘅草稿已保留，請檢查對話再決定係咪再傳送。",
     historyLoadFailed: "答案已經儲存，但中間嘅訊息暫時載入唔到。請揀「查看回答」再試。",
   },
@@ -541,6 +549,7 @@ const zhHK: StudioCopy = {
     needsFacts: "起草前仍需要你確認以下資料：{facts}。",
     noDraftTarget: "未能把這項要求對應到未完成行動，暫時沒有可安全起草的基礎。",
     failed: "這一輪未能回答，沒有核准、匯出或發佈任何內容。",
+    stopped: "你在 Kinnso 完成前停止了這個回答，沒有確認、匯出或發佈任何內容。",
   },
 }
 
@@ -680,6 +689,8 @@ const zhTW: StudioCopy = {
     checkResponse: "查看回答",
     responsePending: "回答可能仍在處理中。你可以查看最新狀態，不用再次傳送訊息。",
     stoppedPending: "已停止。Kinnso 可能仍會在背景完成這個回答，完成後會顯示在這裡。",
+    stopping: "正在停止這個回答…",
+    stoppedNotSaved: "你的訊息尚未儲存就已停止，內容已放回輸入框。",
     ambiguousRecovery: "無法確認這次傳送是否成功。其他分頁或團隊成員也可能送出相同的問題。草稿已保留，請先查看對話紀錄再決定是否重送。",
     historyLoadFailed: "答案已儲存，但中間的訊息暫時無法載入。請選擇「查看回答」再試。",
   },
@@ -724,6 +735,7 @@ const zhTW: StudioCopy = {
     needsFacts: "起草前仍需要你確認以下資料：{facts}。",
     noDraftTarget: "未能把這項要求對應到未完成行動，暫時沒有可安全起草的基礎。",
     failed: "這一輪未能回答，沒有核准、匯出或發布任何內容。",
+    stopped: "你在 Kinnso 完成前停止了這個回答，沒有確認、匯出或發布任何內容。",
   },
 }
 

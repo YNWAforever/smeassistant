@@ -268,7 +268,7 @@ it("creates a conversation lazily on the first starter and streams the answer", 
     fireEvent.click(screen.getByRole("button", { name: chips[0]!.label }))
     await waitFor(() => expect(screen.getByText("Start with the unanswered reviews.")).toBeInTheDocument())
     const posted = messagesPostCall()
-    expect(posted.body).toEqual({ workspaceId: WORKSPACE_ID, text: chips[0]!.message })
+    expect(posted.body).toEqual({ workspaceId: WORKSPACE_ID, text: chips[0]!.message, turnId: expect.any(String) })
     // The server-authorised evidence is rendered next to the answer.
     expect(screen.getByText("Google Business Profile")).toBeInTheDocument()
     expect(screen.getByText("17 Oct 2026")).toBeInTheDocument()
@@ -480,7 +480,12 @@ describe("StudioView ??honest failures", () => {
   it("stops a running turn without inventing an answer", async () => {
     const stream = controlledSse()
     let requestSignal: AbortSignal | null = null
+    let cancelBody: Record<string, unknown> | null = null
     installFetch((url, init) => {
+      if (url.endsWith("/messages/cancel")) {
+        cancelBody = JSON.parse(String(init.body)) as Record<string, unknown>
+        return jsonResponse({ status: "ended" })
+      }
       if (url.includes("/messages")) {
         requestSignal = init.signal ?? null
         init.signal?.addEventListener("abort", () => stream.failAbort())
@@ -497,14 +502,115 @@ describe("StudioView ??honest failures", () => {
     await waitFor(() => expect(requestSignal?.aborted).toBe(true))
     await waitFor(() => expect(screen.getByRole("button", { name: t.composer.send })).toBeInTheDocument())
     expect(screen.queryByRole("button", { name: t.composer.stop })).not.toBeInTheDocument()
+    // The server was asked to stop exactly this turn, by the id the send carried.
+    const sent = messagesPostCall().body
+    expect(sent.turnId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    expect(cancelBody).toEqual({ workspaceId: WORKSPACE_ID, turnId: sent.turnId })
     // Reconciliation proved the turn was not stored, so the text is back.
     await waitFor(() => expect(composer().value).toBe("What should I do first?"))
+    expect(await screen.findByText(t.message.stoppedNotSaved)).toBeInTheDocument()
+    expect(screen.queryByText(t.message.stoppedPending)).toBeNull()
   })
 
-  it("tells the owner a stopped reply may still finish, then shows it without a reload", async () => {
+  it("shows the stored stopped notice once the server confirms the turn ended", async () => {
+    const stream = controlledSse()
+    const cancelled = vi.fn()
+    installFetch((url, init) => {
+      if (url.endsWith("/messages/cancel")) {
+        cancelled()
+        return jsonResponse({ status: "ended" })
+      }
+      if (init.method === "POST" && url.includes("/messages")) {
+        init.signal?.addEventListener("abort", () => stream.failAbort())
+        stream.push({ type: "user", message: userMessage(1, "Explain coverage") })
+        stream.push({ type: "delta", text: "Partial words that must not stay" })
+        return stream.response
+      }
+      if (init.method === "GET" && url.startsWith(`/api/studio/conversations/${conversationA.id}`)) {
+        return jsonResponse({ conversation: conversationA, messages: [userMessage(1, "Explain coverage"), assistantMessage(2, t.notices.stopped)], hasMore: false })
+      }
+      return jsonResponse({ error: "unavailable" }, 500)
+    })
+    render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id })} />)
+    fireEvent.change(composer(), { target: { value: "Explain coverage" } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    await screen.findByText("Partial words that must not stay")
+    fireEvent.click(screen.getByRole("button", { name: t.composer.stop }))
+    await screen.findByText(t.notices.stopped)
+    expect(cancelled).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText("Partial words that must not stay")).toBeNull()
+    expect(screen.queryByText(t.message.stoppedPending)).toBeNull()
+    expect(screen.queryByText(t.message.stopping)).toBeNull()
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("says the reply is stopping while a signalled turn closes, then shows its notice", async () => {
     const stream = controlledSse()
     let reads = 0
     installFetch((url, init) => {
+      if (url.endsWith("/messages/cancel")) return jsonResponse({ status: "pending" }, 202)
+      if (init.method === "POST" && url.includes("/messages")) {
+        init.signal?.addEventListener("abort", () => stream.failAbort())
+        stream.push({ type: "user", message: userMessage(1, "Explain coverage") })
+        return stream.response
+      }
+      if (init.method === "GET" && url.startsWith(`/api/studio/conversations/${conversationA.id}`)) {
+        reads += 1
+        return jsonResponse({ conversation: conversationA, messages: [userMessage(1, "Explain coverage"), ...(reads > 1 ? [assistantMessage(2, t.notices.stopped)] : [])], hasMore: false })
+      }
+      return jsonResponse({ error: "unavailable" }, 500)
+    })
+    render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id })} />)
+    fireEvent.change(composer(), { target: { value: "Explain coverage" } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    await screen.findByRole("button", { name: t.composer.stop })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.stop }))
+    const notice = await screen.findByText(t.message.stopping)
+    expect(notice.closest('[role="status"]')).not.toBeNull()
+    expect(screen.queryByText(t.message.stoppedPending)).toBeNull()
+    await screen.findByText(t.notices.stopped, {}, { timeout: 4000 })
+    expect(screen.queryByText(t.message.stopping)).toBeNull()
+  })
+
+  it("delivers a Stop pressed before the turn is listening once the headers arrive", async () => {
+    const stream = controlledSse()
+    let accept!: () => void
+    let requestSignal: AbortSignal | null = null
+    const cancelled = vi.fn()
+    installFetch((url, init) => {
+      if (url.endsWith("/messages/cancel")) {
+        cancelled()
+        return jsonResponse({ status: "ended" })
+      }
+      if (init.method === "POST" && url.includes("/messages")) {
+        requestSignal = init.signal ?? null
+        init.signal?.addEventListener("abort", () => stream.failAbort())
+        return new Promise<Response>(resolve => { accept = () => resolve(stream.response) })
+      }
+      if (init.method === "GET") return jsonResponse({ conversation: conversationA, messages: [], hasMore: false })
+      return jsonResponse({ error: "unavailable" }, 500)
+    })
+    render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id })} />)
+    fireEvent.change(composer(), { target: { value: "Explain coverage" } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    await screen.findByRole("button", { name: t.composer.stop })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.stop }))
+    // The reply stops for the owner at once, but the request stays open until
+    // the server says the turn is listening; a cancel sent earlier could be lost.
+    expect(await screen.findByText(t.message.stopping)).toBeInTheDocument()
+    expect((requestSignal as AbortSignal | null)?.aborted).toBe(false)
+    expect(cancelled).not.toHaveBeenCalled()
+    await act(async () => { accept() })
+    await waitFor(() => expect(cancelled).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(requestSignal?.aborted).toBe(true))
+    await waitFor(() => expect(composer().value).toBe("Explain coverage"))
+  })
+
+  it("falls back to 'may still finish' when the stop cannot be delivered, then shows the reply without a reload", async () => {
+    const stream = controlledSse()
+    let reads = 0
+    installFetch((url, init) => {
+      if (url.endsWith("/messages/cancel")) return jsonResponse({ error: "unavailable" }, 503)
       if (init.method === "POST" && url.includes("/messages")) {
         init.signal?.addEventListener("abort", () => stream.failAbort())
         stream.push({ type: "user", message: userMessage(1, "Explain coverage") })
@@ -916,6 +1022,7 @@ describe("StudioView interrupted-stream navigation", () => {
     const recovery = new Promise<Response>(resolve => { finishRecovery = resolve })
     let recoveryStarted = false
     installFetch((url, init) => {
+      if (url.endsWith("/messages/cancel")) return jsonResponse({ status: "ended" })
       if (init.method === "POST" && url.includes("/messages")) {
         init.signal?.addEventListener("abort", () => stream.failAbort())
         return stream.response

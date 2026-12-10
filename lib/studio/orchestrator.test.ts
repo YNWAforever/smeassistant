@@ -5,6 +5,7 @@ import type { PrototypeLocale } from "@/lib/copy";
 import type { AssistantNextStep, EvidenceReference } from "@/lib/pocket-assistant/contracts";
 import type { StudioBriefing } from "./context";
 import type { StudioBriefingResult } from "./context";
+import { studioText } from "./copy";
 import type {
   StudioConversation,
   StudioMessage,
@@ -681,5 +682,115 @@ describe("runStudioTurn", () => {
       await runStudioTurn(baseInput(log, { llm, lock: async () => async () => { releases += 1; } }));
       expect(releases).toBe(1);
     }
+  });
+});
+
+describe("Stop (server-side cancel)", () => {
+  /** The route folds the cancel signal into the work budget; mirror that here. */
+  function cancellable() {
+    const cancel = new AbortController();
+    const executionBudget = { remainingMs: () => (cancel.signal.aborted ? 0 : 30_000), signal: cancel.signal };
+    return { cancel, overrides: { cancelSignal: cancel.signal, executionBudget } };
+  }
+
+  it("writes nothing and calls no model when stopped before the user's message is saved", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const { cancel, overrides } = cancellable();
+    const store = makeStore(log, { listMessages: async () => { cancel.abort(); return []; } });
+    let classified = false;
+    const llm = makeLlm(log);
+    llm.classify = async () => { classified = true; return { ok: false, code: "timeout" }; };
+    const result = await runStudioTurn(baseInput(log, { ...overrides, db: store, llm }));
+    expect(result).toEqual({ ok: false, stopped: true, persisted: false });
+    expect(log.appends).toHaveLength(0);
+    expect(classified).toBe(false);
+    expect(log.order).not.toContain("llm:answer");
+    expect(eventTypes(log)).not.toContain("done");
+  });
+
+  it("aborts the answer stream and stores a short stopped notice, never the partial or full answer", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const { cancel, overrides } = cancellable();
+    const llm = makeLlm(log);
+    let abortedWhileStreaming = false;
+    llm.answer = async (_messages, onDelta) => {
+      log.order.push("llm:answer");
+      onDelta?.("Half an ans");
+      // Stop arrives mid-stream; the provider budget aborts the transport.
+      cancel.abort();
+      abortedWhileStreaming = overrides.executionBudget.signal.aborted;
+      return { ok: false, code: "timeout", retryable: false, text: "Half an ans", usage: { inputTokens: 90, outputTokens: 3 } };
+    };
+    const result = await runStudioTurn(baseInput(log, { ...overrides, llm }));
+    expect(abortedWhileStreaming).toBe(true);
+    expect(result).toEqual({ ok: false, stopped: true, persisted: true, turn: "chat" });
+    const assistant = log.appends.filter(message => message.role === "assistant");
+    expect(assistant).toHaveLength(1);
+    expect(assistant[0].content).toBe(studioText("en").notices.stopped);
+    expect(assistant[0].content).not.toContain("Half an ans");
+    expect(assistant[0].parts).toEqual([{ kind: "text", text: studioText("en").notices.stopped }]);
+    // Tokens already used are recorded; nothing further is spent.
+    expect(assistant[0].usage).toEqual({ inputTokens: 90, outputTokens: 3, costUsd: 0.000123 });
+    expect(eventTypes(log).slice(-2)).toEqual(["message", "done"]);
+  });
+
+  it("stores the stopped notice instead of an answer that finished as the stop arrived", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const { cancel, overrides } = cancellable();
+    const llm = makeLlm(log);
+    llm.answer = async () => {
+      cancel.abort();
+      return { ok: true, streamed: true, result: { text: "A complete answer", usage: { inputTokens: 100, outputTokens: 40 } } };
+    };
+    const result = await runStudioTurn(baseInput(log, { ...overrides, llm }));
+    expect(result).toMatchObject({ ok: false, stopped: true, persisted: true });
+    expect(log.appends.map(message => message.content)).not.toContain("A complete answer");
+  });
+
+  it("does not run the answer when stopped during classification", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const { cancel, overrides } = cancellable();
+    const llm = makeLlm(log);
+    let attempts = 0;
+    llm.classify = async () => { attempts += 1; cancel.abort(); return { ok: false, code: "timeout" }; };
+    const result = await runStudioTurn(baseInput(log, { ...overrides, llm }));
+    expect(attempts).toBe(1);
+    expect(log.order).not.toContain("llm:answer");
+    expect(result).toEqual({ ok: false, stopped: true, persisted: true, turn: "chat" });
+    expect(log.appends.map(message => message.role)).toEqual(["user", "assistant"]);
+  });
+
+  it("records the stop instead of a live draft's answer or artifact", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const { cancel, overrides } = cancellable();
+    const llm = makeLlm(log, { classification: { intent: "draft", intentId: "draft_review_reply", actionId: ACTION_ID } });
+    let draftBudgetAborted = false;
+    const result = await runStudioTurn(baseInput(log, { ...overrides, llm,
+      liveAssistant: async input => {
+        cancel.abort();
+        draftBudgetAborted = input.executionBudget!.signal.aborted;
+        return liveRun({ output: { type: "review_reply", artifactId: "art_1", version: 1, title: "Draft", body: "Draft body", acceptanceCriteria: [] }, draftRunId: "run-1" });
+      },
+    }));
+    expect(draftBudgetAborted).toBe(true);
+    expect(result).toEqual({ ok: false, stopped: true, persisted: true, turn: "draft" });
+    const assistant = log.appends.find(message => message.role === "assistant")!;
+    expect(assistant.parts.some(part => part.kind === "artifact")).toBe(false);
+    expect(assistant.content).toBe(studioText("en").notices.stopped);
+  });
+
+  it("reports an unstored stop honestly when the notice cannot be written", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const { cancel, overrides } = cancellable();
+    const base = makeStore(log);
+    const store = makeStore(log, { appendMessage: async args => {
+      if (args.role === "assistant") throw new Error("db down");
+      return base.appendMessage(args);
+    } });
+    const llm = makeLlm(log);
+    llm.answer = async () => { cancel.abort(); return { ok: false, code: "timeout", retryable: false }; };
+    const result = await runStudioTurn(baseInput(log, { ...overrides, db: store, llm }));
+    expect(result).toEqual({ ok: false, stopped: true, persisted: false, turn: "chat" });
+    expect(eventTypes(log)).not.toContain("message");
   });
 });

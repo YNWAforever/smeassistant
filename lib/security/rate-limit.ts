@@ -37,6 +37,7 @@ export type RateLimitScope =
   | "studio_import_bulk"
   | "studio_share"
   | "studio_export"
+  | "studio_cancel"
   | "preview_draft"
   | "rescan"
   | "brand_update"
@@ -157,6 +158,10 @@ export const RATE_LIMITS: Record<RateLimitScope, { limit: number; windowSeconds:
   studio_share: { limit: 60, windowSeconds: 60 * 60 },
   // Transcript export (P3): read-only, owner or shared member.
   studio_export: { limit: 20, windowSeconds: 60 * 60 },
+  // POST /api/studio/conversations/[id]/messages/cancel (Stop): costs no model
+  // call, one NOTIFY and a short lock poll. Twice the turn limit, so every turn
+  // can be stopped and retried; a runaway guard, not an abuse boundary.
+  studio_cancel: { limit: 120, windowSeconds: 60 * 60 },
   // POST /api/start/[slug]/preview (P4.5): unsaved review-reply preview drafts, 5 a day per source IP, fail-closed.
   preview_draft: { limit: 5, windowSeconds: 60 * 60 * 24 },
   // POST /api/workspaces/[id]/rescan (CLAUDE.md §3.2.3, Phase 6): keyed on the
