@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Membership } from "@/lib/auth";
 import { localized, type FactType } from "@/lib/domain";
 import type { SignalRows } from "@/lib/assistant/signals";
@@ -247,6 +247,33 @@ describe("buildStudioBriefing", () => {
     expect(result.contextSummary.openActions).toHaveLength(8);
     expect(result.contextSummary.pendingInputs).toBe(8);
   });
+
+  it("gives the model the action page's questions instead of internal input keys", async () => {
+    const faq = action({ id: "faq-action", templateKey: "visibility-content", missingInputs: ["owner_fact_1", "owner_fact_2", "owner_fact_3"] })
+    const loadActionInputQuestions = vi.fn(async () => new Map([["faq-action", [
+      { key: "owner_fact_1" as const, question: text("What is your contact phone number?"), brandFactKey: "phone" },
+      { key: "owner_fact_2" as const, question: text("How should a customer book or contact you?"), brandFactKey: "booking_contact" },
+      { key: "owner_fact_3" as const, question: text("What should a customer know before visiting?"), brandFactKey: null },
+    ]]]))
+    const result = await buildStudioBriefing(input({ deps: deps({ getHomeBrief: async () => homeBrief({ openActions: [faq, action()], openActionCount: 2 }), loadActionInputQuestions }) }))
+    expect(loadActionInputQuestions).toHaveBeenCalledWith(WORKSPACE_ID, ["faq-action"])
+    expect(result.briefing.openActions[0].missingInputQuestions).toEqual([
+      "What is your contact phone number?",
+      "How should a customer book or contact you?",
+      "What should a customer know before visiting?",
+    ])
+    expect(result.systemBriefing).toContain('needs the owner to answer: "What is your contact phone number?"')
+    expect(result.systemBriefing).not.toContain("owner_fact")
+    expect(result.systemBriefing).not.toContain("brand_voice")
+  })
+
+  it("falls back to readable input labels when the questions cannot be loaded", async () => {
+    const faq = action({ id: "faq-action", missingInputs: ["owner_fact_1"] })
+    const result = await buildStudioBriefing(input({ deps: deps({ getHomeBrief: async () => homeBrief({ openActions: [faq], openActionCount: 1 }), loadActionInputQuestions: async () => { throw new Error("db down") } }) }))
+    expect(result.briefing.openActions[0].missingInputQuestions).toHaveLength(1)
+    expect(result.briefing.openActions[0].missingInputQuestions[0]).not.toBe("owner_fact_1")
+    expect(result.systemBriefing).not.toContain("owner_fact")
+  })
 
   it("filters waiting versions by the manager's location scope", async () => {
     const scoped: Membership = { ...membership, role: "manager", locationScope: [LOCATION_ID] };

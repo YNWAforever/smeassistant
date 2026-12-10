@@ -1,7 +1,7 @@
 "use client"
 
-import { LoaderCircle, TriangleAlert } from "lucide-react"
-import { useLayoutEffect, useRef, type ReactNode } from "react"
+import { ArrowDown, Info, LoaderCircle, TriangleAlert } from "lucide-react"
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
 import type { PrototypeLocale } from "@/lib/copy"
@@ -10,11 +10,20 @@ import type { StudioMessage, StudioStreamStage } from "@/lib/studio/types"
 
 import { StudioMessageBubble } from "./message-bubble"
 
+/**
+ * How far from the bottom still counts as "at the bottom". A few pixels of
+ * layout drift (a status line, a resized composer, font metrics) must not stop
+ * the thread from following the reply the owner is waiting for.
+ */
+export const STUDIO_FOLLOW_TOLERANCE_PX = 48
+
 export type StudioThreadError = {
   code: string
   message: string
   retryable: boolean
   retryLabel?: string
+  /** A neutral notice (the owner stopped a reply) rather than a failure. */
+  tone?: "notice"
 }
 
 /**
@@ -68,8 +77,17 @@ export function StudioMessageThread({
     anchor: HTMLElement | null
     offset: number
     atBottom: boolean
+    height?: number
   } | null>(null)
   const conversation = conversationId ?? messages[0]?.conversationId ?? null
+  // The optimistic turn the thread last saw. A new one means the owner just
+  // sent a message, and their own message always brings them to the bottom.
+  const lastSent = useRef<string | null>(null)
+  const [showJump, setShowJump] = useState(false)
+
+  function distanceFromBottom(node: HTMLElement) {
+    return node.scrollHeight - node.clientHeight - node.scrollTop
+  }
 
   function rememberPosition() {
     const node = thread.current
@@ -78,17 +96,30 @@ export function StudioMessageThread({
     const anchor = Array.from(node.querySelectorAll<HTMLElement>(".studio-messages > li"))
       .find((row) => row.getBoundingClientRect().bottom > top) ?? null
     position.current = {
+      height: position.current?.height,
       conversation,
       firstId: messages[0]?.id,
       anchor,
       offset: anchor ? anchor.getBoundingClientRect().top - top : 0,
-      // Allow only rounding error, not a whole message, when deciding to follow.
-      atBottom: node.scrollHeight - node.clientHeight - node.scrollTop <= 2,
+      // Tolerate layout drift, but not a whole message, when deciding to follow.
+      atBottom: distanceFromBottom(node) <= STUDIO_FOLLOW_TOLERANCE_PX,
     }
+    if (position.current.atBottom) setShowJump(false)
+  }
+
+  function jumpToLatest() {
+    const node = thread.current
+    if (!node) return
+    node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight)
+    rememberPosition()
+    setShowJump(false)
   }
 
   // The previous committed layout (updated on reader scroll) is the before
   // snapshot. Measure the new layout before paint, including token-only updates.
+  // Deliberately runs after every commit; showing the jump button settles in
+  // one extra render because setting it to true again is a no-op.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     const node = thread.current
     if (!node) return
@@ -96,7 +127,10 @@ export function StudioMessageThread({
     const sameConversation = before?.conversation === conversation
     const prepended = sameConversation && before?.firstId !== undefined
       && messages.findIndex((message) => message.id === before.firstId) > 0
-    if (!before || !sameConversation || (before.atBottom && !prepended)) {
+    const justSent = optimisticUser !== null && optimisticUser.id !== lastSent.current
+    if (optimisticUser) lastSent.current = optimisticUser.id
+    const heightBefore = node.scrollHeight
+    if (!before || !sameConversation || justSent || (before.atBottom && !prepended)) {
       node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight)
     } else if (before.anchor && node.contains(before.anchor)) {
       const top = node.getBoundingClientRect().top + node.clientTop
@@ -109,7 +143,25 @@ export function StudioMessageThread({
       earlierHadFocus.current = false
     }
     rememberPosition()
+    // New content arrived below a reader who scrolled up: offer a way back.
+    if (sameConversation && !prepended && position.current && !position.current.atBottom
+      && (streaming || pending !== null || heightBefore > (before?.height ?? heightBefore))) {
+      setShowJump(true)
+    }
+    if (position.current) position.current.height = node.scrollHeight
   })
+
+  // The thread can change size without a render (the composer grows, the
+  // window rotates). Stay pinned to the bottom when the reader was there.
+  useEffect(() => {
+    const node = thread.current
+    if (!node || typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(() => {
+      if (position.current?.atBottom) node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight)
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
 
   const stageLabel = pending?.stage ? t.status[pending.stage] : t.status.reading
   const showEmpty = messages.length === 0 && !optimisticUser && !pending && !streaming
@@ -178,9 +230,17 @@ export function StudioMessageThread({
         </ol>
         <div className="studio-thread-end" aria-hidden="true" />
       </div>
+      {showJump && (
+        <div className="studio-jump">
+          <Button type="button" size="sm" variant="outline" onClick={jumpToLatest}>
+            <ArrowDown aria-hidden="true" />
+            {t.thread.jumpToLatest}
+          </Button>
+        </div>
+      )}
       {error && (
-        <div className="studio-error-banner" role="alert">
-          <TriangleAlert aria-hidden="true" />
+        <div className={error.tone === "notice" ? "studio-error-banner studio-notice-banner" : "studio-error-banner"} role={error.tone === "notice" ? "status" : "alert"}>
+          {error.tone === "notice" ? <Info aria-hidden="true" /> : <TriangleAlert aria-hidden="true" />}
           <div>
             <p>{error.message}</p>
             {error.retryable && (

@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import {
   isAssistantIntentId,
   nextStepKinds,
+  START_TASK_OBJECTIVE_MAX,
   type AssistantCarouselSlide,
   type AssistantIntentId,
   type AssistantNextStep,
@@ -435,6 +436,8 @@ function parseNextStep(value: unknown): AssistantNextStep | null {
   const step: AssistantNextStep = { kind: record.kind as AssistantNextStep["kind"] };
   if (typeof record.actionId === "string") step.actionId = record.actionId;
   if (typeof record.versionId === "string") step.versionId = record.versionId;
+  if (typeof record.templateKey === "string") step.templateKey = record.templateKey;
+  if (typeof record.objective === "string") step.objective = record.objective.slice(0, START_TASK_OBJECTIVE_MAX);
   return step;
 }
 

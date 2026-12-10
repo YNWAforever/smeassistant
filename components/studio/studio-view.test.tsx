@@ -500,6 +500,39 @@ describe("StudioView ??honest failures", () => {
     // Reconciliation proved the turn was not stored, so the text is back.
     await waitFor(() => expect(composer().value).toBe("What should I do first?"))
   })
+
+  it("tells the owner a stopped reply may still finish, then shows it without a reload", async () => {
+    const stream = controlledSse()
+    let reads = 0
+    installFetch((url, init) => {
+      if (init.method === "POST" && url.includes("/messages")) {
+        init.signal?.addEventListener("abort", () => stream.failAbort())
+        stream.push({ type: "user", message: userMessage(1, "Explain coverage") })
+        return stream.response
+      }
+      if (init.method === "GET" && url.startsWith(`/api/studio/conversations/${conversationA.id}`)) {
+        reads += 1
+        // The server keeps the durable turn: the reply is saved after the stop.
+        return jsonResponse({ conversation: conversationA, messages: [userMessage(1, "Explain coverage"), ...(reads > 1 ? [assistantMessage(2, "Finished after the stop.")] : [])], hasMore: false })
+      }
+      return jsonResponse({ error: "unavailable" }, 500)
+    })
+    render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id })} />)
+    fireEvent.change(composer(), { target: { value: "Explain coverage" } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    await screen.findByRole("button", { name: t.composer.stop })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.stop }))
+    // A neutral status, not an error alert.
+    const notice = await screen.findByText(t.message.stoppedPending)
+    expect(notice.closest('[role="status"]')).not.toBeNull()
+    expect(screen.queryByRole("alert")).toBeNull()
+    // The owner can keep typing while the background re-check runs.
+    fireEvent.change(composer(), { target: { value: "Next question" } })
+    await screen.findByText("Finished after the stop.", {}, { timeout: 4000 })
+    expect(screen.queryByText(t.message.stoppedPending)).toBeNull()
+    expect(composer()).not.toBeDisabled()
+    expect(composer().value).toBe("Next question")
+  })
 })
 
 describe("StudioView recovery operations", () => {

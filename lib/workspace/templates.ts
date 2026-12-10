@@ -494,6 +494,14 @@ export function isOfferTemplate(template: Pick<WorkflowDefinition, "inputs">): b
   return template.inputs.some((input) => input.key === "offer_id");
 }
 
+/**
+ * Templates an owner may start from a goal (Actions › New, and Ask Kinnso's
+ * "Make this a task" step): each has an agent and none needs a confirmed offer.
+ */
+export function goalTemplateKeys(): TemplateKey[] {
+  return TEMPLATES.filter((t) => t.agentKey !== null && !isOfferTemplate(t)).map((t) => t.key);
+}
+
 export function isLedgerOnly(findingKey: string): boolean {
   return LEDGER_ONLY_KEYS.includes(findingKey);
 }

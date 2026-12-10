@@ -14,7 +14,14 @@ describe("nextStepHref", () => {
     [{ kind: "open_integrations" }, `${base}/settings/integrations`],
     [{ kind: "open_action", actionId: A }, `${base}/actions/${A}`],
     [{ kind: "open_actions" }, `${base}/actions`],
+    [{ kind: "start_task", templateKey: "social-post", objective: "never in the URL" }, `${base}/actions/new?template=social-post`],
   ])("maps %o", (step, href) => expect(nextStepHref(base, step as AssistantNextStep)).toBe(href))
+
+  it("refuses a start_task without a plain template key", () => {
+    expect(nextStepHref(base, { kind: "start_task" })).toBeNull()
+    expect(nextStepHref(base, { kind: "start_task", templateKey: "../settings" })).toBeNull()
+    expect(nextStepHref(base, { kind: "start_task", templateKey: "social-post" }, "tin-hau")).toBe(`${base}/actions/new?template=social-post&location=tin-hau`)
+  })
 
   it("keeps ?location= before the fragment", () => {
     expect(nextStepHref(base, { kind: "provide_inputs", actionId: A }, "tin-hau")).toBe(`${base}/actions/${A}?location=tin-hau#inputs`)

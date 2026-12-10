@@ -1,5 +1,5 @@
 import { inLocationScope, type Membership } from "@/lib/auth";
-import type { PrototypeLocale } from "@/lib/copy";
+import { copy, type PrototypeLocale } from "@/lib/copy";
 import { localized, type FactType, type LocalizedText, type Priority } from "@/lib/domain";
 import type { EvidenceReference } from "@/lib/pocket-assistant/contracts";
 import type { SignalRows } from "@/lib/assistant/signals";
@@ -11,6 +11,7 @@ import type { ScanDiffRow, SnapshotRecord } from "@/lib/workspace/snapshots";
 import { formatDay, priorityLabel, stateLabel } from "@/lib/workspace/format";
 import type { HomeBrief } from "@/lib/workspace/queries-pages";
 import type { WorkspaceContext } from "@/lib/workspace/queries";
+import type { FaqQuestion } from "@/lib/workspace/faq-questions";
 import { AssistantAccessError } from "@/lib/assistant/errors";
 
 /**
@@ -48,6 +49,11 @@ export interface StudioBriefingAction {
   state: string;
   priority: Priority;
   missingInputs: string[];
+  /**
+   * What each missing input asks the owner, in the owner's language and in the
+   * same order: the action page's own question, never an internal key.
+   */
+  missingInputQuestions: string[];
 }
 
 export interface StudioBriefingVersion {
@@ -128,6 +134,8 @@ export interface StudioBriefingDeps {
   loadSnapshots?: (workspaceId: string, locationId: string, limit: number) => Promise<SnapshotRecord[]>;
   loadDiff?: (diffId: string | null, workspaceId: string, headJobId: string | null) => Promise<ScanDiffRow | null>;
   buildEvidenceRefs?: typeof buildEvidenceRefs;
+  /** The questions behind `owner_fact_*` inputs, keyed by action id. */
+  loadActionInputQuestions?: (workspaceId: string, actionIds: readonly string[]) => Promise<Map<string, FaqQuestion[]>>;
   now?: () => Date;
 }
 
@@ -179,6 +187,7 @@ async function resolveDeps(deps: StudioBriefingDeps = {}): Promise<ResolvedDeps>
     loadSignalRows: deps.loadSignalRows ?? ((workspaceId, locationId) => signals!.loadSignalRows(artifacts!.artifactRepository(), workspaceId, locationId)),
     assistantBrand: deps.assistantBrand ?? ((workspaceId) => artifacts!.artifactRepository().assistantBrand(workspaceId)),
     buildEvidenceRefs: deps.buildEvidenceRefs ?? evidence!.buildEvidenceRefs,
+    loadActionInputQuestions: deps.loadActionInputQuestions ?? (async (workspaceId, actionIds) => (await import("@/lib/workspace/queries-pages")).loadActionInputQuestions(workspaceId, actionIds)),
     now: deps.now ?? (() => new Date()),
   };
 }
@@ -209,6 +218,28 @@ function visibleVersions(membership: Membership, rows: SignalRows["waitingVersio
   return rows
     .filter((row) => row.locationId === null || inLocationScope(membership, row.locationId))
     .map((row) => ({ id: row.id, actionId: row.actionId, versionNo: row.versionNo, approvalState: row.approvalState, createdAt: row.createdAt }));
+}
+
+/**
+ * Only actions still missing an `owner_fact_*` input need their derived
+ * questions. A failed read falls back to the generic input labels rather than
+ * failing the whole turn.
+ */
+async function loadInputQuestions(deps: ResolvedDeps, workspaceId: string, actions: readonly ActionOverview[]): Promise<Map<string, FaqQuestion[]>> {
+  const ids = actions.filter((action) => action.missingInputs.some((key) => key.startsWith("owner_fact_"))).map((action) => action.id);
+  if (!ids.length) return new Map();
+  try {
+    return await deps.loadActionInputQuestions(workspaceId, ids);
+  } catch {
+    return new Map();
+  }
+}
+
+/** The owner-facing question for one missing input; never the raw key. */
+function inputQuestion(key: string, questions: readonly FaqQuestion[] | undefined, locale: PrototypeLocale): string {
+  const derived = questions?.find((question) => question.key === key);
+  if (derived) return derived.question[locale];
+  return copy[locale].workspace.inputs[key] ?? key.replace(/_/g, " ");
 }
 
 function catalogueOf(refs: EvidenceReference[]): StudioEvidenceEntry[] {
@@ -264,12 +295,15 @@ export async function buildStudioBriefing(input: StudioBriefingInput): Promise<S
     : [];
   const evidenceCatalogue = catalogueOf(evidenceRefs);
 
-  const openActions: StudioBriefingAction[] = brief.openActions.slice(0, OPEN_ACTION_LIMIT).map((action: ActionOverview) => ({
+  const shownActions = brief.openActions.slice(0, OPEN_ACTION_LIMIT);
+  const questionsByAction = await loadInputQuestions(deps, ctx.workspace.id, shownActions);
+  const openActions: StudioBriefingAction[] = shownActions.map((action: ActionOverview) => ({
     id: action.id,
     title: action.title[input.locale],
     state: action.actionState,
     priority: action.priority,
     missingInputs: [...action.missingInputs],
+    missingInputQuestions: action.missingInputs.map((key) => inputQuestion(key, questionsByAction.get(action.id), input.locale)),
   }));
 
   const facts = asFactEntries(brandRow?.facts);
@@ -383,7 +417,7 @@ export function renderSystemBriefing(briefing: StudioBriefing, locale: Prototype
   if (briefing.openActions.length) {
     lines.push(`OPEN ACTIONS (${briefing.openActions.length} shown of ${briefing.openActionCount}, highest priority first):`);
     for (const action of briefing.openActions) {
-      lines.push(`- ${action.id} :: ${action.title} :: state ${action.state} :: priority ${action.priority}${action.missingInputs.length ? ` :: missing inputs ${action.missingInputs.join(", ")}` : ""}`);
+      lines.push(`- ${action.id} :: ${action.title} :: state ${action.state} :: priority ${action.priority}${action.missingInputQuestions.length ? ` :: needs the owner to answer: ${action.missingInputQuestions.map((question) => JSON.stringify(question)).join("; ")}` : ""}`);
     }
   } else {
     lines.push("OPEN ACTIONS: none in scope right now.");

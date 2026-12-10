@@ -184,6 +184,30 @@ describe("studio prompt contract", () => {
     expect(nextStepKinds).toContain("open_actions");
   });
 
+  it("lets a draft with no matching action become a task, only for an allowed task type", () => {
+    const allow = { ...ALLOW, allowedTemplateKeys: ["social-post", "review-response"] };
+    expect(parseStudioNextStep({ kind: "start_task", templateKey: "social-post", objective: "model text" }, allow)).toEqual({ kind: "start_task", templateKey: "social-post" });
+    expect(parseStudioNextStep({ kind: "start_task", templateKey: "offer-post" }, allow)).toBeNull();
+    expect(parseStudioNextStep({ kind: "start_task" }, allow)).toBeNull();
+    // No task types (a viewer) means no start_task, whatever the model returns.
+    expect(parseStudioNextStep({ kind: "start_task", templateKey: "social-post" }, ALLOW)).toBeNull();
+    const raw = JSON.stringify({ intent: "draft", intentId: "generate_social", actionId: "action-9", nextStep: { kind: "start_task", templateKey: "social-post" } });
+    expect(parseStudioClassification(raw, allow)).toEqual({ intent: "answer", evidenceIds: [], nextStep: { kind: "start_task", templateKey: "social-post" } });
+  });
+
+  it("tells the classifier the task types it may offer and not to point at unrelated actions", () => {
+    const messages = studioClassifierMessages({
+      locale: "en",
+      systemBriefing: "BRIEFING",
+      message: "Write an Instagram post about our new dessert",
+      allowedEvidenceIds: [],
+      allowedActions: [],
+      allowedTaskTypes: [{ key: "social-post", label: "Social post" }],
+    });
+    expect(messages[0].content).toContain("Never point at an unrelated action");
+    expect(messages[1].content).toContain("Allowed task types:\nsocial-post :: Social post");
+  });
+
   it("maps the model's evidence ids back to the server's refs in briefing order", () => {
     const refs = {
       "ev:3": { evidenceId: "ev_scan_a", scanId: "scan-a", factType: "Observed" as const, label: "Coverage", value: "78%", observedAt: "2026-08-25T01:42:00Z", source: "SME Scanner" },

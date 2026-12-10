@@ -290,7 +290,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Studio real-session resili
     await runtime.query(`INSERT INTO actions(id,workspace_id,location_id,template_key,title,summary,evidence,priority,priority_score,priority_factors,effort_minutes,capability,dedupe_key,provided_inputs)
       VALUES($1,$2,$3,'social-post','{"en":"Fixture social post"}','{}','[]','low',1,'{}',5,'Live',$4,'{"text_only":true}')`, [actionId, scope.workspaceId, scope.locationId, actionId]);
     const briefing = state.briefings.get(scope.workspaceId)!;
-    briefing.briefing.openActions = [{ id: actionId, title: "Fixture social post", state: "recommended", priority: "low", missingInputs: [] }];
+    briefing.briefing.openActions = [{ id: actionId, title: "Fixture social post", state: "recommended", priority: "low", missingInputs: [], missingInputQuestions: [] }];
     briefing.briefing.openActionCount = 1;
     const classification = script("turn-draft", { intent: "draft", intentId: "generate_social", actionId });
     state.draftEntered = deferred<string>();

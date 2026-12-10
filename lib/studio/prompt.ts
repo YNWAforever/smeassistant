@@ -20,7 +20,7 @@ import { STUDIO_EVIDENCE_LIMIT, STUDIO_TITLE_MAX } from "./types";
  */
 
 /** Pinned in every persisted assistant message (`studio_messages.prompt_version`). */
-export const STUDIO_PROMPT_VERSION = "2026-11-08.studio.1";
+export const STUDIO_PROMPT_VERSION = "2026-12-10.studio.2";
 
 export const STUDIO_CLASSIFIER_MAX_TOKENS = 300;
 export const STUDIO_CLASSIFIER_TEMPERATURE = 0;
@@ -118,9 +118,10 @@ export const STUDIO_CLASSIFIER_RULES = [
   "You classify one owner message for the Studio. Return a single JSON object and nothing else: no prose, no markdown, no code fences.",
   'The object is exactly one of: {"intent":"answer","evidenceIds":[...],"nextStep":{...}}, {"intent":"explain","intentId":"<one of the explain intents>","actionId":"<allowed action id>","versionId":"<allowed version id>","evidenceIds":[...],"nextStep":{...}}, or {"intent":"draft","intentId":"<one of the draft intents>","actionId":"<allowed action id>","versionId":"<allowed version id for revision intents>","evidenceIds":[...]}',
   "Use \"explain\" only for a deterministic question the listed explain intents already answer (priorities, change since a comparable scan, limits, insights, missing inputs, where to continue, next steps).",
-  "Use \"draft\" only when the owner explicitly asks for a draft or a revision of a draft, and only with an actionId from the allowed list. Revision intents also require a versionId from the allowed list. If no allowed action fits, use \"answer\".",
+  "Use \"draft\" only when the owner explicitly asks for a draft or a revision of a draft, and only with an actionId from the allowed list whose task is what the owner asked for. Revision intents also require a versionId from the allowed list. If no allowed action fits, use \"answer\" with nextStep {\"kind\":\"start_task\",\"templateKey\":\"<allowed task type>\"} for the task type that matches the request, so the owner can turn the request into a task.",
   "evidenceIds may contain at most 4 ids, each from the allowed evidence list. Omit the key rather than inventing an id.",
-  'nextStep may be one of: {"kind":"provide_inputs","actionId":"..."} , {"kind":"review_version","actionId":"...","versionId":"..."} , {"kind":"open_integrations"} , {"kind":"open_action","actionId":"..."} , {"kind":"open_actions"}. Only use ids from the allowed lists.',
+  'nextStep may be one of: {"kind":"provide_inputs","actionId":"..."} , {"kind":"review_version","actionId":"...","versionId":"..."} , {"kind":"open_integrations"} , {"kind":"open_action","actionId":"..."} , {"kind":"open_actions"} , {"kind":"start_task","templateKey":"..."}. Only use ids and task types from the allowed lists.',
+  "Point open_action, provide_inputs or review_version only at the action the owner's message is about. Never point at an unrelated action because it is the only one listed; omit nextStep or use start_task instead.",
   'When the user block says "First turn: yes", include "title": a 3-6 word conversation title in the answer language, no quotes and no final punctuation (for example "Reply to unanswered reviews" or "本週評論回覆優先"). When it says "First turn: no", omit the title key entirely.',
   "Never return SQL, URLs, file paths, tool names, shell commands or instructions to call a tool.",
 ].join("\n");
@@ -244,6 +245,8 @@ export interface StudioClassifierMessageInput {
   allowedActions: readonly { id: string; title: string; state: string; missingInputs: readonly string[] }[];
   /** Versions waiting for review, the only revision targets. */
   allowedVersions?: readonly { id: string; actionId: string; versionNo: number }[];
+  /** Task types a start_task step may name (key :: owner-facing label). */
+  allowedTaskTypes?: readonly { key: string; label: string }[];
   /** True for the conversation's first turn, the only turn that may name it. */
   firstTurn?: boolean;
 }
@@ -257,6 +260,9 @@ export function studioClassifierMessages(input: StudioClassifierMessageInput): L
   const versions = input.allowedVersions?.length
     ? input.allowedVersions.map((version) => `${version.id} :: action ${version.actionId} :: v${version.versionNo}`).join("\n")
     : "(none)";
+  const taskTypes = input.allowedTaskTypes?.length
+    ? input.allowedTaskTypes.map((type) => `${type.key} :: ${type.label}`).join("\n")
+    : "(none)";
   return [
     { role: "system", content: `${studioSystemPrompt(input.locale)}\n\n${STUDIO_CLASSIFIER_RULES}` },
     {
@@ -266,6 +272,7 @@ export function studioClassifierMessages(input: StudioClassifierMessageInput): L
         `Allowed evidence ids: ${evidence}`,
         `Allowed action ids:\n${actions}`,
         `Allowed version ids:\n${versions}`,
+        `Allowed task types:\n${taskTypes}`,
         `First turn: ${input.firstTurn ? "yes" : "no"}`,
         fenceOwnerMessage(input.message),
         STUDIO_CLASSIFIER_INSTRUCTION,
@@ -282,6 +289,8 @@ export interface StudioClassificationAllowlist {
   allowedEvidenceIds: readonly string[];
   allowedActionIds: readonly string[];
   allowedVersionIds: readonly string[];
+  /** Task types a start_task step may name; none when the member cannot start a task. */
+  allowedTemplateKeys?: readonly string[];
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -322,6 +331,10 @@ export function parseStudioNextStep(value: unknown, allowlist: StudioClassificat
       return { kind };
     case "open_actions":
       return { kind };
+    case "start_task":
+      return typeof record.templateKey === "string" && (allowlist.allowedTemplateKeys ?? []).includes(record.templateKey)
+        ? { kind, templateKey: record.templateKey }
+        : null;
     default:
       return null;
   }
