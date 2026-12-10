@@ -736,10 +736,26 @@
 }
 
 .studio-thread-region {
+  position: relative;
   display: flex;
   min-height: 0;
   flex: 1;
   flex-direction: column;
+}
+
+/* Shown when a reply arrives below a reader who scrolled up. */
+.studio-jump {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  z-index: 2;
+  transform: translateX(-50%);
+}
+
+.studio-jump button {
+  gap: 6px;
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 12%);
 }
 
 .studio-thread {
@@ -964,6 +980,13 @@
   color: #812f2a;
   font-size: 12px;
   line-height: 1.55;
+}
+
+/* The owner stopped a reply: information, not a failure. */
+.studio-notice-banner {
+  border-color: var(--border);
+  background: var(--muted);
+  color: var(--foreground);
 }
 
 .studio-error-banner svg {

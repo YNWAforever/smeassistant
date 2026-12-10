@@ -59,11 +59,19 @@ export type AssistantArtifact = {
 }
 
 /** Where a deterministic answer can send the owner next. Navigation only; nothing here writes. */
-export const nextStepKinds = ["provide_inputs", "review_version", "open_integrations", "open_action", "open_actions"] as const
+export const nextStepKinds = ["provide_inputs", "review_version", "open_integrations", "open_action", "open_actions", "start_task"] as const
 
 export type NextStepKind = (typeof nextStepKinds)[number]
 
-export type AssistantNextStep = { kind: NextStepKind; actionId?: string; versionId?: string }
+/**
+ * `start_task` opens Actions › New for `templateKey`, with `objective` (the
+ * owner's own words, set by the server, never by the model) ready to confirm.
+ * Navigation only: nothing is created until the owner submits that form.
+ */
+export type AssistantNextStep = { kind: NextStepKind; actionId?: string; versionId?: string; templateKey?: string; objective?: string }
+
+/** The longest goal POST /api/actions accepts; a longer owner message is cut here. */
+export const START_TASK_OBJECTIVE_MAX = 500
 
 /** Whether the owner picked a suggested question or one of the fixed intents. */
 export type AssistantOrigin = "suggested" | "fixed"

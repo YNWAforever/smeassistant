@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useState } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import {
   AlertTriangle, ArrowRight, CheckCircle2, ChevronRight, FileImage, Globe, Image as ImageIcon, Languages, LoaderCircle, MapPinned, MessageSquareText,
   Newspaper, Search, Sparkles, Star, UserRoundPen, WandSparkles, XCircle,
@@ -23,6 +23,7 @@ import type { WorkspaceRole } from "@/lib/workspace/authorize-workspace"
 import { createObjectiveAction } from "@/lib/workspace/client"
 import { effortLabel, withLocation } from "@/lib/workspace/format"
 import { isOfferTemplate, TEMPLATES, type OfferTemplateKey, type TemplateKey } from "@/lib/workspace/templates"
+import { clearNewTaskGoal, peekNewTaskGoal, subscribeNewTaskGoal } from "@/lib/workspace/new-task-handoff"
 import { t } from "@/lib/i18n"
 import { fill } from "@/lib/copy-ui"
 
@@ -37,6 +38,8 @@ export interface CreateViewProps {
   locations: Array<{ slug: string; name: string }>
   /** Open actions in the scoped location: template → { id, evidence detail }. Marks a goal "evidence-led". */
   openActions: Array<{ id: string; templateKey: TemplateKey; evidence: string; freshness: string; factType?:EvidenceFactType; source?:string }>
+  /** `?template=` from Ask Kinnso's "Make this a task": preselects that goal and takes the owner's stashed words. */
+  initialTemplate?: string
 }
 
 const ICONS: Record<Exclude<TemplateKey, OfferTemplateKey>, typeof MessageSquareText> = {
@@ -77,15 +80,34 @@ const SECONDARY_GOALS = GOALS.filter((goal) => !LEAD_KEYS.includes(goal.key))
 /** Lead-first everywhere, so the recommended tab and the full list agree on order. */
 const ORDERED_GOALS = [...LEAD_GOALS, ...SECONDARY_GOALS]
 
-export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, location, locationId, locations, openActions }: CreateViewProps) {
+export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, location, locationId, locations, openActions, initialTemplate }: CreateViewProps) {
   const pc = copy[locale].workspaceActions.create
   const router = useRouter()
   const base = `/${locale}/owner/${workspaceSlug}`
   const labels = copy[locale].workspace.templates
   const inputs = copy[locale].workspace.inputs
   const openByTemplate = new Map(openActions.map((a) => [a.templateKey, a]))
-  const [selectedKey, setSelectedKey] = useState<TemplateKey>(LEAD_GOALS[0].key)
-  const [objective, setObjective] = useState("")
+  const initialGoal = ORDERED_GOALS.find((goal) => goal.key === initialTemplate) ?? null
+  const [selectedKey, setSelectedKey] = useState<TemplateKey>(initialGoal?.key ?? LEAD_GOALS[0].key)
+  const initialKey = initialGoal?.key ?? null
+  // The owner's words from Ask Kinnso, read from this tab's sessionStorage
+  // (null while server rendering). What the owner types replaces them.
+  const stashedGoal = useSyncExternalStore(
+    subscribeNewTaskGoal,
+    () => (initialKey ? peekNewTaskGoal(initialKey) : null),
+    () => null,
+  )
+  const [typedObjective, setTypedObjective] = useState<string | null>(null)
+  const objective = typedObjective ?? stashedGoal ?? ""
+  const objectiveField = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    if (stashedGoal) objectiveField.current?.focus()
+  }, [stashedGoal])
+  function setObjective(value: string) {
+    // The stash prefills one form only: once the owner edits, it is spent.
+    clearNewTaskGoal()
+    setTypedObjective(value)
+  }
   const [stage, setStage] = useState<"idle" | "queued" | "failed">("idle")
   const [failure, setFailure] = useState<string | null>(null)
   const selected = ORDERED_GOALS.find((goal) => goal.key === selectedKey) ?? ORDERED_GOALS[0]
@@ -109,6 +131,7 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
       else if (result.status === 429) toast.error(copy[locale].workspace.offers.errors.rate)
       return
     }
+    clearNewTaskGoal()
     // A 201 only means the action row exists. The run's own outcome comes back
     // in the same response, so report what actually happened rather than
     // promising a draft that may already have failed or be waiting on input.
@@ -172,7 +195,7 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
       {!canCreate && <RoleNotice kind="createReadOnly" locale={locale} />}
       <div className="create-tabs">
         <div className="goal-card-grid">{LEAD_GOALS.map(goalCard)}</div>
-        <details className="other-goals owner-disclosure">
+        <details className="other-goals owner-disclosure" open={initialGoal !== null && !LEAD_KEYS.includes(initialGoal.key) ? true : undefined}>
           <summary>{pc.otherCapabilities}</summary>
           <div className="goal-card-grid">{SECONDARY_GOALS.map(goalCard)}</div>
         </details>
@@ -181,7 +204,7 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
         <SectionCard>
           <p className="eyebrow">{existing ? pc.whyThisIsSuggested : pc.ownerObjective}</p><h2>{labels[selected.key].title}</h2>
           <details className="owner-disclosure"><summary>{copy[locale].home.trust}</summary><div className="fact-stack">{existing ? <div><FactType type={existing.factType ?? "Unknown"} /><p>{existing.source ? `${existing.source} · ` : ""}{existing.evidence}{existing.freshness ? ` · ${existing.freshness}` : ""}</p></div> : <div><FactType type="Unknown" /><p>{pc.noMeasuredEvidenceBacks}</p></div>}<div><FactType type="Recommended" /><p>{labels[selected.key].summary}</p></div></div></details>
-          <div className="field-stack"><Label htmlFor="objective">{pc.objectiveLabel}</Label><Textarea id="objective" rows={4} value={objective} onChange={(event) => setObjective(event.target.value)} placeholder={pc.forExamplePromoteThis} disabled={!canCreate || stage === "queued"} /><small>{pc.theObjectiveIsRecorded}</small></div>
+          <div className="field-stack"><Label htmlFor="objective">{pc.objectiveLabel}</Label><Textarea ref={objectiveField} id="objective" rows={4} value={objective} onChange={(event) => setObjective(event.target.value)} placeholder={pc.forExamplePromoteThis} disabled={!canCreate || stage === "queued"} /><small>{pc.theObjectiveIsRecorded}</small></div>
           <div className="required-inputs"><strong>{pc.requiredBeforeStarting}</strong>{selected.requiredInputs.length === 0 ? <span><CheckCircle2 /> {pc.noExtraInputsNeeded}</span> : selected.requiredInputs.map((key) => <span key={key}><AlertTriangle /> {inputs[key] ?? key}</span>)}<span><CheckCircle2 /> {pc.ownerStillConfirmsFactual}</span></div>
           {existing && <p className="limitation-note"><Sparkles /> {pc.anOpenActionOf} <Link href={withLocation(`${base}/actions/${existing.id}`, location)}>{pc.openTheExistingAction}</Link></p>}
         </SectionCard>

@@ -20,6 +20,7 @@ vi.mock("next/navigation", () => ({
 import { CreateView, type CreateViewProps } from "@/components/workspace/create-view";
 import { copy } from "@/lib/copy";
 import { isOfferTemplate, TEMPLATES } from "@/lib/workspace/templates";
+import { stashNewTaskGoal } from "@/lib/workspace/new-task-handoff";
 import { getMessages } from "@/lib/i18n";
 
 /**
@@ -203,6 +204,40 @@ it("keeps the selected goal's fact-type labels inside a closed explanation", () 
   expect(facts.closest("details")?.hasAttribute("open")).toBe(false);
   expect(facts.closest("details")?.querySelector("summary")?.textContent).toBe("點解咁講");
   expect(root.querySelector(".page-intro")?.textContent ?? "").not.toContain("Agent");
+});
+
+describe("CreateView from Ask Kinnso's Make this a task", () => {
+  afterEach(() => {
+    cleanup();
+    window.sessionStorage.clear();
+  });
+
+  it("preselects the template and fills in the owner's words until the owner edits them", () => {
+    stashNewTaskGoal("social-post", "Write an Instagram post about our new mango dessert");
+    renderLive(
+      <CreateView locale="en" workspaceSlug="kam-man-house" workspaceId="ws-1" role="owner" inScope location="yik-yam" locationId="loc-1" locations={[{ slug: "yik-yam", name: "Yik Yam" }]} openActions={[]} initialTemplate="social-post" />,
+    );
+    const field = screen.getByLabelText(copy.en.workspaceActions.create.objectiveLabel) as HTMLTextAreaElement;
+    expect(field.value).toBe("Write an Instagram post about our new mango dessert");
+    expect(document.activeElement).toBe(field);
+    const selected = document.querySelector(".goal-card.is-selected h2");
+    expect(selected?.textContent).toBe(copy.en.workspace.templates["social-post"].title);
+    expect(selected?.closest("details")?.open).toBe(true);
+    fireEvent.change(field, { target: { value: "Post about the mango dessert this weekend" } });
+    expect(field.value).toBe("Post about the mango dessert this weekend");
+    // Spent: a later visit to the form starts empty.
+    expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it("ignores words stashed for another template and an unknown template", () => {
+    stashNewTaskGoal("review-response", "Reply to reviews");
+    renderLive(
+      <CreateView locale="en" workspaceSlug="kam-man-house" workspaceId="ws-1" role="owner" inScope location="yik-yam" locationId="loc-1" locations={[{ slug: "yik-yam", name: "Yik Yam" }]} openActions={[]} initialTemplate="not-a-template" />,
+    );
+    const field = screen.getByLabelText(copy.en.workspaceActions.create.objectiveLabel) as HTMLTextAreaElement;
+    expect(field.value).toBe("");
+    expect(document.querySelector(".goal-card.is-selected h2")?.textContent).toBe(copy.en.workspace.templates["review-response"].title);
+  });
 });
 
 it("keeps the viewer's creation page read-only with an Ask owner primary", () => {

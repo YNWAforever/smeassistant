@@ -64,7 +64,7 @@ const briefingBody: StudioBriefing = {
   location: { id: LOCATION_ID, slug: "yik-yam", name: "Yik Yam" },
   latestScan: { id: "snapshot-1", jobId: "job-1", score: 71, coverage: 0.78, observedAt: "2026-08-25T01:42:00Z", scoringVersion: "2026.08", factType: "Observed" },
   change: { comparable: true, factType: "Observed", delta: 5, reason: null },
-  openActions: [{ id: ACTION_ID, title: "Reply to unanswered Google reviews", state: "needs_input", priority: "high", missingInputs: ["brand_voice"] }],
+  openActions: [{ id: ACTION_ID, title: "Reply to unanswered Google reviews", state: "needs_input", priority: "high", missingInputs: ["brand_voice"], missingInputQuestions: ["Brand voice"] }],
   openActionCount: 1,
   waitingVersions: [{ id: VERSION_ID, actionId: ACTION_ID, versionNo: 2, approvalState: "draft", createdAt: "2026-11-07T00:00:00Z" }],
   google: "active",
@@ -369,6 +369,23 @@ describe("runStudioTurn", () => {
     expect(log.appends).toHaveLength(0);
   });
 
+  it("offers to turn a request with no matching action into a task, carrying the owner's words", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const text = "Write an Instagram post about our new mango dessert";
+    const llm = makeLlm(log, { classification: { intent: "answer", nextStep: { kind: "start_task", templateKey: "social-post", objective: "model-written goal" } } });
+    await runStudioTurn(baseInput(log, { text, llm }));
+    const assistant = log.appends.find((append) => append.role === "assistant");
+    expect(assistant?.parts).toContainEqual({ kind: "next_step", step: { kind: "start_task", templateKey: "social-post", objective: text } });
+  });
+
+  it("never offers a viewer a task they cannot create", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const llm = makeLlm(log, { classification: { intent: "answer", nextStep: { kind: "start_task", templateKey: "social-post" } } });
+    await runStudioTurn(baseInput(log, { llm, membership: { ...membership, role: "viewer" } }));
+    const assistant = log.appends.find((append) => append.role === "assistant");
+    expect(assistant?.parts.some((part) => part.kind === "next_step")).toBe(false);
+  });
+
   it("streams a grounded answer and persists usage and cost", async () => {
     const log: CallLog = { events: [], appends: [], order: [] };
     const result = await runStudioTurn(baseInput(log, { text: "  What should I do first?  " }));
@@ -392,7 +409,7 @@ describe("runStudioTurn", () => {
       content: "Hello owner",
       intent: null,
       model: "deepseek-v4.1-flash",
-      promptVersion: "2026-11-08.studio.1",
+      promptVersion: "2026-12-10.studio.2",
       usage: { inputTokens: 100, outputTokens: 40, costUsd: 0.000123 },
     });
     expect(log.appends[1].parts[0]).toEqual({ kind: "text", text: "Hello owner" });

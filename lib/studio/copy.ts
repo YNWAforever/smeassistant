@@ -25,7 +25,7 @@ export type StudioCopy = {
     open: string
     close: string
   }
-  thread: { loadEarlier: string }
+  thread: { loadEarlier: string; jumpToLatest: string }
   header: {
     title: string
     subtitle: string
@@ -95,6 +95,7 @@ export type StudioCopy = {
     versionSaved: string
     reviewVersion: string
     openAction: string
+    startTask: string
     evidence: string
     documents: string
     artifactReady: string
@@ -104,6 +105,7 @@ export type StudioCopy = {
     retry: string
     checkResponse: string
     responsePending: string
+    stoppedPending: string
     ambiguousRecovery: string
     historyLoadFailed: string
   }
@@ -228,7 +230,7 @@ const en: StudioCopy = {
     open: "Open conversation",
     close: "Close conversations",
   },
-  thread: { loadEarlier: "Load earlier messages" },
+  thread: { loadEarlier: "Load earlier messages", jumpToLatest: "Jump to latest" },
   header: {
     title: "Ask Kinnso",
     subtitle: "One continuous conversation about this workspace",
@@ -301,6 +303,7 @@ const en: StudioCopy = {
     versionSaved: "Version saved. Review and approve it on the action page.",
     reviewVersion: "Review version",
     openAction: "Open action",
+    startTask: "Make this a task",
     evidence: "Evidence used",
     artifactReady: "Draft ready for review",
     carousel: "Carousel outline",
@@ -310,6 +313,7 @@ const en: StudioCopy = {
     retry: "Try again",
     checkResponse: "Check response",
     responsePending: "The response may still be finishing. Check its status without sending your message again.",
+    stoppedPending: "Stopped. Kinnso may still finish this reply in the background. If it does, it will appear here.",
     ambiguousRecovery: "We couldn’t confirm that your message was sent. Another tab or a teammate may have sent the same question. Your draft is still here. Check the conversation before sending again.",
     historyLoadFailed: "The answer is saved, but the earlier messages between turns could not be loaded. Choose Check response to try again.",
   },
@@ -409,7 +413,7 @@ const zhHK: StudioCopy = {
     open: "開啟對話",
     close: "關閉對話清單",
   },
-  thread: { loadEarlier: "載入更早訊息" },
+  thread: { loadEarlier: "載入更早訊息", jumpToLatest: "跳到最新訊息" },
   header: {
     title: "問 Kinnso",
     subtitle: "就這個工作台，持續對話",
@@ -482,6 +486,7 @@ const zhHK: StudioCopy = {
     versionSaved: "版本已儲存。請到行動頁審閱及核准。",
     reviewVersion: "審閱版本",
     openAction: "開啟行動",
+    startTask: "建立待辦",
     evidence: "引用的證據",
     artifactReady: "草稿已準備好審閱",
     carousel: "輪播圖大綱",
@@ -491,6 +496,7 @@ const zhHK: StudioCopy = {
     retry: "再試一次",
     checkResponse: "查看回答",
     responsePending: "回答可能仍在處理中。你可以查看最新狀態，不用再次傳送訊息。",
+    stoppedPending: "已停止。Kinnso 可能仍會喺背景完成呢個回答，完成後會喺度顯示。",
     ambiguousRecovery: "呢句可能已經喺另一個分頁或者由同事傳送過，所以未能確認今次係咪你嘅訊息。你嘅草稿已保留，請檢查對話再決定係咪再傳送。",
     historyLoadFailed: "答案已經儲存，但中間嘅訊息暫時載入唔到。請揀「查看回答」再試。",
   },
@@ -590,7 +596,7 @@ const zhTW: StudioCopy = {
     open: "開啟對話",
     close: "關閉對話清單",
   },
-  thread: { loadEarlier: "載入更早訊息" },
+  thread: { loadEarlier: "載入更早訊息", jumpToLatest: "跳到最新訊息" },
   header: {
     title: "問 Kinnso",
     subtitle: "就這個工作區，持續對話",
@@ -663,6 +669,7 @@ const zhTW: StudioCopy = {
     versionSaved: "版本已儲存。請到行動頁審閱及核准。",
     reviewVersion: "審閱版本",
     openAction: "開啟行動",
+    startTask: "建立待辦",
     evidence: "引用的證據",
     artifactReady: "草稿已準備好審閱",
     carousel: "輪播圖大綱",
@@ -672,6 +679,7 @@ const zhTW: StudioCopy = {
     retry: "再試一次",
     checkResponse: "查看回答",
     responsePending: "回答可能仍在處理中。你可以查看最新狀態，不用再次傳送訊息。",
+    stoppedPending: "已停止。Kinnso 可能仍會在背景完成這個回答，完成後會顯示在這裡。",
     ambiguousRecovery: "無法確認這次傳送是否成功。其他分頁或團隊成員也可能送出相同的問題。草稿已保留，請先查看對話紀錄再決定是否重送。",
     historyLoadFailed: "答案已儲存，但中間的訊息暫時無法載入。請選擇「查看回答」再試。",
   },

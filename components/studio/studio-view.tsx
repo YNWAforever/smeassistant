@@ -59,7 +59,25 @@ export type StudioViewProps = {
 }
 
 type AiBlocked = "ai_paused" | "ai_unavailable"
-type Recovery = { conversationId: string; afterSeq: number; text: string; savedUserId: string | null; failureMessage?: string }
+type Recovery = {
+  conversationId: string
+  afterSeq: number
+  text: string
+  savedUserId: string | null
+  failureMessage?: string
+  /** The owner pressed Stop; the server may still finish and save the reply. */
+  stopped?: boolean
+  /** Automatic re-checks already made after a stop. */
+  attempt?: number
+}
+
+/**
+ * Stop ends delivery, not the server's turn, which stays durable through a
+ * dropped connection. After a stop the view re-reads the conversation on this
+ * schedule (about a minute, past the turn's own deadline) so a reply that the
+ * server finishes anyway appears without a reload.
+ */
+export const STUDIO_STOP_RECHECK_MS = [2_000, 4_000, 8_000, 15_000, 30_000] as const
 /** Newest pages bridged back to the sequence this reader already had. */
 type IntervalRead =
   | { kind: "pages"; messages: StudioMessage[]; conversation: StudioConversation; hasMore: boolean }
@@ -161,8 +179,16 @@ export function StudioView({
   const listRequest = useRef(0)
   const [listFailed, setListFailed] = useState(false)
   const operationRef = useRef(0)
+  const stoppedRef = useRef(false)
+  const recheckTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  function clearRecheck() {
+    if (recheckTimer.current) clearTimeout(recheckTimer.current)
+    recheckTimer.current = null
+  }
 
   function beginOperation() {
+    clearRecheck()
     operationRef.current += 1
     setRecovering(false)
     setLoadingConversation(false)
@@ -182,6 +208,7 @@ export function StudioView({
     listRequest.current += 1
     operationRef.current += 1
     abortRef.current?.abort()
+    if (recheckTimer.current) clearTimeout(recheckTimer.current)
   }, [])
 
   const locationId = locations.find((location) => location.slug === locationSlug)?.id ?? null
@@ -265,15 +292,20 @@ export function StudioView({
     setConversations(current => archivedConversationIds.current.has(interval.conversation.id) ? current : mergeConversation(current, interval.conversation))
   }
 
-  async function reconcile(recovery: Recovery, operation: number) {
-    setRecovering(true)
+  async function reconcile(recovery: Recovery, operation: number, { quiet = false }: { quiet?: boolean } = {}) {
+    // A timed re-check after a stop runs in the background: it must not lock
+    // the composer or move focus while the owner types their next message.
+    if (!quiet) setRecovering(true)
     const interval = await readConversationInterval(recovery.conversationId, recovery.afterSeq, operation)
     if (interval.kind === "stale") return
-    setRecovering(false)
-    restoreTurnFocus()
+    if (!quiet) {
+      setRecovering(false)
+      restoreTurnFocus()
+    }
     setRetryIntent({ kind: "recover", ...recovery })
     if (interval.kind === "failed") {
       if (!recovery.savedUserId) setDraftText((current) => current || recovery.text)
+      if (scheduleStoppedRecheck(recovery, operation)) return
       setError({
         code: interval.code,
         // A saved turn whose history bridge failed is still waiting for its
@@ -312,6 +344,7 @@ export function StudioView({
     // on recovery; never automatically append a second copy of this question.
     const ambiguous = !recovery.savedUserId && latest.some((message) => message.role === "user" && message.content === recovery.text && message.seq > recovery.afterSeq)
     if (!user && !recovery.savedUserId) setDraftText((current) => current || recovery.text)
+    if (!ambiguous && scheduleStoppedRecheck(user ? { ...recovery, savedUserId: user.id } : recovery, operation)) return
     setError({
       code: "stream",
       message: ambiguous ? t.message.ambiguousRecovery : t.message.responsePending,
@@ -320,10 +353,30 @@ export function StudioView({
     })
   }
 
+  /**
+   * After a stop, show a neutral notice and check again later, while this is
+   * still the current operation. Returns false when this was not a stop.
+   */
+  function scheduleStoppedRecheck(recovery: Recovery, operation: number): boolean {
+    if (!recovery.stopped) return false
+    const attempt = recovery.attempt ?? 0
+    setError({ code: "stopped", tone: "notice", message: t.message.stoppedPending, retryable: true, retryLabel: t.message.checkResponse })
+    const delay = STUDIO_STOP_RECHECK_MS[attempt]
+    if (delay === undefined) return true
+    clearRecheck()
+    recheckTimer.current = setTimeout(() => {
+      recheckTimer.current = null
+      if (operation !== operationRef.current) return
+      void reconcile({ ...recovery, attempt: attempt + 1 }, operation, { quiet: true })
+    }, delay)
+    return true
+  }
+
   async function send(text: string) {
     const content = text.trim()
     if (!content || content.length > STUDIO_MESSAGE_MAX || composerDisabled) return
     setAiBlocked(null)
+    stoppedRef.current = false
     const operation = beginOperation()
     setError(null)
     setRetryIntent(null)
@@ -447,7 +500,7 @@ export function StudioView({
     const providerRefused = result.code === "ai_paused" || result.code === "ai_unavailable"
     if (savedUserId || result.code === "aborted" || result.code === "network" || result.code === "stream" || (result.status >= 500 && !providerRefused)) {
       setOptimisticUser(null)
-      await reconcile({ conversationId, afterSeq: baseSeq, text: content, savedUserId }, operation)
+      await reconcile({ conversationId, afterSeq: baseSeq, text: content, savedUserId, stopped: result.code === "aborted" && stoppedRef.current }, operation)
       return
     }
 
@@ -460,6 +513,7 @@ export function StudioView({
   }
 
   function stopTurn() {
+    stoppedRef.current = true
     abortRef.current?.abort()
     abortRef.current = null
     setStreaming(false)

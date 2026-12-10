@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react"
 
 import type { PrototypeLocale } from "@/lib/copy"
 import { nextStepHref } from "@/lib/assistant/next-step"
+import { stashNewTaskGoal } from "@/lib/workspace/new-task-handoff"
 import { studioMessageAuthor, studioText } from "@/lib/studio/copy"
 import type { StudioArtifactPart, StudioCitationPart, StudioEvidencePart, StudioMessage, StudioMessagePart, StudioNextStepPart, StudioTextPart } from "@/lib/studio/types"
 import type { EvidenceReference } from "@/lib/pocket-assistant/contracts"
@@ -116,10 +117,12 @@ export function StudioMessageBubble({
     if (step) {
       const href = nextStepHref(basePath, step.step, locationSlug)
       if (href) {
-        const label = step.step.kind === "review_version" ? t.message.reviewVersion : t.message.openAction
+        const { kind, templateKey, objective } = step.step
+        const label = kind === "review_version" ? t.message.reviewVersion : kind === "start_task" ? t.message.startTask : t.message.openAction
+        const handOff = kind === "start_task" && templateKey && objective ? () => stashNewTaskGoal(templateKey, objective) : undefined
         nextSteps.push(
           <p key={`step-${nextSteps.length}`} className="studio-next-step">
-            <Link href={href}>{label}<ArrowRight aria-hidden="true" /></Link>
+            <Link href={href} onClick={handOff}>{label}<ArrowRight aria-hidden="true" /></Link>
           </p>,
         )
       }

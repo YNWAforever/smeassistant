@@ -12,7 +12,7 @@ import { artifactRepository } from "@/lib/repositories/artifacts";
 import { assetRepository } from "@/lib/repositories/assets";
 import { mailOutboxRepository } from "@/lib/repositories/mail-outbox";
 import { getBrand, type BrandProfile } from "@/lib/workspace/brand";
-import { deriveFaqQuestions } from "@/lib/workspace/faq-questions";
+import { deriveFaqQuestions, type FaqQuestion } from "@/lib/workspace/faq-questions";
 import { applicationRepository } from "@/lib/repositories/applications";
 import { workspaceReadRepository } from "@/lib/repositories/workspace-read";
 import { parseInstagramAccountRef } from "@/lib/repositories/instagram-connection";
@@ -522,16 +522,36 @@ async function buildBusinessContext(ctx: WorkspaceContext, row: ActionRow, actio
  * methods, so the detail page's labels and prefills can never disagree with
  * what generation actually grounds on.
  */
-async function buildFaqQuestions(ctx: WorkspaceContext, row: ActionRow, brand: BrandProfile): Promise<FaqQuestionField[]> {
+async function deriveActionFaqQuestions(workspaceId: string, row: Pick<ActionRow, "template_key" | "source_snapshot_id">): Promise<FaqQuestion[]> {
   if (row.template_key !== "visibility-content" || !row.source_snapshot_id) return [];
   const artifacts = artifactRepository();
-  const snapshot = await artifacts.assistantSnapshot(ctx.workspace.id, row.source_snapshot_id);
+  const snapshot = await artifacts.assistantSnapshot(workspaceId, row.source_snapshot_id);
   if (!snapshot) return [];
-  const aeoQueries = await artifacts.assistantAeoQueries(ctx.workspace.id, snapshot.jobId);
-  const questions = deriveFaqQuestions({
+  const aeoQueries = await artifacts.assistantAeoQueries(workspaceId, snapshot.jobId);
+  return deriveFaqQuestions({
     failingWebsiteChecks: (snapshot.websiteChecks?.results ?? []).filter((r) => !r.pass).map((r) => r.key),
     aeoQueries,
   });
+}
+
+/**
+ * The owner-facing questions behind each listed action's `owner_fact_*`
+ * inputs, keyed by action id. Same derivation as the action page, so Ask
+ * Kinnso asks the questions the owner will see there, not internal keys.
+ */
+export async function loadActionInputQuestions(workspaceId: string, actionIds: readonly string[]): Promise<Map<string, FaqQuestion[]>> {
+  const result = new Map<string, FaqQuestion[]>();
+  if (!actionIds.length) return result;
+  const rows = await workspaceReadRepository().actions(workspaceId, { ids: [...actionIds] });
+  await Promise.all(rows.map(async (row) => {
+    const questions = await deriveActionFaqQuestions(workspaceId, row);
+    if (questions.length) result.set(row.id, questions);
+  }));
+  return result;
+}
+
+async function buildFaqQuestions(ctx: WorkspaceContext, row: ActionRow, brand: BrandProfile): Promise<FaqQuestionField[]> {
+  const questions = await deriveActionFaqQuestions(ctx.workspace.id, row);
   return questions.map((q) => ({
     key: q.key,
     question: q.question,

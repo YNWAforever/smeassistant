@@ -2,6 +2,8 @@ import type { AssistantNextStep } from "@/lib/pocket-assistant/contracts"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+const TEMPLATE_KEY = /^[a-z][a-z-]{0,39}$/
+
 function isUuid(value: string | undefined): value is string {
   return typeof value === "string" && UUID.test(value)
 }
@@ -31,6 +33,10 @@ export function nextStepHref(basePath: string, step: AssistantNextStep, location
       return withQuery("/settings/integrations", [])
     case "open_actions":
       return withQuery("/actions", [])
+    case "start_task":
+      return typeof step.templateKey === "string" && TEMPLATE_KEY.test(step.templateKey)
+        ? withQuery("/actions/new", [`template=${step.templateKey}`])
+        : null
     default:
       return null
   }

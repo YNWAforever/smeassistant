@@ -4,9 +4,10 @@ import { AssistantAccessError } from "@/lib/assistant/errors";
 import { runLiveAssistant, type LiveRunInput } from "@/lib/assistant/live";
 import { fallbackIntentFor } from "@/lib/assistant/templates";
 import { AiBudgetRefusal, type AiBudgetDecision } from "@/lib/budgets/ai";
-import type { PrototypeLocale } from "@/lib/copy";
+import { copy as appCopy, type PrototypeLocale } from "@/lib/copy";
 import type { LLMChatMessage, LLMStreamOutcome, LLMUsage } from "@/lib/llm";
-import type { AssistantIntentId, DemoAssistantRunResponse, EvidenceReference } from "@/lib/pocket-assistant/contracts";
+import { START_TASK_OBJECTIVE_MAX, type AssistantIntentId, type AssistantNextStep, type DemoAssistantRunResponse, type EvidenceReference } from "@/lib/pocket-assistant/contracts";
+import { goalTemplateKeys } from "@/lib/workspace/templates";
 import { studioText } from "./copy";
 import type { StudioBriefingResult } from "./context";
 import {
@@ -289,7 +290,9 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
     const allowedActionIds = briefing.briefing.openActions.map((action) => action.id);
     const allowedVersionIds = briefing.briefing.waitingVersions.map((version) => version.id);
     const allowedEvidenceIds = briefing.evidenceCatalogue.map((entry) => entry.id);
-    const allowlist = { allowedEvidenceIds, allowedActionIds, allowedVersionIds };
+    // A viewer cannot create a task, so Kinnso never offers them one.
+    const allowedTemplateKeys = input.membership.role === "viewer" ? [] : goalTemplateKeys();
+    const allowlist = { allowedEvidenceIds, allowedActionIds, allowedVersionIds, allowedTemplateKeys };
     const evidenceById = new Map<string, EvidenceReference>(briefing.evidenceCatalogue.map((entry) => [entry.id, entry.ref]));
 
     let classification: StudioClassification = { intent: "answer", evidenceIds: [], nextStep: null };
@@ -303,9 +306,11 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
         id: action.id,
         title: action.title,
         state: action.state,
-        missingInputs: action.missingInputs,
+        // The owner-facing questions, so no model output can echo internal keys.
+        missingInputs: action.missingInputQuestions,
       })),
       allowedVersions: briefing.briefing.waitingVersions.map((version) => ({ id: version.id, actionId: version.actionId, versionNo: version.versionNo })),
+      allowedTaskTypes: allowedTemplateKeys.map((key) => ({ key, label: appCopy[locale].workspace.templates[key].title })),
       firstTurn,
     });
     // The classifier is a small best-effort JSON call; a transient provider
@@ -321,7 +326,7 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
       }
       if (classifierOutcome?.ok) break;
     }
-    if (classifierOutcome?.ok) classification = parseStudioClassification(classifierOutcome.result.text, allowlist);
+    if (classifierOutcome?.ok) classification = withStartTaskObjective(parseStudioClassification(classifierOutcome.result.text, allowlist), text);
 
     // v1.1: the first turn may name the conversation. This is cosmetic and must
     // never fail the turn; the deterministic first-message title is the fallback.
@@ -364,6 +369,18 @@ interface ExecuteCommon {
 function evidencePart(classification: Extract<StudioClassification, { evidenceIds: string[] }>, evidenceById: Map<string, EvidenceReference>): StudioMessagePart[] {
   const refs = resolveEvidenceCatalogue(classification.evidenceIds, Object.fromEntries(evidenceById));
   return refs.length ? [{ kind: "evidence", refs }] : [];
+}
+
+/**
+ * A start_task step carries the owner's own message as the goal it will
+ * prefill. The model only names the task type; it never writes the goal.
+ */
+export function withStartTaskObjective(classification: StudioClassification, ownerMessage: string): StudioClassification {
+  const step = classification.nextStep;
+  if (step?.kind !== "start_task") return classification;
+  const objective = ownerMessage.trim().slice(0, START_TASK_OBJECTIVE_MAX);
+  const nextStep: AssistantNextStep = objective ? { ...step, objective } : step;
+  return { ...classification, nextStep };
 }
 
 function nextStepPart(classification: StudioClassification): StudioMessagePart[] {

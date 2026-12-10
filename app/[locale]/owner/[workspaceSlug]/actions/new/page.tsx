@@ -67,6 +67,7 @@ async function GoalMode(page: OwnerPageContext) {
       locationId={location?.id ?? null}
       locations={page.locations}
       openActions={openActions}
+      initialTemplate={page.query?.template}
     />
   );
 }
