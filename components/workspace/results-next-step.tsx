@@ -32,7 +32,10 @@ export function ResultsNextStepCard({ locale, workspaceSlug, timezone, step, res
 }) {
   const t = resultsNextCopy[locale]
   const base = `/${locale}/owner/${workspaceSlug}`
-  const ownerFixable = step.gaps.some((gap) => gap.fix !== "next_scan")
+  // Only Instagram and Google can be set on the connections page. There is no
+  // website editor for owners yet, so that gap says who adds it instead of
+  // linking somewhere that cannot (Codex review on #209).
+  const fixableInConnections = step.gaps.some((gap) => gap.fix === "add_instagram" || gap.fix === "connect_google")
   return (
     <SectionCard className={`results-next-step${step.stale ? " results-next-step--stale" : ""}`}>
       <p className="eyebrow">{t.eyebrow}</p>
@@ -56,7 +59,7 @@ export function ResultsNextStepCard({ locale, workspaceSlug, timezone, step, res
               </li>
             ))}
           </ul>
-          {ownerFixable && <Link href={`${base}/business/integrations`}>{t.fixLink}<ArrowRight aria-hidden="true" /></Link>}
+          {fixableInConnections && <Link href={`${base}/business/integrations`}>{t.fixLink}<ArrowRight aria-hidden="true" /></Link>}
         </div>
       )}
     </SectionCard>

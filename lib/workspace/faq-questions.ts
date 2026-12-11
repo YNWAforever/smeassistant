@@ -8,6 +8,30 @@ export interface FaqQuestion {
   brandFactKey: string | null;
 }
 
+/** brand_profiles.facts keys are at most this long (lib/workspace/brand.ts). */
+const FACT_KEY_MAX = 80;
+
+/**
+ * The shop-profile key an owner's answer to this question is saved under:
+ * the canonical brandFactKey when there is one, else the question as the
+ * owner read it (profile keys are shown to owners as written). Codex review
+ * on #209: the save used the question text but prefill only read
+ * brandFactKey, so a saved answer to a search-derived question was asked again.
+ */
+export function profileFactKey(questionText: string, brandFactKey: string | null): string {
+  return brandFactKey ?? questionText.trim().slice(0, FACT_KEY_MAX);
+}
+
+/** A saved profile answer for this question, whichever language it was saved in. */
+export function profileFactFor(facts: Record<string, unknown>, question: { question: LocalizedText; brandFactKey: string | null }): string | null {
+  const keys = question.brandFactKey ? [question.brandFactKey] : [question.question.en, question.question["zh-HK"], question.question["zh-TW"]].map((text) => profileFactKey(text, null));
+  for (const key of keys) {
+    const value = facts[key];
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return null;
+}
+
 const CHECK_QUESTIONS: Partial<Record<WebsiteCheckKey, { question: LocalizedText; brandFactKey: string }>> = {
   opening_hours_text: {
     question: localized("What are your opening hours?", "你嘅營業時間係幾多？", "您的營業時間是幾點到幾點？"),

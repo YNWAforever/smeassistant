@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deriveFaqQuestions } from "./faq-questions";
+import { deriveFaqQuestions, profileFactFor, profileFactKey } from "./faq-questions";
 
 describe("deriveFaqQuestions", () => {
   it("prefers real un-cited search queries over website-check questions", () => {
@@ -65,5 +65,24 @@ describe("deriveFaqQuestions", () => {
       expect(q.question["zh-HK"].length).toBeGreaterThan(0);
       expect(q.question["zh-TW"].length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("profile fact lookup (Codex review on #209)", () => {
+  const [search] = deriveFaqQuestions({ failingWebsiteChecks: [], aeoQueries: ["roast goose wan chai"] });
+  const [hours] = deriveFaqQuestions({ failingWebsiteChecks: ["opening_hours_text"], aeoQueries: [] });
+
+  it("finds an answer saved under a search-derived question's text, in any language it was saved in", () => {
+    expect(search.brandFactKey).toBeNull();
+    const savedInZh = { [profileFactKey(search.question["zh-HK"], null)]: "燒鵝、叉燒" };
+    expect(profileFactFor(savedInZh, search)).toBe("燒鵝、叉燒");
+    expect(profileFactFor({ [profileFactKey(search.question.en, null)]: "Roast goose" }, search)).toBe("Roast goose");
+    expect(profileFactFor({}, search)).toBeNull();
+  });
+
+  it("uses the canonical key when there is one, and caps text keys at the profile's 80 characters", () => {
+    expect(profileFactKey(hours.question.en, hours.brandFactKey)).toBe("opening_hours");
+    expect(profileFactFor({ opening_hours: "11:00-22:00", [hours.question.en]: "ignored" }, hours)).toBe("11:00-22:00");
+    expect(profileFactKey(`  ${"x".repeat(100)} `, null)).toHaveLength(80);
   });
 });

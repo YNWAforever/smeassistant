@@ -12,7 +12,7 @@ import { artifactRepository } from "@/lib/repositories/artifacts";
 import { assetRepository } from "@/lib/repositories/assets";
 import { mailOutboxRepository } from "@/lib/repositories/mail-outbox";
 import { getBrand, type BrandProfile } from "@/lib/workspace/brand";
-import { deriveFaqQuestions, type FaqQuestion } from "@/lib/workspace/faq-questions";
+import { deriveFaqQuestions, profileFactFor, type FaqQuestion } from "@/lib/workspace/faq-questions";
 import { applicationRepository } from "@/lib/repositories/applications";
 import { workspaceReadRepository } from "@/lib/repositories/workspace-read";
 import { parseInstagramAccountRef } from "@/lib/repositories/instagram-connection";
@@ -575,7 +575,7 @@ async function buildFaqQuestions(ctx: WorkspaceContext, row: ActionRow, brand: B
     return {
       key: q.key,
       question: q.question,
-      prefill: q.brandFactKey ? brand.facts[q.brandFactKey] ?? null : null,
+      prefill: profileFactFor(brand.facts, q),
       brandFactKey: q.brandFactKey,
       saved: typeof saved === "string" && saved.trim() ? saved.trim() : null,
     };

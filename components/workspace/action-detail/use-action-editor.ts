@@ -7,6 +7,7 @@ import { resolveText } from "@/lib/domain"
 import { t } from "@/lib/i18n"
 import { fill } from "@/lib/copy-ui"
 import { offerStaleKind, type OfferStaleKind } from "@/lib/workspace/offer-format"
+import { profileFactFor, profileFactKey } from "@/lib/workspace/faq-questions"
 import { formatDateTime, stateLabel } from "@/lib/workspace/format"
 import type { VersionRow } from "@/lib/workspace/queries-pages"
 import { clientHydrated, serverHydrated, subscribeHydration, subscribeOnline } from "@/components/workspace/action-detail/helpers"
@@ -41,9 +42,10 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
   // its own, so its wording (in the owner's language) becomes the detail name.
   const profile = detail.profile ?? { ready: false, facts: {} }
   const savedAnswers = faqQuestions.flatMap((q) => q.saved
-    ? [{ key: q.key, question: resolveText(q.question, locale), value: q.saved, factKey: q.brandFactKey ?? resolveText(q.question, locale).trim().slice(0, 80) }]
+    ? [{ key: q.key, question: resolveText(q.question, locale), value: q.saved, factKey: profileFactKey(resolveText(q.question, locale), q.brandFactKey), inProfile: profileFactFor(profile.facts, q) === q.saved }]
     : [])
-  const answersNotInProfile = savedAnswers.filter((answer) => profile.facts[answer.factKey] !== answer.value)
+  // The same lookup the run's prefill uses, so "in your profile" means Kinnso will find it.
+  const answersNotInProfile = savedAnswers.filter((answer) => !answer.inProfile)
   const social = action.templateKey === "social-post"
   /**
    * P2.1 item 6 / P2.2 item 12. `gbp-profile-fix` and `ig-highlights` have no

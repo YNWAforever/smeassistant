@@ -127,7 +127,7 @@ export function DraftInputs({ ed }: { ed: ActionEditor }) {
               <div key={answer.key}>
                 <dt>{answer.question}</dt>
                 <dd dir="auto">{answer.value}</dd>
-                {profile.facts[answer.factKey] === answer.value && <dd className="saved-answers-in-profile"><Check aria-hidden="true" /> {ac.editor.savedToProfile}</dd>}
+                {answer.inProfile && <dd className="saved-answers-in-profile"><Check aria-hidden="true" /> {ac.editor.savedToProfile}</dd>}
               </div>
             ))}
           </dl>

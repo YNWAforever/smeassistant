@@ -223,6 +223,7 @@ describe("Results next step (QA F-06, F-07)", () => {
     expect(card.textContent).toContain("8 weeks ago");
     expect(card.textContent).toContain("Instagram");
     expect(card.textContent).toContain("Add your Instagram account");
+    expect(card.textContent).not.toContain("Add your website");
     expect(card.textContent).toContain("We'll try again on the next scan.");
     expect(card.querySelector('a[href="/en/owner/kam-man-house/business/integrations"]')).not.toBeNull();
   });
@@ -246,4 +247,13 @@ describe("Results next step (QA F-06, F-07)", () => {
     const card = withStep("en", step({ gaps: [{ source: "search_ai", fix: "next_scan" }] }))!;
     expect(card.querySelector('a[href$="/business/integrations"]')).toBeNull();
   });
+});
+
+it("does not send a missing website to a page that cannot edit it (Codex review on #209)", () => {
+  const root = document.createElement("div");
+  root.innerHTML = renderToStaticMarkup(<InsightsView locale="en" workspaceSlug="kam-man-house" timezone="Asia/Hong_Kong" locations={[{ slug: location.slug, name: location.name }]}
+    model={model()} nextStep={{ observedAt: at, ageDays: 2, stale: false, gaps: [{ source: "website", fix: "add_website" }], rescan: "ask_owner" }} />);
+  const card = root.querySelector(".results-next-step")!;
+  expect(card.textContent).toContain("Ask Fimmick to add it before the next scan.");
+  expect(card.querySelector('a[href$="/business/integrations"]')).toBeNull();
 });
