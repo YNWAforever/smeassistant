@@ -48,6 +48,29 @@ describe("T19 provider outcomes", () => {
     expect(observations).toEqual([expect.objectContaining({ state: "reported", late: true, providerRequestId: "provider-late-1", usage: { inputTokens: 17, outputTokens: 9 } })]);
     expect(JSON.stringify(observations)).not.toContain("LATE_TEXT_MUST_NOT_BECOME_A_DRAFT");
   });
+  it("keeps the usage grace period for task drafts past the old 55 s ceiling", async () => {
+    vi.useFakeTimers();
+    let release!: (response: Response) => void;
+    let signal!: AbortSignal;
+    vi.stubGlobal("fetch", vi.fn((_url, init) => { signal = init.signal; return new Promise<Response>(resolve => { release = resolve; }); }));
+    const observations: unknown[] = [], deferred: Promise<unknown>[] = [];
+    const { TASK_RUN_LLM_OPTIONS } = await import("./agents");
+    const { llmCompleteDetailed, settlementCeilingMs } = await import("./llm");
+    // The same settlement runs.ts asks for: output deadline + 5 s.
+    const call = llmCompleteDetailed("fixture", { ...TASK_RUN_LLM_OPTIONS,
+      usageSettlementTimeoutMs: TASK_RUN_LLM_OPTIONS.timeoutMs + 5_000,
+      onUsageObservation: async (value: unknown) => { observations.push(value); },
+      deferUsageSettlement: (work: Promise<unknown>) => { deferred.push(work); } });
+    await vi.advanceTimersByTimeAsync(TASK_RUN_LLM_OPTIONS.timeoutMs);
+    expect(await call).toMatchObject({ ok: false, code: "timeout", usagePending: true });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(signal.aborted).toBe(false);
+    release(new Response(JSON.stringify({ id: "provider-late-2", choices: [{ message: { content: "late" } }], usage: { prompt_tokens: 40, completion_tokens: 6000 } })));
+    await Promise.all(deferred);
+    expect(observations).toEqual([expect.objectContaining({ state: "reported", late: true, usage: { inputTokens: 40, outputTokens: 6000 } })]);
+    expect(settlementCeilingMs(45_000)).toBe(55_000);
+    expect(settlementCeilingMs(90_000)).toBe(100_000);
+  });
   it("durably reports unknown when the bounded settlement window expires instead of inventing zero usage", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));

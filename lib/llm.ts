@@ -216,6 +216,18 @@ async function deadlineFetch(request: (signal: AbortSignal) => Promise<Response>
   return deadline.wait(pending);
 }
 
+/**
+ * Longest wait for a tracked call's usage after its output deadline. The old
+ * flat 55 s cap stays the floor for every existing caller; a longer output
+ * deadline (task drafts: 90 s) keeps up to 10 s of grace instead of having its
+ * settlement window silently clipped to the output deadline, which recorded
+ * unknown usage for a response arriving just after it.
+ */
+export const USAGE_SETTLEMENT_GRACE_MS = 10_000;
+export function settlementCeilingMs(outputMs: number): number {
+  return Math.max(55_000, outputMs + USAGE_SETTLEMENT_GRACE_MS);
+}
+
 /** Opt-in tracked transport: work abort stops I/O, while admitted accounting uses the final reserve. */
 async function budgetedTrackedCompletion(request: (signal: AbortSignal) => Promise<Response>, opts: LLMOptions, budget: ExecutionBudget): Promise<LLMOutcome> {
   const timedOut: LLMOutcome = { ok: false, code: "timeout", retryable: false, usagePending: true };
@@ -225,7 +237,7 @@ async function budgetedTrackedCompletion(request: (signal: AbortSignal) => Promi
   const outputMs = Math.min(opts.timeoutMs ?? 20_000, remaining);
   // Leave the unknown-observation allowance INSIDE the original final deadline.
   const collectionMs = Math.max(0, Math.min(
-    Math.max(outputMs, Math.min(opts.usageSettlementTimeoutMs ?? outputMs, 55_000)),
+    Math.max(outputMs, Math.min(opts.usageSettlementTimeoutMs ?? outputMs, settlementCeilingMs(outputMs))),
     remaining, finalRemaining() - Math.min(1000, finalRemaining()),
   ));
   const deadline = requestDeadline(collectionMs, budget);
@@ -320,7 +332,7 @@ async function trackedCompletion(request: (signal: AbortSignal) => Promise<Respo
   if (opts.executionBudget) return budgetedTrackedCompletion(request, opts, opts.executionBudget);
   const controller = new AbortController();
   const outputMs = opts.timeoutMs ?? 20_000;
-  const settlementMs = Math.max(outputMs, Math.min(opts.usageSettlementTimeoutMs ?? outputMs, 55_000));
+  const settlementMs = Math.max(outputMs, Math.min(opts.usageSettlementTimeoutMs ?? outputMs, settlementCeilingMs(outputMs)));
   const timedOut: LLMOutcome = { ok: false, code: "timeout", retryable: false, usagePending: true };
   let late = false, closed = false;
   let providerRequestId: string | undefined;
