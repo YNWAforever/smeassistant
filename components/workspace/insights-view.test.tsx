@@ -201,3 +201,59 @@ it.each([
   const one = model({ ledgerComparable: false, ledger: { resolved: [], regressed: [], decayed: [] }, trend: buildTrendModel(null) });
   expect(insightsLeadSentence(one, "zh-HK", eligible)).toContain(expected);
 });
+
+describe("Results next step (QA F-06, F-07)", () => {
+  const measured = { status: "measured" as const, confidence: "high" as const, limitationCode: null, score: 60 };
+  const step = (overrides: Partial<import("@/lib/workspace/results-next-step").ResultsNextStep> = {}) => ({
+    observedAt: "2026-10-16T02:00:00Z", ageDays: 56, stale: true,
+    gaps: [{ source: "instagram" as const, fix: "add_instagram" as const }, { source: "search_ai" as const, fix: "next_scan" as const }],
+    rescan: "upgrade" as const, ...overrides,
+  });
+  function withStep(locale: "en" | "zh-HK" | "zh-TW", value: ReturnType<typeof step>, rescan?: React.ReactNode) {
+    const root = document.createElement("div");
+    root.innerHTML = renderToStaticMarkup(<InsightsView locale={locale} workspaceSlug="kam-man-house" timezone="Asia/Hong_Kong" locations={[{ slug: location.slug, name: location.name }]}
+      model={model({ headModuleStates: { google_business: measured, instagram: measured, search_ai: measured, website: measured } })} nextStep={value} rescan={rescan} />);
+    return root.querySelector(".results-next-step");
+  }
+
+  it("says how old the scan is, flags it when stale and says what was not checked with a fix", () => {
+    const card = withStep("en", step())!;
+    expect(card.textContent).toContain("This scan may be out of date");
+    expect(card.textContent).toContain("Last scan: 16 Oct");
+    expect(card.textContent).toContain("8 weeks ago");
+    expect(card.textContent).toContain("Instagram");
+    expect(card.textContent).toContain("Add your Instagram account");
+    expect(card.textContent).not.toContain("Add your website");
+    expect(card.textContent).toContain("We'll try again on the next scan.");
+    expect(card.querySelector('a[href="/en/owner/kam-man-house/business/integrations"]')).not.toBeNull();
+  });
+
+  it("never leaves a Lite owner at a dead end, and points others at the owner", () => {
+    expect(withStep("en", step())!.querySelector('a[href="/en/owner/kam-man-house/settings/plan"]')?.textContent).toContain("See the Growth plan");
+    const manager = withStep("zh-HK", step({ rescan: "ask_owner" }))!;
+    expect(manager.textContent).toContain("請店主再掃一次。");
+    expect(manager.querySelector('a[href$="/settings/plan"]')).toBeNull();
+  });
+
+  it("puts the real rescan button in the card when the owner can rescan", () => {
+    const card = withStep("zh-TW", step({ rescan: "button", stale: false, ageDays: 3, gaps: [] }), <button className="rescan-probe">再掃一次</button>)!;
+    expect(card.querySelector(".rescan-probe")).not.toBeNull();
+    expect(card.textContent).toContain("再掃描一次，看看有什麼變化");
+    expect(card.textContent).toContain("3 天前");
+    expect(card.querySelector(".results-next-gaps")).toBeNull();
+  });
+
+  it("hides the integrations link when only a retry can help", () => {
+    const card = withStep("en", step({ gaps: [{ source: "search_ai", fix: "next_scan" }] }))!;
+    expect(card.querySelector('a[href$="/business/integrations"]')).toBeNull();
+  });
+});
+
+it("does not send a missing website to a page that cannot edit it (Codex review on #209)", () => {
+  const root = document.createElement("div");
+  root.innerHTML = renderToStaticMarkup(<InsightsView locale="en" workspaceSlug="kam-man-house" timezone="Asia/Hong_Kong" locations={[{ slug: location.slug, name: location.name }]}
+    model={model()} nextStep={{ observedAt: at, ageDays: 2, stale: false, gaps: [{ source: "website", fix: "add_website" }], rescan: "ask_owner" }} />);
+  const card = root.querySelector(".results-next-step")!;
+  expect(card.textContent).toContain("Ask Fimmick to add it before the next scan.");
+  expect(card.querySelector('a[href$="/business/integrations"]')).toBeNull();
+});

@@ -17,6 +17,8 @@ export type DisplayPhaseKey =
   | "exported"
   | "awaiting_comparable_scan"
   | "measured"
+  | "draft_failed"
+  | "answers_saved"
   | "recommended";
 
 export const DISPLAY_PHASE_KEYS: DisplayPhaseKey[] = [
@@ -33,6 +35,8 @@ export const DISPLAY_PHASE_KEYS: DisplayPhaseKey[] = [
   "exported",
   "awaiting_comparable_scan",
   "measured",
+  "draft_failed",
+  "answers_saved",
   "recommended",
 ];
 

@@ -30,7 +30,7 @@ async function confirmSavedVersion(name: string) {
   await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name })); });
 }
 
-const clientMocks = vi.hoisted(() => ({ markApplied: vi.fn(), retractApplied: vi.fn(), runAction: vi.fn(), approveVersion: vi.fn(), exportVersion: vi.fn(), recordCopyFollowUp: vi.fn() }));
+const clientMocks = vi.hoisted(() => ({ markApplied: vi.fn(), retractApplied: vi.fn(), runAction: vi.fn(), approveVersion: vi.fn(), exportVersion: vi.fn(), recordCopyFollowUp: vi.fn(), saveBrandFacts: vi.fn() }));
 const toastMocks = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), message: vi.fn() }));
 
 vi.mock("@/lib/workspace/client", async (importOriginal) => ({
@@ -41,6 +41,7 @@ vi.mock("@/lib/workspace/client", async (importOriginal) => ({
   approveVersion: clientMocks.approveVersion,
   exportVersion: clientMocks.exportVersion,
   recordCopyFollowUp: clientMocks.recordCopyFollowUp,
+  saveBrandFacts: clientMocks.saveBrandFacts,
 }));
 vi.mock("sonner", () => ({ toast: toastMocks }));
 const downloadMocks = vi.hoisted(() => ({ copyToClipboard: vi.fn(async () => true), downloadText: vi.fn() }));
@@ -1822,5 +1823,80 @@ describe("copying an approved version", () => {
     expect(toastMocks.error).not.toHaveBeenCalled();
     expect(toastMocks.success).toHaveBeenCalledWith(expect.stringContaining("Approved text copied"));
     expect(clientMocks.recordCopyFollowUp).toHaveBeenCalledWith("act-1", { versionId: "ver-1", decision: "pending", locale: "en" });
+  });
+});
+
+describe("saved task answers (QA F-09, F-04)", () => {
+  afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+  function answered(profile?: ActionDetail["profile"], role: "owner" | "manager" | "viewer" = "owner") {
+    const value = detail("visibility-content");
+    value.faqQuestions = [
+      { key: "owner_fact_1", question: localized("What is your phone number?", "你嘅電話係？"), prefill: null, brandFactKey: "phone", saved: "+852 2345 6789" },
+      { key: "owner_fact_2", question: localized("Do you take group bookings?", "接唔接團體訂位？"), prefill: null, brandFactKey: null, saved: "Groups of 6 or more, by WhatsApp" },
+      { key: "owner_fact_3", question: localized("Unanswered?", "未答？"), prefill: null, brandFactKey: "opening_hours", saved: null },
+    ];
+    value.profile = profile;
+    return renderLive(<ActionDetailClient locale="en" workspaceSlug="kam-man-house" workspaceId="ws-1"
+      timezone="Asia/Hong_Kong" role={role} inScope location="yik-yam" detail={value}
+      auditRows={[]} locations={[]} approvedAssets={[]} />);
+  }
+
+  it("shows what the owner saved instead of letting the questions vanish", () => {
+    answered({ ready: true, facts: {} });
+    const panel = screen.getByRole("region", { name: "Your answers" });
+    expect(panel.textContent).toContain("What is your phone number?");
+    expect(panel.textContent).toContain("+852 2345 6789");
+    expect(panel.textContent).toContain("Groups of 6 or more, by WhatsApp");
+    expect(panel.textContent).not.toContain("Unanswered?");
+  });
+
+  it("saves the answers to the shop profile in one tap, keyed by profile fact or by the question", async () => {
+    clientMocks.saveBrandFacts.mockResolvedValue({ ok: true, data: { brand: {} } });
+    answered({ ready: true, facts: {} });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Also save to shop profile" })); });
+    expect(clientMocks.saveBrandFacts).toHaveBeenCalledWith("ws-1", {
+      phone: "+852 2345 6789",
+      "Do you take group bookings?": "Groups of 6 or more, by WhatsApp",
+    });
+    expect(toastMocks.success).toHaveBeenCalledWith("Saved to your shop profile");
+  });
+
+  it("marks answers already in the profile and only sends the rest", async () => {
+    clientMocks.saveBrandFacts.mockResolvedValue({ ok: true, data: { brand: {} } });
+    answered({ ready: true, facts: { phone: "+852 2345 6789" } });
+    expect(screen.getByRole("region", { name: "Your answers" }).textContent).toContain("In your shop profile");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Also save to shop profile" })); });
+    expect(clientMocks.saveBrandFacts).toHaveBeenCalledWith("ws-1", { "Do you take group bookings?": "Groups of 6 or more, by WhatsApp" });
+  });
+
+  it("hides the save once everything is in the profile", () => {
+    answered({ ready: true, facts: { phone: "+852 2345 6789", "Do you take group bookings?": "Groups of 6 or more, by WhatsApp" } });
+    expect(screen.queryByRole("button", { name: "Also save to shop profile" })).toBeNull();
+  });
+
+  it("sends the owner to set up the profile first rather than picking a voice for them", () => {
+    answered({ ready: false, facts: {} });
+    expect(screen.queryByRole("button", { name: "Also save to shop profile" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Open shop profile" }).getAttribute("href")).toBe("/en/owner/kam-man-house/business/profile");
+  });
+
+  it("offers the profile save to owners only; a manager can still edit answers", () => {
+    answered({ ready: true, facts: {} }, "manager");
+    expect(screen.queryByRole("button", { name: "Also save to shop profile" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Edit answers" })).toBeEnabled();
+  });
+
+  it("reopens the answers form with the saved values", () => {
+    answered({ ready: true, facts: {} });
+    fireEvent.click(screen.getByRole("button", { name: "Edit answers" }));
+    expect((screen.getByLabelText("What is your phone number?") as HTMLTextAreaElement).value).toBe("+852 2345 6789");
+    expect(screen.queryByRole("region", { name: "Your answers" })).toBeNull();
+  });
+
+  it("shows a viewer the answers without controls", () => {
+    answered({ ready: true, facts: {} }, "viewer");
+    expect(screen.getByRole("region", { name: "Your answers" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Edit answers" })).toBeNull();
   });
 });

@@ -267,6 +267,28 @@ describe("buildStudioBriefing", () => {
     expect(result.systemBriefing).not.toContain("brand_voice")
   })
 
+  it("tells the model what the owner already answered on a task, so it does not ask again (QA F-04)", async () => {
+    const faq = action({ id: "faq-action", templateKey: "visibility-content", requiredInputs: ["owner_fact_1", "owner_fact_2"], missingInputs: ["owner_fact_2"] })
+    const loadActionInputQuestions = vi.fn(async () => new Map([["faq-action", [
+      { key: "owner_fact_1" as const, question: text("What is your contact phone number?"), brandFactKey: "phone", saved: "+852 2345 6789" },
+      { key: "owner_fact_2" as const, question: text("How should a customer book?"), brandFactKey: "booking_contact", saved: null },
+    ]]]))
+    const result = await buildStudioBriefing(input({ deps: deps({ getHomeBrief: async () => homeBrief({ openActions: [faq], openActionCount: 1 }), loadActionInputQuestions }) }))
+    expect(result.briefing.openActions[0].ownerAnswers).toEqual([{ question: "What is your contact phone number?", answer: "+852 2345 6789" }])
+    expect(result.systemBriefing).toContain('owner already answered (confirmed, do not ask again): "What is your contact phone number?" = "+852 2345 6789"')
+    expect(result.systemBriefing).toContain('needs the owner to answer: "How should a customer book?"')
+  })
+
+  it("loads saved answers for fully answered tasks too", async () => {
+    const done = action({ id: "answered", requiredInputs: ["owner_fact_1"], missingInputs: [] })
+    const loadActionInputQuestions = vi.fn(async () => new Map([["answered", [
+      { key: "owner_fact_1" as const, question: text("Opening hours?"), brandFactKey: "opening_hours", saved: "x".repeat(400) },
+    ]]]))
+    const result = await buildStudioBriefing(input({ deps: deps({ getHomeBrief: async () => homeBrief({ openActions: [done], openActionCount: 1 }), loadActionInputQuestions }) }))
+    expect(loadActionInputQuestions).toHaveBeenCalledWith(WORKSPACE_ID, ["answered"])
+    expect(result.briefing.openActions[0].ownerAnswers?.[0].answer).toHaveLength(300)
+  })
+
   it("falls back to readable input labels when the questions cannot be loaded", async () => {
     const faq = action({ id: "faq-action", missingInputs: ["owner_fact_1"] })
     const result = await buildStudioBriefing(input({ deps: deps({ getHomeBrief: async () => homeBrief({ openActions: [faq], openActionCount: 1 }), loadActionInputQuestions: async () => { throw new Error("db down") } }) }))

@@ -24,7 +24,7 @@ import { localized, resolveText } from "@/lib/domain";
 import { llmComplete, llmCompleteDetailed, llmConfigured, type LLMUsage, type LLMOutcome } from "@/lib/llm";
 import { runErrorLabel } from "@/lib/assistant/draft-failure";
 import { checkAiBudget } from "@/lib/budgets/ai";
-import { deriveFaqQuestions } from "./faq-questions";
+import { deriveFaqQuestions, profileFactFor } from "./faq-questions";
 import { filterSelectedReviews, resolveBrandProvidedInputs, sampledReviewsFromRawData } from "./evidence-inputs";
 import { canUseOffer, type Offer } from "./offers";
 import { offerPromotionsEnabled } from "./offers-flag";
@@ -393,8 +393,8 @@ export async function runAgentForAction(
   const brandFacts = asRecord(brand?.facts);
   const faqPrefill: Record<string, string> = {};
   for (const question of faqQuestions) {
-    const stored = question.brandFactKey ? brandFacts[question.brandFactKey] : undefined;
-    if (typeof stored === "string" && stored.trim()) faqPrefill[question.key] = stored;
+    const stored = profileFactFor(brandFacts, question);
+    if (stored) faqPrefill[question.key] = stored;
   }
   // Server-resolved brand facts (brand_voice, language, approved_claim -- P2.3
   // item 16) and any FAQ prefill fill in first; the owner's own stored

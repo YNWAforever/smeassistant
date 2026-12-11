@@ -16,6 +16,8 @@ import type { InstagramInsightsPanel } from "@/lib/publishing/instagram-insights
 import { comparisonReasonText, findingLabel, formatDay, metricLabel, scorePercent, signed, withLocation } from "@/lib/workspace/format"
 import type { InsightsModel } from "@/lib/workspace/queries-pages"
 import { fill } from "@/lib/copy-ui"
+import { ResultsNextStepCard } from "@/components/workspace/results-next-step"
+import type { ResultsNextStep } from "@/lib/workspace/results-next-step"
 
 export interface InsightsViewProps {
   locale: PrototypeLocale
@@ -31,6 +33,8 @@ export interface InsightsViewProps {
   /** The rescan control for this location (RescanButton), built by the page; omitted when there is none. */
   rescanAllowed?: boolean
   rescan?: ReactNode
+  /** The scan's age, gaps and rescan path for one location (QA F-06/F-07); built by the page. */
+  nextStep?: ResultsNextStep | null
   /** "Continue this in Studio" when the Studio is enabled for this deployment. */
   studioHref?: string
 }
@@ -82,7 +86,7 @@ export function insightsLeadSentence(model: InsightsModel, locale: PrototypeLoca
   return fill(pc.missingBecause, { reason: comparisonReasonText(reason, locale) })
 }
 
-export function InsightsView({ locale, workspaceSlug, workspaceId = "", timezone, locations, model, instagramInsightsPanel = null, instagramInsightsCanPull = false, rescan, rescanAllowed = false, studioHref }: InsightsViewProps) {
+export function InsightsView({ locale, workspaceSlug, workspaceId = "", timezone, locations, model, instagramInsightsPanel = null, instagramInsightsCanPull = false, rescan, rescanAllowed = false, nextStep = null, studioHref }: InsightsViewProps) {
   const pc = copy[locale].workspaceHome.insights
   const base = `/${locale}/owner/${workspaceSlug}`
   const isAll = model.locationSlug === "all"
@@ -94,7 +98,9 @@ export function InsightsView({ locale, workspaceSlug, workspaceId = "", timezone
   return (
     <div className="insights-page">
       <PageIntro title={pc.leadTitle} description={isAll || head ? sentence : undefined} actions={<><LocationSelect locale={locale} value={model.locationSlug} locations={locations} className="location-select" ariaLabel={pc.chooseInsightsLocation} />{studioHref && <Link className="owner-studio-link" href={studioHref}>{copy[locale].workspaceHome.home.continueInStudio}<ArrowRight /></Link>}</>} />
-      {rescan}
+      {nextStep && !isAll && head
+        ? <ResultsNextStepCard locale={locale} workspaceSlug={workspaceSlug} timezone={timezone} step={nextStep} rescanButton={rescan} />
+        : rescan}
       {instagramInsightsPanel && (
         <InstagramInsightsCard
           locale={locale}

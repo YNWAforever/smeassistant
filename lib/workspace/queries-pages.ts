@@ -12,7 +12,7 @@ import { artifactRepository } from "@/lib/repositories/artifacts";
 import { assetRepository } from "@/lib/repositories/assets";
 import { mailOutboxRepository } from "@/lib/repositories/mail-outbox";
 import { getBrand, type BrandProfile } from "@/lib/workspace/brand";
-import { deriveFaqQuestions, type FaqQuestion } from "@/lib/workspace/faq-questions";
+import { deriveFaqQuestions, profileFactFor, type FaqQuestion } from "@/lib/workspace/faq-questions";
 import { applicationRepository } from "@/lib/repositories/applications";
 import { workspaceReadRepository } from "@/lib/repositories/workspace-read";
 import { parseInstagramAccountRef } from "@/lib/repositories/instagram-connection";
@@ -256,6 +256,10 @@ export interface FaqQuestionField {
   question: LocalizedText;
   /** From brand_profiles.facts, when the brand already has an answer -- so the owner is not asked to retype it. */
   prefill: string | null;
+  /** The shop-profile key this question maps to (opening_hours, phone, ...), or null for a search-derived question. */
+  brandFactKey: string | null;
+  /** What the owner already saved on this task (actions.provided_inputs), shown back to them (QA F-09). */
+  saved: string | null;
 }
 
 export interface ActionDetail {
@@ -268,6 +272,11 @@ export interface ActionDetail {
   scanInputs: ScanInputEvidence[];
   businessContext: BusinessContextSummary;
   faqQuestions: FaqQuestionField[];
+  /**
+   * Whether the shop profile has been saved once (so a facts-only save will not
+   * pick a voice for the owner), and its confirmed facts (QA F-04).
+   */
+  profile?: { ready: boolean; facts: Record<string, string> };
 }
 
 export interface InsightsSeriesPoint {
@@ -324,6 +333,8 @@ export interface InsightsModel {
   ledger: { resolved: string[]; regressed: string[]; decayed: string[] };
   perLocation: InsightsLocationSummary[];
   deliveries: DeliveredWorkRow[];
+  /** What the latest scan measured per source, for "what we couldn't check" (QA F-06); null without a scan. */
+  headModuleStates?: SnapshotRecord["moduleStates"] | null;
 }
 
 export interface AuditEventRow {
@@ -539,24 +550,36 @@ async function deriveActionFaqQuestions(workspaceId: string, row: Pick<ActionRow
  * inputs, keyed by action id. Same derivation as the action page, so Ask
  * Kinnso asks the questions the owner will see there, not internal keys.
  */
-export async function loadActionInputQuestions(workspaceId: string, actionIds: readonly string[]): Promise<Map<string, FaqQuestion[]>> {
-  const result = new Map<string, FaqQuestion[]>();
+export async function loadActionInputQuestions(workspaceId: string, actionIds: readonly string[]): Promise<Map<string, Array<FaqQuestion & { saved: string | null }>>> {
+  const result = new Map<string, Array<FaqQuestion & { saved: string | null }>>();
   if (!actionIds.length) return result;
   const rows = await workspaceReadRepository().actions(workspaceId, { ids: [...actionIds] });
   await Promise.all(rows.map(async (row) => {
     const questions = await deriveActionFaqQuestions(workspaceId, row);
-    if (questions.length) result.set(row.id, questions);
+    const provided = row.provided_inputs && typeof row.provided_inputs === "object" ? (row.provided_inputs as Record<string, unknown>) : {};
+    // QA F-04: the owner's saved answers travel with the questions, so Ask
+    // Kinnso does not ask for something already answered on the task.
+    if (questions.length) result.set(row.id, questions.map((q) => {
+      const saved = provided[q.key];
+      return { ...q, saved: typeof saved === "string" && saved.trim() ? saved.trim() : null };
+    }));
   }));
   return result;
 }
 
 async function buildFaqQuestions(ctx: WorkspaceContext, row: ActionRow, brand: BrandProfile): Promise<FaqQuestionField[]> {
   const questions = await deriveActionFaqQuestions(ctx.workspace.id, row);
-  return questions.map((q) => ({
-    key: q.key,
-    question: q.question,
-    prefill: q.brandFactKey ? brand.facts[q.brandFactKey] ?? null : null,
-  }));
+  const provided = row.provided_inputs && typeof row.provided_inputs === "object" ? (row.provided_inputs as Record<string, unknown>) : {};
+  return questions.map((q) => {
+    const saved = provided[q.key];
+    return {
+      key: q.key,
+      question: q.question,
+      prefill: profileFactFor(brand.facts, q),
+      brandFactKey: q.brandFactKey,
+      saved: typeof saved === "string" && saved.trim() ? saved.trim() : null,
+    };
+  });
 }
 
 const OPEN_STATES: ActionState[] = ["recommended", "needs_input", "ready", "in_progress"];
@@ -929,7 +952,10 @@ export async function getAction(ctx: WorkspaceContext, actionId: string): Promis
     buildBusinessContext(ctx, row, action, brand),
     buildFaqQuestions(ctx, row, brand),
   ]);
-  return { action, offerId: row.offer_id ?? null, versions, runs, measurements, scanInputs, businessContext, faqQuestions };
+  return {
+    action, offerId: row.offer_id ?? null, versions, runs, measurements, scanInputs, businessContext, faqQuestions,
+    profile: { ready: brand.voiceConfigured === true, facts: brand.facts },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1023,6 +1049,7 @@ export async function getInsights(ctx: WorkspaceContext, scope: LocationScope): 
     ledger: headDiff?.comparable ? { resolved: headDiff.resolved_findings, regressed: headDiff.regressed_findings, decayed: headDiff.decayed_findings } : { resolved: [], regressed: [], decayed: [] },
     perLocation,
     deliveries,
+    headModuleStates: head?.moduleStates ?? null,
   };
 }
 

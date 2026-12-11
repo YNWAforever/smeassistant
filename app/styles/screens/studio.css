@@ -839,6 +839,23 @@
   white-space: pre-wrap;
 }
 
+.studio-message-prose {
+  display: grid;
+  gap: 8px;
+}
+
+.studio-message-list {
+  margin: 0;
+  padding-inline-start: 1.25em;
+  font-size: 14px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.studio-message-list > li + li {
+  margin-top: 2px;
+}
+
 .studio-message-user .studio-message-text {
   max-width: 92%;
   padding: 10px 14px;
@@ -850,7 +867,7 @@
   opacity: 0.72;
 }
 
-.studio-streaming-text::after {
+.studio-streaming-text > :last-child::after {
   display: inline-block;
   width: 6px;
   height: 14px;
@@ -1810,7 +1827,7 @@
   }
 
   .studio-typing span,
-  .studio-streaming-text::after {
+  .studio-streaming-text > :last-child::after {
     animation: none !important;
     opacity: 0.7;
   }

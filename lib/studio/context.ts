@@ -54,6 +54,8 @@ export interface StudioBriefingAction {
    * same order: the action page's own question, never an internal key.
    */
   missingInputQuestions: string[];
+  /** Answers the owner already saved on this task (owner-typed, so confirmed), in the owner's language. */
+  ownerAnswers?: Array<{ question: string; answer: string }>;
 }
 
 export interface StudioBriefingVersion {
@@ -135,7 +137,7 @@ export interface StudioBriefingDeps {
   loadDiff?: (diffId: string | null, workspaceId: string, headJobId: string | null) => Promise<ScanDiffRow | null>;
   buildEvidenceRefs?: typeof buildEvidenceRefs;
   /** The questions behind `owner_fact_*` inputs, keyed by action id. */
-  loadActionInputQuestions?: (workspaceId: string, actionIds: readonly string[]) => Promise<Map<string, FaqQuestion[]>>;
+  loadActionInputQuestions?: (workspaceId: string, actionIds: readonly string[]) => Promise<Map<string, Array<FaqQuestion & { saved?: string | null }>>>;
   now?: () => Date;
 }
 
@@ -149,6 +151,8 @@ export interface StudioBriefingInput {
 }
 
 const OPEN_ACTION_LIMIT = 8;
+/** Bounds each saved answer copied into the briefing. */
+const OWNER_ANSWER_MAX = 300;
 const EVIDENCE_LIMIT = 12;
 
 function asStrings(value: unknown): string[] {
@@ -225,8 +229,10 @@ function visibleVersions(membership: Membership, rows: SignalRows["waitingVersio
  * questions. A failed read falls back to the generic input labels rather than
  * failing the whole turn.
  */
-async function loadInputQuestions(deps: ResolvedDeps, workspaceId: string, actions: readonly ActionOverview[]): Promise<Map<string, FaqQuestion[]>> {
-  const ids = actions.filter((action) => action.missingInputs.some((key) => key.startsWith("owner_fact_"))).map((action) => action.id);
+async function loadInputQuestions(deps: ResolvedDeps, workspaceId: string, actions: readonly ActionOverview[]): Promise<Map<string, Array<FaqQuestion & { saved?: string | null }>>> {
+  // Answered actions too (requiredInputs, not only missingInputs): their saved
+  // answers go into the briefing so Kinnso does not ask again (QA F-04).
+  const ids = actions.filter((action) => [...action.requiredInputs, ...action.missingInputs].some((key) => key.startsWith("owner_fact_"))).map((action) => action.id);
   if (!ids.length) return new Map();
   try {
     return await deps.loadActionInputQuestions(workspaceId, ids);
@@ -304,6 +310,9 @@ export async function buildStudioBriefing(input: StudioBriefingInput): Promise<S
     priority: action.priority,
     missingInputs: [...action.missingInputs],
     missingInputQuestions: action.missingInputs.map((key) => inputQuestion(key, questionsByAction.get(action.id), input.locale)),
+    ownerAnswers: (questionsByAction.get(action.id) ?? []).flatMap((question) => question.saved && !action.missingInputs.includes(question.key)
+      ? [{ question: question.question[input.locale] ?? question.question.en, answer: question.saved.slice(0, OWNER_ANSWER_MAX) }]
+      : []),
   }));
 
   const facts = asFactEntries(brandRow?.facts);
@@ -417,7 +426,7 @@ export function renderSystemBriefing(briefing: StudioBriefing, locale: Prototype
   if (briefing.openActions.length) {
     lines.push(`OPEN ACTIONS (${briefing.openActions.length} shown of ${briefing.openActionCount}, highest priority first):`);
     for (const action of briefing.openActions) {
-      lines.push(`- ${action.id} :: ${action.title} :: state ${action.state} :: priority ${action.priority}${action.missingInputQuestions.length ? ` :: needs the owner to answer: ${action.missingInputQuestions.map((question) => JSON.stringify(question)).join("; ")}` : ""}`);
+      lines.push(`- ${action.id} :: ${action.title} :: state ${action.state} :: priority ${action.priority}${action.missingInputQuestions.length ? ` :: needs the owner to answer: ${action.missingInputQuestions.map((question) => JSON.stringify(question)).join("; ")}` : ""}${action.ownerAnswers?.length ? ` :: owner already answered (confirmed, do not ask again): ${action.ownerAnswers.map((entry) => `${JSON.stringify(entry.question)} = ${JSON.stringify(entry.answer)}`).join("; ")}` : ""}`);
     }
   } else {
     lines.push("OPEN ACTIONS: none in scope right now.");

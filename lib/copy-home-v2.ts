@@ -16,6 +16,8 @@ export type HomeCopyV2 = {
   evidenceLimit: string
   review: string
   open: string
+  tryAgain: string
+  continueTask: string
   view: string
   waiting: string
   waitingLead: string
@@ -54,6 +56,8 @@ const en: HomeCopyV2 = {
   evidenceLimit: "A scan finding does not measure effects on customers, search rankings or clicks.",
   review: "Review draft",
   open: "Open task",
+  tryAgain: "Try the draft again",
+  continueTask: "Continue",
   view: "View task",
   waiting: "Waiting for you",
   waitingLead: "Drafts that need your confirmation before anything is used.",
@@ -92,6 +96,8 @@ const zhHK: HomeCopyV2 = {
   evidenceLimit: "掃描發現唔代表已量度到對顧客、搜尋排名或者點擊嘅影響。",
   review: "睇稿",
   open: "開始做",
+  tryAgain: "再試寫草稿",
+  continueTask: "繼續",
   view: "睇詳情",
   waiting: "等你確認",
   waitingLead: "呢啲稿要你確認咗，先會用。",
@@ -130,6 +136,8 @@ const zhTW: HomeCopyV2 = {
   evidenceLimit: "掃描發現不代表已量測對顧客、搜尋排名或點擊的影響。",
   review: "看稿",
   open: "開始做",
+  tryAgain: "再試一次草稿",
+  continueTask: "繼續",
   view: "看詳情",
   waiting: "等你確認",
   waitingLead: "這些稿要你確認後，才會使用。",

@@ -316,6 +316,11 @@ export function saveBrand(workspaceId: string, brand: BrandInput): Promise<Clien
   return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/brand`, { method: "PUT", headers: JSON_HEADERS, body: JSON.stringify(brand) });
 }
 
+/** Adds a task's answers to the shop profile (owner only; QA F-04). */
+export function saveBrandFacts(workspaceId: string, facts: Record<string, string>): Promise<ClientResult<{brand:import('./brand').BrandProfile}>> {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/brand`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ facts }) });
+}
+
 export function confirmInstagramHandle(workspaceId: string, handle: string, locale?: string): Promise<ClientResult<ConfirmInstagramHandleResult>> {
   return post(`/api/workspaces/${encodeURIComponent(workspaceId)}/instagram-handle`, locale ? { handle, locale } : { handle });
 }

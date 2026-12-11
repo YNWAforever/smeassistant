@@ -55,5 +55,5 @@ export interface OfferCardData {
 }
 
 
-export type Busy = null | "run" | "save" | "approve" | "decide" | "export" | "copy" | "inputs" | "applied"
+export type Busy = null | "run" | "save" | "approve" | "decide" | "export" | "copy" | "inputs" | "applied" | "profile"
 export type PreviewRole = "owner" | "manager" | "viewer"

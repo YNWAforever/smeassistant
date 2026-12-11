@@ -77,6 +77,19 @@ describe("displayPhaseKey", () => {
     expect(displayPhaseKey({ ...b, measurementState: "measured" })).toBe("measured");
     expect(displayPhaseKey(b)).toBe("recommended");
   });
+
+  it("tells the truth after the owner started (QA F-05)", () => {
+    expect(displayPhaseKey({ ...b, runState: "failed" })).toBe("draft_failed");
+    expect(displayPhaseKey({ ...b, runState: "timed_out", hasOwnerAnswers: true })).toBe("draft_failed");
+    expect(displayPhaseKey({ ...b, hasOwnerAnswers: true })).toBe("answers_saved");
+    expect(displayPhaseKey({ ...b, runState: "succeeded", hasOwnerAnswers: true })).toBe("answers_saved");
+    // A saved draft still stands when a later attempt fails.
+    expect(displayPhaseKey({ ...b, runState: "failed", approvalState: "draft" })).toBe("draft_ready");
+    // Missing details and a running draft still win.
+    expect(displayPhaseKey({ ...b, actionState: "needs_input", runState: "failed" })).toBe("needs_input");
+    expect(displayPhaseKey({ ...b, runState: "running", hasOwnerAnswers: true })).toBe("generating");
+    expect(displayPhaseKey({ ...b, applied: true, hasOwnerAnswers: true })).toBe("applied");
+  });
 });
 
 describe("displayPhaseKey Google publishing (P4.6)", () => {
@@ -228,6 +241,13 @@ describe("buildActionOverview", () => {
     expect(overview.displayPhaseKey).toBe("recommended");
     expect(overview.runState).toBe("queued");
     expect(overview.location.slug).toBe("all");
+  });
+
+  it("calls a task 'answers saved' only for answers the owner typed, never for brand-derived inputs", () => {
+    const brandOnly = buildActionOverview({ ...row, action_state: "recommended", required_inputs: ["brand_voice", "language"], provided_inputs: { brand_voice: "warm", language: "en" } }, { location: null, latestRun: null, latestVersion: null });
+    expect(brandOnly.displayPhaseKey).toBe("recommended");
+    const answered = buildActionOverview({ ...row, action_state: "ready", required_inputs: ["owner_fact_1", "brand_voice"], provided_inputs: { owner_fact_1: "+852 2345 6789", brand_voice: "warm" } }, { location: null, latestRun: null, latestVersion: null });
+    expect(answered.displayPhaseKey).toBe("answers_saved");
   });
 });
 

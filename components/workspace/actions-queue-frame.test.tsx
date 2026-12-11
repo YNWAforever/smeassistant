@@ -28,7 +28,19 @@ describe("Actions queue frame (Phase 4)", () => {
       `${base}/actions?location=yik-yam&view=due`, `${base}/actions?location=yik-yam&view=fixpack`,
     ]);
     expect(root.querySelectorAll(".action-tab-list a")).toHaveLength(0);
-    expect(root.querySelector('a[href*="view=completed"]')).toBeNull();
+  });
+
+  it("keeps finished work findable: a Done link with its count, outside More (QA F-08)", () => {
+    const counted = document.createElement("div");
+    counted.innerHTML = renderToStaticMarkup(
+      <ActionsQueueFrame locale="en" workspaceSlug="kam-man-house" role="owner" view="all" location="yik-yam" counts={{ all: 4, completed: 3 }} tabHref={(key) => tabHref(base, { location: "yik-yam" }, key)}><p>body</p></ActionsQueueFrame>,
+    );
+    const done = counted.querySelector<HTMLAnchorElement>("a.queue-done-link")!;
+    expect(done.getAttribute("href")).toBe(`${base}/actions?location=yik-yam&view=completed`);
+    expect(done.textContent).toBe("Completed · 3");
+    expect(done.closest("details")).toBeNull();
+    expect(frame("owner", "completed").querySelector("a.queue-done-link")?.getAttribute("aria-current")).toBe("page");
+    expect(frame("owner", "all", "zh-HK").querySelector("a.queue-done-link")?.textContent).toBe("已完成");
   });
 
   it("keeps the selected secondary view accessible and provides a way back to the waiting list", () => {

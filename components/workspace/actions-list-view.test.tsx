@@ -123,3 +123,27 @@ it.each([{ channel: "google" }, { status: "recommended" }, { assignee: "unassign
     filters={{ location: "primary", ...narrowing }} result={{ actions: [action], counts: { all: 1, drafts: 0, needs_input: 0, awaiting_approval: 0, completed: 0 }, nextCursor: null, hasMore: false }} />);
   expect(screen.getByRole("link", { name: "Clear filters" })).toHaveAttribute("href", "/en/owner/shop/actions?location=primary");
 });
+
+it.each([
+  ["en", "Draft didn't finish · try again", "Try again", "Answers saved · ready to draft", "Continue"],
+  ["zh-HK", "草稿未寫成 · 再試一次", "再試一次", "答案已存 · 可以寫草稿", "繼續"],
+  ["zh-TW", "草稿沒有完成 · 請再試一次", "再試一次", "答案已儲存 · 可以撰寫草稿", "繼續"],
+] as const)("%s cards say where a started task stands, not Recommended / Start (QA F-05)", (locale, failedPhase, failedCta, savedPhase, savedCta) => {
+  const failedRun = { id: "run", state: "failed" as const, created_at: "2026-10-02T00:00:00Z", started_at: null, finished_at: null, error: "no_model_output", usage_pending: false } as unknown as Parameters<typeof buildActionOverview>[1]["latestRun"];
+  const failed = buildActionOverview({ ...row, id: "failed" }, { location: null, latestRun: failedRun, latestVersion: null });
+  const saved = buildActionOverview({ ...row, id: "saved", template_key: "visibility-content", required_inputs: ["owner_fact_1"], provided_inputs: { owner_fact_1: "+852 2345 6789" } }, { location: null, latestRun: null, latestVersion: null });
+  render(<ActionsListView locale={locale} workspaceSlug="shop" workspaceId="w" timezone="Asia/Hong_Kong" role="owner" locations={[]} locationId={null}
+    filters={{}} result={{ actions: [failed, saved], counts: { all: 2, drafts: 0, needs_input: 0, awaiting_approval: 0, completed: 0 }, nextCursor: null, hasMore: false }} />);
+  const [failedCard, savedCard] = Array.from(document.querySelectorAll(".action-card"));
+  expect(failedCard).toHaveTextContent(failedPhase);
+  expect(failedCard.querySelector(".action-card-links a:last-child")).toHaveTextContent(failedCta);
+  expect(savedCard).toHaveTextContent(savedPhase);
+  expect(savedCard.querySelector(".action-card-links a:last-child")).toHaveTextContent(savedCta);
+});
+
+it("finished cards offer View, not Start (QA F-08)", () => {
+  const done = buildActionOverview({ ...row, action_state: "completed" }, { location: null, latestRun: null, latestVersion: null });
+  render(<ActionsListView locale="en" workspaceSlug="shop" workspaceId="w" timezone="Asia/Hong_Kong" role="owner" locations={[]} locationId={null}
+    filters={{ view: "completed" }} result={{ actions: [done], counts: { all: 0, drafts: 0, needs_input: 0, awaiting_approval: 0, completed: 1 }, nextCursor: null, hasMore: false }} />);
+  expect(document.querySelector(".action-card .action-card-links a:last-child")).toHaveTextContent("View task");
+});
