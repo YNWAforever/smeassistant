@@ -4,7 +4,14 @@ Production (`smeassistant.vercel.app`, `main` at `ef6fa22d`), UAT workspace `sme
 
 ## Status
 
-F-01 and F-02 are addressed on branch `fix/draft-runs-and-locale`: task drafts get 6,000 tokens / 90 s inside 120 s routes, every failed run and every empty model answer logs a metadata-only line, and workspace API calls send the page locale. F-01 needs a re-test on production after deploy; the logs will show the reason if it still fails.
+All sixteen findings are fixed in `main`:
+
+- **F-01, F-02:** #208.
+- **F-03 to F-10:** #209.
+- **F-11 to F-16:** #210.
+- **Task template wording (zh-HK):** branch `fix/zh-hk-task-register`, the rest of practical fix 8. Open tasks pick up the new wording on their next scan; new tasks get it at once.
+
+F-01 was re-tested on production after #208. The P1 and P2 fixes have not been re-tested on production.
 
 ## Test cases
 
