@@ -36,6 +36,14 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
   // customer question this fact answers, and prefills a brand fact already on
   // file so the owner is not asked to retype it.
   const faqQuestionByKey = new Map<string, (typeof faqQuestions)[number]>(faqQuestions.map((q) => [q.key, q]))
+  // QA F-09 / F-04: answers the owner already saved stay visible, and can be
+  // added to the shop profile. A search-derived question has no profile key of
+  // its own, so its wording (in the owner's language) becomes the detail name.
+  const profile = detail.profile ?? { ready: false, facts: {} }
+  const savedAnswers = faqQuestions.flatMap((q) => q.saved
+    ? [{ key: q.key, question: resolveText(q.question, locale), value: q.saved, factKey: q.brandFactKey ?? resolveText(q.question, locale).trim().slice(0, 80) }]
+    : [])
+  const answersNotInProfile = savedAnswers.filter((answer) => profile.facts[answer.factKey] !== answer.value)
   const social = action.templateKey === "social-post"
   /**
    * P2.1 item 6 / P2.2 item 12. `gbp-profile-fix` and `ig-highlights` have no
@@ -236,7 +244,7 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
     businessContext, busy, canApprove, canApproveCurrent, canAssert, canDeliver, canEdit, canGenerate, checklistCopy,
     checklistSteps, comment, comparing, conflict, content, delivery, dirty, effectiveRole, embedded, exported,
     editingVersionId, setEditingVersionId, confirmOpen, setConfirmOpen,
-    faqQuestionByKey, guardrailBadge, guardrailFlags, hydrated, inputs, inputValues, inScope, isApprovedCurrent,
+    answersNotInProfile, faqQuestionByKey, guardrailBadge, profile, savedAnswers, guardrailFlags, hydrated, inputs, inputValues, inScope, isApprovedCurrent,
     lastRunError, locale, location, locationName, measurements, mutationPending, neededKeys, needsRunReconciliation, offer,
     offersCopy, offersEnabled, offerStale, offline, ownerCheck, ownerCheckIdentity, pendingSelect, provenance,
     publishPanel, instagramPublishPanel, relatedAudit, reviewEvidence, role, router, runs, saveBeforeGenerationMessage, saveFailed,

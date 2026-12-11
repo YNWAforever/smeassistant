@@ -52,6 +52,13 @@
 .brand-check-head span{font-size:12px}
 .brand-check-panel>p{display:flex;margin:10px 0 0;padding-top:9px;gap:7px;border-top:1px solid var(--line-warm);font-size:12px}
 .brand-check-panel>p svg{width:13px;color:var(--amber)}
+.saved-answers-list{display:grid;gap:10px;margin:12px 0 0}
+.saved-answers-list>div{display:grid;gap:2px}
+.saved-answers-list dt{font-size:12px;color:var(--soft)}
+.saved-answers-list dd{margin:0;font-size:14px;overflow-wrap:anywhere;white-space:pre-wrap}
+.saved-answers-list .saved-answers-in-profile{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--soft)}
+.saved-answers-in-profile svg{width:13px;height:13px;color:var(--success-text)}
+.saved-answers .draft-editor-actions{margin-top:12px;flex-wrap:wrap}
 .approval-panel{display:grid;align-self:start;gap:12px}
 .approval-panel h2{font-size:19px}
 /* Not the plain paragraphs directly in a section card: the workspace-wide rule for those lives in shared.css. */

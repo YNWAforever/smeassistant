@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   enforceRateLimit: vi.fn(),
   getBrand: vi.fn(),
   putBrand: vi.fn(),
+  mergeBrandFacts: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => ({ authorizeWorkspaceRequest: (...args: unknown[]) => mocks.authorizeWorkspaceRequest(...args) }));
@@ -14,7 +15,7 @@ vi.mock("@/lib/security/rate-limit", async (importOriginal) => {
 });
 vi.mock("@/lib/workspace/brand", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/workspace/brand")>();
-  return { ...actual, getBrand: (...args: unknown[]) => mocks.getBrand(...args), putBrand: (...args: unknown[]) => mocks.putBrand(...args) };
+  return { ...actual, getBrand: (...args: unknown[]) => mocks.getBrand(...args), putBrand: (...args: unknown[]) => mocks.putBrand(...args), mergeBrandFacts: (...args: unknown[]) => mocks.mergeBrandFacts(...args) };
 });
 
 const WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
@@ -140,5 +141,48 @@ describe("PUT /api/workspaces/[workspaceId]/brand", () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     expect((await put(body)).status).toBe(503);
     spy.mockRestore();
+  });
+});
+
+function patch(payload: unknown, headers: Record<string, string> = {}) {
+  return import("./route").then(({ PATCH }) => PATCH(new Request(URL_BASE, { method: "PATCH", body: JSON.stringify(payload), headers }), PARAMS));
+}
+
+describe("PATCH /api/workspaces/[workspaceId]/brand (save task answers as shop facts)", () => {
+  it("lets the owner add facts, with the actor from authorization and the page locale", async () => {
+    mocks.authorizeWorkspaceRequest.mockResolvedValue(auth("owner"));
+    mocks.mergeBrandFacts.mockResolvedValue({ ...brand, facts: { phone: "+852 2345 6789" } });
+    const res = await patch({ facts: { phone: "+852 2345 6789" }, actorId: "spoof" }, { "x-sme-locale": "en" });
+    expect(res.status).toBe(200);
+    expect(mocks.authorizeWorkspaceRequest).toHaveBeenCalledWith({ id: WORKSPACE_ID }, { minRole: "owner" });
+    expect(mocks.mergeBrandFacts).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: WORKSPACE_ID, actorId: "user-1", facts: { phone: "+852 2345 6789" }, locale: "en" }));
+  });
+
+  it("refuses managers and viewers through the auth helper", async () => {
+    mocks.authorizeWorkspaceRequest.mockResolvedValue({ ok: false, status: 403, code: "forbidden" });
+    expect((await patch({ facts: { phone: "1" } })).status).toBe(403);
+    expect(mocks.mergeBrandFacts).not.toHaveBeenCalled();
+  });
+
+  it("rejects an empty or malformed body before writing", async () => {
+    mocks.authorizeWorkspaceRequest.mockResolvedValue(auth("owner"));
+    expect((await patch({ facts: {} })).status).toBe(400);
+    expect((await patch({ facts: { phone: 2 } })).status).toBe(400);
+    expect(mocks.mergeBrandFacts).not.toHaveBeenCalled();
+  });
+
+  it.each(["brand_profile_unset", "brand_facts_full", "brand_revision_conflict"])("answers 409 %s", async (code) => {
+    mocks.authorizeWorkspaceRequest.mockResolvedValue(auth("owner"));
+    mocks.mergeBrandFacts.mockRejectedValue(new Error(code));
+    const res = await patch({ facts: { phone: "1" } });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: code });
+  });
+
+  it("answers 429 when rate limited", async () => {
+    mocks.authorizeWorkspaceRequest.mockResolvedValue(auth("owner"));
+    mocks.enforceRateLimit.mockResolvedValue({ allowed: false, retryAfterSeconds: 30 });
+    expect((await patch({ facts: { phone: "1" } })).status).toBe(429);
+    expect(mocks.mergeBrandFacts).not.toHaveBeenCalled();
   });
 });

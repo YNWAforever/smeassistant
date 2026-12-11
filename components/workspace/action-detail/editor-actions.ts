@@ -4,7 +4,7 @@ import { toast } from "sonner"
 
 import type { DemoAssistantRunResponse } from "@/lib/pocket-assistant/contracts"
 import { copyToClipboard, downloadText } from "@/lib/download"
-import { approveVersion, decideVersion, exportVersion, markApplied as markAppliedRequest, retractApplied as retractAppliedRequest, runAction, saveAssistantVersion, saveVersion, updateAction, type ClientResult } from "@/lib/workspace/client"
+import { approveVersion, decideVersion, exportVersion, markApplied as markAppliedRequest, retractApplied as retractAppliedRequest, runAction, saveAssistantVersion, saveBrandFacts, saveVersion, updateAction, type ClientResult } from "@/lib/workspace/client"
 import { t } from "@/lib/i18n"
 import { fill } from "@/lib/copy-ui"
 import { aiBudgetRefusal } from "@/lib/budgets/messages"
@@ -21,7 +21,7 @@ import type { EditorState } from "@/components/workspace/action-detail/use-actio
  */
 export function createEditorActions(state: EditorState) {
   const {
-    ac, action, altText, applied, canApprove, canApproveCurrent, canDeliver, canEdit, canGenerate, checklistSteps, comment,
+    ac, action, altText, answersNotInProfile, applied, canApprove, savedAnswers, setInputValues, workspaceId, canApproveCurrent, canDeliver, canEdit, canGenerate, checklistSteps, comment,
     conflict, content, dirty, inputValues, locale, mutationPending, neededKeys, needsRunReconciliation, offersCopy,
     reviewEvidence, router, saveBeforeGenerationMessage, scanInputCopy, selectedReviews, selectedVersion,
     setAllowanceBlocked, setAltText, setBusy, setComment, setComparing, setConflict, setContent, setFactsNeeded,
@@ -89,6 +89,33 @@ export function createEditorActions(state: EditorState) {
     }
     if (result.data.versionId) setPendingSelect(result.data.versionId)
     toast.success(result.data.versionNo ? fill(ac.toasts.versionCreated, { n: result.data.versionNo }) : ac.toasts.runCompleted)
+    router.refresh()
+  }
+
+  /** Reopens the answers form with what was saved, so the owner can change it (QA F-09). */
+  function editAnswers() {
+    if (!canEdit || !savedAnswers.length) return
+    setInputValues((prev) => ({ ...prev, ...Object.fromEntries(savedAnswers.map((answer) => [answer.key, answer.value])) }))
+    setFactsNeeded(savedAnswers.map((answer) => answer.key))
+  }
+
+  /**
+   * Adds this task's saved answers to the shop profile, so other tasks and Ask
+   * Kinnso stop asking (QA F-04). Owner only, as Business settings are; the
+   * server re-checks the role and writes a normal brand revision.
+   */
+  async function saveAnswersToProfile() {
+    if (!canEdit || !answersNotInProfile.length) return
+    setBusy("profile")
+    const result = await saveBrandFacts(workspaceId, Object.fromEntries(answersNotInProfile.map((answer) => [answer.factKey, answer.value])))
+    setBusy(null)
+    if (!result.ok) {
+      if (result.status === 409 && result.error === "brand_facts_full") toast.error(ac.editor.profileFullToast)
+      else if (result.status === 409 && result.error === "brand_profile_unset") { toast.error(ac.editor.profileSetupFirst); router.refresh() }
+      else failureToast(result)
+      return
+    }
+    toast.success(ac.editor.savedToProfileToast)
     router.refresh()
   }
 
@@ -343,7 +370,7 @@ export function createEditorActions(state: EditorState) {
   }
 
   return {
-    generate, submitInputs, markApplied, retractApplied, toggleReview, addOwnerReviewNote, saveDraft,
+    generate, submitInputs, editAnswers, saveAnswersToProfile, markApplied, retractApplied, toggleReview, addOwnerReviewNote, saveDraft,
     createAssistantVersion, loadLatest, resolveConflict, approveDraft, setDecision, deliver
   }
 }

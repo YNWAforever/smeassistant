@@ -104,6 +104,15 @@ export type ActionCopy = {
     goToAssets: string
     prefilled: string
     saveAndGenerate: string
+    savedAnswersTitle: string
+    savedAnswersHint: string
+    editAnswers: string
+    saveToProfile: string
+    savedToProfile: string
+    profileSetupFirst: string
+    openProfile: string
+    savedToProfileToast: string
+    profileFullToast: string
     caption: string
     draft: string
     placeholder: string
@@ -294,6 +303,15 @@ export const actionEn: ActionCopy = {
     goToAssets: "Go to assets",
     prefilled: "Prefilled from a fact already saved in Brand settings; edit as needed.",
     saveAndGenerate: "Save inputs and generate",
+    savedAnswersTitle: "Your answers",
+    savedAnswersHint: "Kinnso uses these for this task's drafts.",
+    editAnswers: "Edit answers",
+    saveToProfile: "Also save to shop profile",
+    savedToProfile: "In your shop profile, so other tasks and Ask Kinnso can use it",
+    profileSetupFirst: "Set up your shop profile once, then you can save answers there in one tap.",
+    openProfile: "Open shop profile",
+    savedToProfileToast: "Saved to your shop profile",
+    profileFullToast: "Your shop profile is full. Remove a detail in Business first.",
     caption: "Caption",
     draft: "Draft",
     placeholder: "No draft yet. Generate one, or write here and save it as version 1.",
@@ -497,6 +515,15 @@ export const actionZhHK: ActionCopy = {
     goToAssets: "前往相片",
     prefilled: "已按品牌設定中已儲存的資料預填，可自行修改。",
     saveAndGenerate: "儲存資料並重新生成",
+    savedAnswersTitle: "你嘅答案",
+    savedAnswersHint: "Kinnso 寫呢個任務嘅草稿時會用呢啲資料。",
+    editAnswers: "修改答案",
+    saveToProfile: "同時儲存到店舖資料",
+    savedToProfile: "已儲存到店舖資料，其他任務同問 Kinnso 都用得到",
+    profileSetupFirst: "先設定一次店舖資料，之後就可以一按將答案存入去。",
+    openProfile: "打開店舖資料",
+    savedToProfileToast: "已儲存到店舖資料",
+    profileFullToast: "店舖資料已經滿咗，請先喺「店舖」移除一項。",
     caption: "帖文說明",
     draft: "草稿",
     placeholder: "尚未生成草稿。按「生成草稿」或直接撰寫，儲存後成為第 1 版。",
@@ -700,6 +727,15 @@ export const actionZhTW: ActionCopy = {
     goToAssets: "前往照片",
     prefilled: "已按品牌設定中已儲存的資料預填，可自行修改。",
     saveAndGenerate: "儲存資料並重新生成",
+    savedAnswersTitle: "你的答案",
+    savedAnswersHint: "Kinnso 撰寫這個任務的草稿時會使用這些資料。",
+    editAnswers: "修改答案",
+    saveToProfile: "同時儲存到店家資料",
+    savedToProfile: "已儲存到店家資料，其他任務和問 Kinnso 都能使用",
+    profileSetupFirst: "先設定一次店家資料，之後就能一鍵把答案存進去。",
+    openProfile: "打開店家資料",
+    savedToProfileToast: "已儲存到店家資料",
+    profileFullToast: "店家資料已滿，請先在「店裡」移除一項。",
     caption: "帖文說明",
     draft: "草稿",
     placeholder: "尚未生成草稿。按「生成草稿」或直接撰寫，儲存後成為第 1 版。",

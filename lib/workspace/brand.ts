@@ -182,3 +182,51 @@ export async function putBrand(input: PutBrandInput): Promise<BrandProfile> {
 
   return rowToBrand(data);
 }
+
+/**
+ * Owner-journey QA F-04: facts an owner typed into a task can be added to the
+ * shop profile in one tap. Validated with the same rules as a full brand save;
+ * keys are trimmed and must be non-empty.
+ */
+export function parseFactsPatch(raw: unknown): { ok: true; facts: Record<string, string> } | { ok: false; error: string } {
+  const body = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const parsed = factsRecord(body.facts);
+  if (!parsed.ok) return parsed;
+  const facts: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed.facts)) {
+    const cleanKey = key.trim();
+    if (!cleanKey || !value) return { ok: false, error: "facts keys and values must not be empty" };
+    facts[cleanKey] = value;
+  }
+  if (!Object.keys(facts).length) return { ok: false, error: "facts must include at least one entry" };
+  return { ok: true, facts };
+}
+
+/**
+ * Adds or updates the given facts and keeps everything else in the profile as
+ * it is. Written as a normal revision against the revision just read, so a
+ * concurrent Business-page save is never overwritten; one retry on conflict.
+ */
+export async function mergeBrandFacts(input: { workspaceId: string; actorId: string; facts: Record<string, string>; locale?: string | null; ipHash?: string | null }): Promise<BrandProfile> {
+  for (let attempt = 0; ; attempt++) {
+    const current = await getBrand(input.workspaceId);
+    // Saving a profile also records its voice. Never let a facts-only save
+    // pick "warm" on the owner's behalf; they set the profile up first.
+    if (!current.voiceConfigured) throw new Error("brand_profile_unset");
+    const facts = { ...current.facts, ...input.facts };
+    if (Object.keys(facts).length > MAX_FACTS) throw new Error("brand_facts_full");
+    try {
+      return await putBrand({
+        workspaceId: input.workspaceId,
+        actorId: input.actorId,
+        brand: { voice: current.voice, approved_claims: current.approvedClaims, prohibited_terms: current.prohibitedTerms, languages: current.languages, facts },
+        expectedRevisionId: current.revisionId ?? null,
+        locale: input.locale ?? null,
+        ipHash: input.ipHash ?? null,
+      });
+    } catch (error) {
+      if (attempt === 0 && error instanceof Error && error.message === "brand_revision_conflict") continue;
+      throw error;
+    }
+  }
+}

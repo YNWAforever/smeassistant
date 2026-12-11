@@ -1,4 +1,5 @@
-import { AlertTriangle, LoaderCircle, MessageSquare, Save, WandSparkles } from "lucide-react"
+import Link from "next/link"
+import { AlertTriangle, BookmarkPlus, Check, LoaderCircle, MessageSquare, Pencil, Save, WandSparkles } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -16,7 +17,7 @@ import type { ActionEditor } from "@/components/workspace/action-detail/use-acti
 /** The scanned reviews the next draft uses and the form for owner facts the agent asked for; it never guesses them. */
 export function DraftInputs({ ed }: { ed: ActionEditor }) {
   const {
-    ac, action, addOwnerReviewNote, approvedAssets, busy, canEdit, checklistCopy, checklistSteps, dirty,
+    ac, action, addOwnerReviewNote, answersNotInProfile, approvedAssets, base, busy, editAnswers, profile, role, saveAnswersToProfile, savedAnswers, canEdit, checklistCopy, checklistSteps, dirty,
     faqQuestionByKey, hydrated, inputs, inputValues, locale, neededKeys, reviewEvidence, scanInputCopy, selectedReviews,
     setInputValues, showInputForm, submitInputs, timezone, toggleReview
   } = ed
@@ -110,6 +111,40 @@ export function DraftInputs({ ed }: { ed: ActionEditor }) {
           ))}
           <div className="draft-editor-actions"><Button type="submit" disabled={!canEdit || (!checklistSteps && dirty)}>{busy === "inputs" || busy === "run" ? <LoaderCircle className="animate-spin" /> : checklistSteps ? <Save /> : <WandSparkles />} {checklistSteps ? checklistCopy.saveInputs : ac.editor.saveAndGenerate}</Button></div>
         </form>
+      )}
+      {/* QA F-09: saved answers stay visible; F-04: and can join the shop profile. */}
+      {!showInputForm && savedAnswers.length > 0 && (
+        <section className="brand-check-panel saved-answers" aria-label={ac.editor.savedAnswersTitle}>
+          <div className="brand-check-head">
+            <FactType type="Observed" />
+            <div>
+              <strong>{ac.editor.savedAnswersTitle}</strong>
+              <span>{ac.editor.savedAnswersHint}</span>
+            </div>
+          </div>
+          <dl className="saved-answers-list">
+            {savedAnswers.map((answer) => (
+              <div key={answer.key}>
+                <dt>{answer.question}</dt>
+                <dd dir="auto">{answer.value}</dd>
+                {profile.facts[answer.factKey] === answer.value && <dd className="saved-answers-in-profile"><Check aria-hidden="true" /> {ac.editor.savedToProfile}</dd>}
+              </div>
+            ))}
+          </dl>
+          {canEdit && (
+            <div className="draft-editor-actions">
+              <Button variant="outline" onClick={editAnswers}><Pencil /> {ac.editor.editAnswers}</Button>
+              {role === "owner" && answersNotInProfile.length > 0 && profile.ready && (
+                <Button variant="outline" onClick={() => void saveAnswersToProfile()}>
+                  {busy === "profile" ? <LoaderCircle className="animate-spin" /> : <BookmarkPlus />} {ac.editor.saveToProfile}
+                </Button>
+              )}
+            </div>
+          )}
+          {canEdit && role === "owner" && answersNotInProfile.length > 0 && !profile.ready && (
+            <p className="limitation-note">{ac.editor.profileSetupFirst} <Link href={`${base}/business/profile`}>{ac.editor.openProfile}</Link></p>
+          )}
+        </section>
       )}
     </>
   )
