@@ -18,6 +18,8 @@ export const NOTIFICATION_KINDS = [
   "delivery.exported",
   "usage.allowance_80",
   "schedule.due",
+  /** A draft that did not finish (QA F-14); sent only to whoever started it. */
+  "run.failed",
 ] as const;
 
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];

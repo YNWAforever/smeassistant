@@ -19,9 +19,10 @@ import { allowanceWarnAt, type Usage } from "@/lib/workspace/usage";
 export type DeliveryNoticeKind = "export" | "copy" | "publish";
 
 const DELIVERY_TITLES: Record<DeliveryNoticeKind, LocalizedText> = {
-  export: localized("Approved version exported", "已匯出確認版本"),
-  copy: localized("Approved version copied", "已複製確認版本"),
-  publish: localized("Approved reply published to Google", "已將確認回覆發佈到 Google"),
+  // QA F-14: the owner glossary (2026-10-26) says "confirmed" and "Used this month".
+  export: localized("Confirmed text downloaded", "已下載確認文字", "已下載確認文字"),
+  copy: localized("Confirmed text copied", "已複製確認文字", "已複製確認文字"),
+  publish: localized("Confirmed reply posted to Google", "確認回覆已貼上 Google", "確認回覆已發佈到 Google"),
 };
 
 export async function sendDeliveryNotices(input: {
@@ -41,12 +42,12 @@ export async function sendDeliveryNotices(input: {
       body:
         usage.allowance === null
           ? localized(
-              `${usage.approvedDeliveries} approved deliveries this period.`,
-              `本期已用 ${usage.approvedDeliveries} 次。`,
+              `Used this month: ${usage.approvedDeliveries}.`,
+              `本月已用 ${usage.approvedDeliveries} 次。`,
             )
           : localized(
-              `${usage.approvedDeliveries} of ${usage.allowance} approved deliveries used this period.`,
-              `本期已用 ${usage.approvedDeliveries} / ${usage.allowance} 次。`,
+              `Used this month: ${usage.approvedDeliveries} of ${usage.allowance}.`,
+              `本月已用 ${usage.approvedDeliveries} / ${usage.allowance} 次。`,
             ),
       href: home ? `${home}/actions/${input.actionId}` : null,
     });
@@ -82,12 +83,14 @@ export async function sendAllowanceNotice(input: { workspaceId: string; usage: U
       // Chinese locales use for approved deliveries, so an explicit
       // zh-TW form would imply a variant that does not exist.
       title: localized(
-        left === 1 ? "1 approved delivery left this period" : `${left} approved deliveries left this period`,
-        `本期尚餘 ${left} 次可用`,
+        left === 1 ? "1 use left this month" : `${left} uses left this month`,
+        `本月仲有 ${left} 次可以用`,
+        `本月還有 ${left} 次可用`,
       ),
       body: localized(
-        `${usage.approvedDeliveries} of ${usage.allowance} approved deliveries used. Upgrade for unlimited deliveries.`,
-        `已用 ${usage.approvedDeliveries} / ${usage.allowance} 次。升級即可不限次數。`,
+        `Used ${usage.approvedDeliveries} of ${usage.allowance} this month. The Growth plan has no monthly limit.`,
+        `本月已用 ${usage.approvedDeliveries} / ${usage.allowance} 次。增長方案冇每月上限。`,
+        `本月已用 ${usage.approvedDeliveries} / ${usage.allowance} 次。成長方案沒有每月上限。`,
       ),
       href: home ? `${home}/settings/plan` : null,
     });

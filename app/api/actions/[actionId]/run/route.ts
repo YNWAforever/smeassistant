@@ -6,6 +6,7 @@ import {
 } from "@/app/api/actions/_shared/mutation";
 import { logPauseRefusal, pauseState } from "@/lib/budgets/pause";
 import { RunError, runAgentForAction } from "@/lib/workspace/runs";
+import { sendDraftFailedNotice } from "@/lib/workspace/run-notices";
 import { after } from "next/server";
 
 /**
@@ -59,6 +60,9 @@ export async function POST(
       ipHash: auth.ipHash,
       deferUsageSettlement: work => after(() => work.then(() => undefined)),
     });
+    if (result.state === "failed") {
+      await sendDraftFailedNotice({ workspaceId: auth.scope.workspaceId, actionId, userId: auth.user.id });
+    }
     return json(result);
   } catch (error) {
     if (error instanceof RunError) {
