@@ -8,7 +8,7 @@
 
 export type WorkspaceActionsCopy = {
   actionsList: {
-    reviewDependency: string; reviewInputs: string; openAction: string; assignedMemberUnavailable: string; unassigned: string;
+    reviewDependency: string; reviewInputs: string; openAction: string; tryAgain: string; continueTask: string; assignedMemberUnavailable: string; unassigned: string;
     whyThisPriority: string; ownerEffort: string; assignee: string; due: string; inputs: string;
     missing: string; ready: string; lastChanged: string; seeEvidence: string; searchAi: string; comparePriorities: string;
     actionFilters: string; searchTitleAndSummary: string; search: string; filter: string; allChannels: string;
@@ -39,6 +39,8 @@ export const workspaceActionsEn: WorkspaceActionsCopy = {
     reviewDependency: "Connect Google",
     reviewInputs: "Add the missing facts",
     openAction: "Start",
+    tryAgain: "Try again",
+    continueTask: "Continue",
     assignedMemberUnavailable: "Assigned member unavailable",
     unassigned: "Unassigned",
     whyThisPriority: "Why this priority",
@@ -139,6 +141,8 @@ export const workspaceActionsZhHK: WorkspaceActionsCopy = {
     reviewDependency: "連接 Google",
     reviewInputs: "補返資料",
     openAction: "開始處理",
+    tryAgain: "再試一次",
+    continueTask: "繼續",
     assignedMemberUnavailable: "已指派成員不可用",
     unassigned: "未指派",
     whyThisPriority: "為何列為優先",
@@ -230,6 +234,8 @@ export const workspaceActionsZhTW: WorkspaceActionsCopy = {
     reviewDependency: "連接 Google",
     reviewInputs: "補上資料",
     openAction: "開始處理",
+    tryAgain: "再試一次",
+    continueTask: "繼續",
     assignedMemberUnavailable: "已指派成員不可用",
     unassigned: "未指派",
     whyThisPriority: "為何列為優先",

@@ -63,7 +63,12 @@ export function HomeView({
     ? copy.view
     : priority?.latestVersion?.approvalState === "draft"
       ? copy.review
-      : copy.open
+      // QA F-05: say where the task stands, not "start" after the owner began.
+      : priority?.displayPhaseKey === "draft_failed"
+        ? copy.tryAgain
+        : priority?.displayPhaseKey === "answers_saved"
+          ? copy.continueTask
+          : copy.open
   const conversationHref = withLocation(`${base}/conversation`, location)
   const askHref = (ask: "write_ig" | "reply_reviews" | "plan_week") => `${conversationHref}${conversationHref.includes("?") ? "&" : "?"}ask=${ask}`
 

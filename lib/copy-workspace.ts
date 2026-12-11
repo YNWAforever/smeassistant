@@ -456,6 +456,7 @@ export const workspaceEn: WorkspaceCopy = {
   phases: {
     requires_connection: "Requires connection", needs_input: "Needs details", generating: "Generating", draft_ready: "Draft ready", changes_requested: "Changes requested",
     approved_export_ready: "Approved · ready to copy", verified: "Verified on site", exported: "Exported", applied: "Applied (reported)", awaiting_comparable_scan: "Awaiting comparable scan", measured: "Measured", recommended: "Recommended",
+    draft_failed: "Draft didn't finish · try again", answers_saved: "Answers saved · ready to draft",
     publishing_to_google: "Publishing to Google · unconfirmed", published_on_google: "Published on Google",
   },
   basis: {
@@ -799,6 +800,7 @@ export const workspaceZhHK: WorkspaceCopy = {
   phases: {
     requires_connection: "需先連接", needs_input: "需補資料", generating: "寫稿中", draft_ready: "草稿已寫好", changes_requested: "要求修改",
     approved_export_ready: "已確認 · 可複製", verified: "已在網站核實", exported: "已匯出", applied: "已套用（店主回報）", awaiting_comparable_scan: "等可以同上次比", measured: "掃完有結果", recommended: "建議",
+    draft_failed: "草稿未寫成 · 再試一次", answers_saved: "答案已存 · 可以寫草稿",
     publishing_to_google: "發佈到 Google · 尚未確認", published_on_google: "已發佈到 Google",
   },
   basis: {
@@ -1125,7 +1127,7 @@ export const workspaceZhTW: WorkspaceCopy = {
   // Same 核實/查證 split as `basis.verified` above -- inheritance from
   // zh-HK is NOT safe for this verb (that is exactly the inversion the
   // previous slice shipped), so this key needs its own override here.
-  phases: { ...workspaceZhHK.phases, verified: "已在網站查證", publishing_to_google: "發布到 Google · 尚未確認", published_on_google: "已發布到 Google" },
+  phases: { ...workspaceZhHK.phases, draft_failed: "草稿沒有完成 · 請再試一次", answers_saved: "答案已儲存 · 可以撰寫草稿", verified: "已在網站查證", publishing_to_google: "發布到 Google · 尚未確認", published_on_google: "已發布到 Google" },
   states: { ...workspaceZhHK.states, unavailable: "無法取得", publishing: "發布中", published: "已發布" },
   freshness: { today: "今天更新", days: "{n} 天前更新" },
   checklistSteps: {

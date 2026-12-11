@@ -168,6 +168,8 @@ export function displayPhaseKey(input: {
   verified: boolean;
   /** The version was exported at least once (`first_exported_at` set). */
   exported?: boolean;
+  /** The owner saved at least one required input on this task (QA F-05). */
+  hasOwnerAnswers?: boolean;
 }): DisplayPhaseKey {
   // P4.6: deleting a Google reply leaves the version `cancelled` only when it
   // was never exported (cancel_published_reply restores 'exported' otherwise);
@@ -178,6 +180,10 @@ export function displayPhaseKey(input: {
   if (input.capability === "Requires connection") return "requires_connection";
   if (input.actionState === "needs_input") return "needs_input";
   if (input.runState === "queued" || input.runState === "running") return "generating";
+  // QA F-05: a draft that failed before any version exists is not
+  // "Recommended" -- the owner tried; say so and invite another go. With a
+  // saved version the draft below still stands, so this waits for none.
+  if (input.approvalState === null && (input.runState === "failed" || input.runState === "timed_out")) return "draft_failed";
   if (input.approvalState === "draft") return "draft_ready";
   if (input.approvalState === "changes_requested") return "changes_requested";
   if (input.approvalState === "approved" && deliveryState === "export_ready") return "approved_export_ready";
@@ -201,6 +207,8 @@ export function displayPhaseKey(input: {
   if (deliveryState === "exported") return "exported";
   if (input.measurementState === "awaiting_comparable_scan") return "awaiting_comparable_scan";
   if (input.measurementState === "measured") return "measured";
+  // QA F-05: answers are in and the next move is drafting, not starting.
+  if (input.approvalState === null && input.hasOwnerAnswers) return "answers_saved";
   return "recommended";
 }
 
@@ -222,6 +230,15 @@ function text(value: unknown, fallback: LocalizedText): LocalizedText {
 }
 
 const ALL_LOCATIONS = localized("All locations", "所有地點");
+
+/**
+ * Inputs only the owner types. Starting a run also writes brand-derived keys
+ * (brand_voice, language) into provided_inputs, so "any provided key" would
+ * call an untouched task "answers saved".
+ */
+function isOwnerTypedInput(key: string): boolean {
+  return key.startsWith("owner_fact_") || key === "menu_items" || key === "reviews_without_response";
+}
 
 export function buildActionOverview(row: ActionRow, ctx: ActionOverviewContext): ActionOverview {
   // No run row means nothing has been generated yet: `runState` reports
@@ -256,6 +273,7 @@ export function buildActionOverview(row: ActionRow, ctx: ActionOverviewContext):
     applied: ctx.applied ?? false,
     verified: ctx.verified ?? false,
     exported: Boolean(ctx.latestVersion?.first_exported_at),
+    hasOwnerAnswers: required.some((key) => isOwnerTypedInput(key) && typeof provided[key] === "string" && (provided[key] as string).trim() !== ""),
   });
   return {
     id: row.id,
