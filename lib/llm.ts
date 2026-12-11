@@ -189,6 +189,22 @@ function requestDeadline(timeoutMs: number, budget?: ExecutionBudget) {
   };
 }
 
+/**
+ * Metadata only, never content: an empty answer after `length` means the
+ * allowance went to reasoning, which nothing else in the logs would show.
+ * Shared by the tracked (task draft) and untracked paths.
+ */
+function logEmptyModelOutput(data: unknown, usage: LLMUsage): void {
+  const first = (data as { choices?: Array<{ finish_reason?: unknown }> } | null)?.choices?.[0];
+  const finishReason = first?.finish_reason;
+  const details = (data as { usage?: { completion_tokens_details?: { reasoning_tokens?: unknown } } } | null)?.usage?.completion_tokens_details;
+  console.error("[llm] empty model output", {
+    finishReason: typeof finishReason === "string" ? finishReason : null,
+    reasoningTokens: typeof details?.reasoning_tokens === "number" ? details.reasoning_tokens : null,
+    outputTokens: usage.outputTokens,
+  });
+}
+
 function cancelBody(body: ReadableStream<Uint8Array> | null | undefined): void {
   try { void body?.cancel().catch(() => {}); } catch { /* best-effort transport cleanup */ }
 }
@@ -257,9 +273,12 @@ async function budgetedTrackedCompletion(request: (signal: AbortSignal) => Promi
       const usage = readUsage(data);
       await observe({ state: "reported", usage, late, ...attribution() });
       const content = (data as { choices?: Array<{ message?: { content?: unknown } }> } | null)?.choices?.[0]?.message?.content;
-      return typeof content !== "string" ? { ok: false, code: "invalid_provider_response", retryable: false, usage }
-        : content.trim() ? { ok: true, result: { text: content.trim(), usage } }
-          : { ok: false, code: "no_model_output", retryable: false, usage };
+      if (typeof content !== "string") return { ok: false, code: "invalid_provider_response", retryable: false, usage };
+      if (!content.trim()) {
+        logEmptyModelOutput(data, usage);
+        return { ok: false, code: "no_model_output", retryable: false, usage };
+      }
+      return { ok: true, result: { text: content.trim(), usage } };
     } catch {
       // An already-started observation belongs to the caller's DB lifetime;
       // never launch a conflicting second write when its acknowledgement stalls.
@@ -354,6 +373,7 @@ async function trackedCompletion(request: (signal: AbortSignal) => Promise<Respo
       await observe({ state: "reported", usage, late, ...(providerRequestId ? { providerRequestId } : {}) });
       const content = (data as { choices?: Array<{ message?: { content?: unknown } }> } | null)?.choices?.[0]?.message?.content;
       if (typeof content !== "string") return { ok: false, code: "invalid_provider_response", retryable: false, usage };
+      if (!content.trim()) logEmptyModelOutput(data, usage);
       return content.trim() ? { ok: true, result: { text: content.trim(), usage } }
         : { ok: false, code: "no_model_output", retryable: false, usage };
     } catch (error) {
@@ -454,17 +474,7 @@ export async function llmCompleteDetailed(prompt: string, opts: LLMOptions = {})
     const usage = readUsage(data);
     if (typeof content !== "string") return { ok: false, code: "invalid_provider_response", retryable: false, usage };
     const text = content.trim();
-    if (!text) {
-      // Metadata only, never content: an empty answer after `length` means the
-      // allowance went to reasoning, which nothing else in the logs would show.
-      const finishReason = first && typeof first === "object" ? (first as { finish_reason?: unknown }).finish_reason : undefined;
-      const details = (data as { usage?: { completion_tokens_details?: { reasoning_tokens?: unknown } } } | null)?.usage?.completion_tokens_details;
-      console.error("[llm] empty model output", {
-        finishReason: typeof finishReason === "string" ? finishReason : null,
-        reasoningTokens: typeof details?.reasoning_tokens === "number" ? details.reasoning_tokens : null,
-        outputTokens: usage.outputTokens,
-      });
-    }
+    if (!text) logEmptyModelOutput(data, usage);
     return text ? { ok: true, result: { text, usage } } : { ok: false, code: "no_model_output", retryable: false, usage };
   } catch (err) {
     const name = typeof (err as { name?: unknown } | null)?.name === "string" ? (err as { name: string }).name : "unknown";

@@ -12,7 +12,7 @@ import { assetLocationScope, assetUsableByAction } from "@/lib/workspace/assets"
 import { inLocationScope, roleAtLeast, type Membership } from "@/lib/auth";
 import {
   AGENTS,
-  AGENT_LLM_OPTIONS,
+  TASK_RUN_LLM_OPTIONS,
   computeCostUsd,
   isAgentKey,
   parseAgentOutput,
@@ -90,14 +90,14 @@ export interface RunAgentResult {
 
 /**
  * Inline agent-run budget, reconciled with the calling route's
- * `export const maxDuration` (60 s for /api/actions/[actionId]/run and
+ * `export const maxDuration` (120 s for /api/actions/[actionId]/run and
  * /api/actions). ROUTE_MAX_DURATION_MS is the platform's hard ceiling; the
  * agent may use everything except a reserve for persisting the terminal state,
  * because a run that gets killed before persistence.finish() is stranded at
  * 'running' with no reaper to clear it. MIN_ATTEMPT_MS stops us starting an
  * attempt so short it could only ever time out.
  */
-export const ROUTE_MAX_DURATION_MS = 60_000;
+export const ROUTE_MAX_DURATION_MS = 120_000;
 export const FINALIZE_RESERVE_MS = 5_000;
 export const MIN_ATTEMPT_MS = 8_000;
 export const MAX_AGENT_ATTEMPTS = 2;
@@ -564,12 +564,13 @@ export async function runAgentForAction(
   // outcome (or thrown transport) replaces this with measured or unknown usage.
   let usage: LLMUsage = { inputTokens: 0, outputTokens: 0 };
   let output: AgentOutput | null = null,
-    reason: string | undefined;
+    reason: string | undefined,
+    attempts = 0;
   try {
     const prompt = agent.buildPrompt(ctx);
-    // The route runs this inline under maxDuration=60, so the old fixed
-    // "two attempts, 45 s each" loop could ask for 90 s of model time inside a
-    // 60 s function: the platform killed the handler mid-second-attempt and
+    // The route runs this inline under maxDuration (ROUTE_MAX_DURATION_MS).
+    // An old fixed "two attempts, 45 s each" loop once asked for 90 s of model
+    // time inside a 60 s function: the platform killed the handler mid-second-attempt and
     // persistence.finish() never ran, leaving the action_run stranded at
     // 'running' forever (nothing writes the 'timed_out' state). Attempts are
     // now bounded by what is actually left of the budget, and finalization
@@ -584,13 +585,14 @@ export async function runAgentForAction(
         break;
       }
       let outcome: LLMOutcome;
+      attempts += 1;
       try {
         const options = {
-          ...AGENT_LLM_OPTIONS,
-          timeoutMs: Math.min(AGENT_LLM_OPTIONS.timeoutMs, remaining),
+          ...TASK_RUN_LLM_OPTIONS,
+          timeoutMs: Math.min(TASK_RUN_LLM_OPTIONS.timeoutMs, remaining),
           // One conversation per run: both attempts share the provider session.
           sessionId: String(runId),
-          usageSettlementTimeoutMs: Math.min(remaining, AGENT_LLM_OPTIONS.timeoutMs + 5_000),
+          usageSettlementTimeoutMs: Math.min(remaining, TASK_RUN_LLM_OPTIONS.timeoutMs + 5_000),
           deferUsageSettlement: input.deferUsageSettlement,
         };
         outcome = await invokeProviderAttempt({
@@ -668,6 +670,20 @@ export async function runAgentForAction(
   } catch {
     reason = "action_run_failed";
     output = null;
+  }
+  if (reason) {
+    // Metadata only (never prompt or output text): without this line a failed
+    // draft left no trace in the runtime logs, so neither the owner's retry nor
+    // the team could tell a timeout from an empty answer.
+    console.error("[agent-run] failed", {
+      runId: String(runId),
+      agentKey,
+      templateKey: template.key,
+      reason,
+      attempts,
+      elapsedMs: Date.now() - (deadline - AGENT_RUN_BUDGET_MS),
+      outputTokens: usage.outputTokens,
+    });
   }
   // Persistence is outside the model catch: a rollback must surface as unavailable,
   // never a false succeeded/failed terminal result or a second finish attempt.

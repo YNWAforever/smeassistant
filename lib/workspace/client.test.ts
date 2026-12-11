@@ -12,6 +12,7 @@ import {
   idempotencyKeyFor,
   inviteMember,
   mintIdempotencyKey,
+  pageLocale,
   removeMember,
   rescanLocation,
   runAction,
@@ -56,6 +57,27 @@ describe("mutation helpers", () => {
     expect(url).toBe("/api/actions/a1/run");
     expect(init.method).toBe("POST");
     expect(JSON.parse(String(init.body))).toEqual({ inputs: { text_only: true } });
+  });
+
+  it("sends the page's locale so the server answers in the owner's language", async () => {
+    window.history.pushState({}, "", "/en/owner/shop/actions/a1");
+    fetchMock.mockResolvedValue(reply(200, { runId: "r1", state: "failed", error: "AI drafting is unavailable right now" }));
+    await runAction("a1");
+    const headers = new Headers(lastCall().init.headers);
+    expect(headers.get("x-sme-locale")).toBe("en");
+    expect(headers.get("content-type")).toBe("application/json");
+
+    window.history.pushState({}, "", "/zh-TW/owner/shop");
+    await updateAction("a1", { provided_inputs: { brand_voice: "warm" } });
+    expect(new Headers(lastCall().init.headers).get("x-sme-locale")).toBe("zh-TW");
+    window.history.pushState({}, "", "/");
+  });
+
+  it("reads the locale only from a real locale segment", () => {
+    expect(pageLocale("/en/owner/shop")).toBe("en");
+    expect(pageLocale("/zh-HK")).toBe("zh-HK");
+    expect(pageLocale("/fr/owner/shop")).toBeNull();
+    expect(pageLocale("/")).toBeNull();
   });
 
   it("maps a 409 to { ok: false, status, error } using the server's error code", async () => {

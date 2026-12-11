@@ -7,4 +7,4 @@
  * the F-14 in-flight check, and importing the reaper there would pull its
  * repository and audit modules into every artifact import.
  */
-export const RUN_STALE_AFTER_MS = 3 * 60 * 1000;
+export const RUN_STALE_AFTER_MS = 5 * 60 * 1000;

@@ -8,6 +8,7 @@ import type {
 import type { Membership } from "@/lib/auth";
 import { rowToSnapshot } from "./snapshots";
 import { scannedReviewKey } from "./evidence-inputs";
+import { TASK_RUN_LLM_OPTIONS } from "@/lib/agents";
 import { AGENT_RUN_BUDGET_MS, offerSatisfied, runAgentForAction, snapshotEvidence } from "./runs";
 import type { Offer } from "./offers";
 const action = {
@@ -167,6 +168,17 @@ describe("T19 generation provider classification", () => {
     expect(await run({ llmDetailed })).toMatchObject({ state: "failed" });
     expect(llmDetailed).toHaveBeenCalledTimes(1);
     expect(finish).toHaveBeenCalledWith(expect.objectContaining({ reason: code, usage: { inputTokens: null, outputTokens: null }, output: null }));
+  });
+  it("logs one metadata-only line for a failed run", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await run({ llmDetailed: vi.fn(async () => ({ ok: false as const, code: "no_model_output" as const, retryable: false })) });
+      const line = error.mock.calls.find(([tag]) => tag === "[agent-run] failed");
+      expect(line?.[1]).toMatchObject({ reason: "no_model_output", attempts: 1, outputTokens: null });
+      expect(Object.keys(line?.[1] as object).sort()).toEqual(["agentKey", "attempts", "elapsedMs", "outputTokens", "reason", "runId", "templateKey"]);
+    } finally {
+      error.mockRestore();
+    }
   });
   it("does not wait past the deadline for a long Retry-After", async () => {
     const llmDetailed = vi.fn(async () => ({ ok: false as const, code: "provider_rate_limited" as const, retryable: true, retryAfterSeconds: 300 }));
@@ -569,7 +581,7 @@ ${limitations.join("\n")}`;
     const options = llm.mock.calls[0][1];
     // Never more than the agent default, and never more than what is left of
     // the route budget after reserving finalization time.
-    expect(options.timeoutMs).toBeLessThanOrEqual(45_000);
+    expect(options.timeoutMs).toBeLessThanOrEqual(TASK_RUN_LLM_OPTIONS.timeoutMs);
     expect(options.timeoutMs).toBeLessThanOrEqual(AGENT_RUN_BUDGET_MS);
     expect(options.timeoutMs).toBeGreaterThan(0);
   });

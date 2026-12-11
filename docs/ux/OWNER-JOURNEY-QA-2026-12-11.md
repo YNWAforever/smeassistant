@@ -1,0 +1,77 @@
+# Owner journey QA — 2026-12-11
+
+Production (`smeassistant.vercel.app`, `main` at `ef6fa22d`), UAT workspace `smeassistant-uat-sme-uat-20261016-cb1419df`, signed in as its owner. Phone width (391 px) first, then a 1440 px desktop, in English and zh-HK. Test data was typed into the UAT workspace only; nothing was confirmed, copied or exported, so no allowance was used.
+
+## Status
+
+F-01 and F-02 are addressed on branch `fix/draft-runs-and-locale`: task drafts get 6,000 tokens / 90 s inside 120 s routes, every failed run and every empty model answer logs a metadata-only line, and workspace API calls send the page locale. F-01 needs a re-test on production after deploy; the logs will show the reason if it still fails.
+
+## Test cases
+
+| ID | Journey step | Steps | Expected | Result |
+|---|---|---|---|---|
+| OJ-01 | Sign in | Open a workspace URL signed out; sign in with Google in the in-app browser | Lands on Today | **Fail (env)** — first attempt left a blank tab and no session; second attempt worked |
+| OJ-02 | Today | Open Today | One next step, why, ask box, month counts | Pass, with copy issues (F-11, F-13) |
+| OJ-03 | Today → task | Press **Open task** | Task opens promptly with feedback | **Partial** — over 1 s with no loading feedback (F-12) |
+| OJ-04 | Why this? | Expand **Why this?** | Plain reason, source and date | Pass; evidence is 8 weeks old with no freshness note (F-07) |
+| OJ-05 | Answer task questions | Type three answers, **Save inputs and generate** | Answers saved, draft appears | **Fail** — answers saved; draft failed after ~55 s (F-01) |
+| OJ-06 | Retry draft | **Reload draft and run status**, then **Generate a draft** | Draft appears | **Fail** — failed again after ~65 s (F-01) |
+| OJ-07 | Error language | Read the failure message on the English page | English message | **Fail** — message is in Cantonese (F-02) |
+| OJ-08 | Saved answers visible | Reopen the task after saving answers | Answers shown as saved | **Fail** — questions vanish, answers not shown (F-09) |
+| OJ-09 | Tasks list | Open Tasks | Task shows its real state | **Fail** — still "Recommended / Start" after answers and two failures (F-05) |
+| OJ-10 | Finished work | Look for the completed review-reply task | Findable in Tasks or Results | **Fail** — not in Tasks or Results (F-08) |
+| OJ-11 | New task | Open **New** | Clear choices, start quickly | **Partial** — confusing labels, start button far down on phone (F-10) |
+| OJ-12 | Ask Kinnso | New conversation → "What should I do first?" | Plain, readable answer | **Fail** — raw `**`, `ev:9`, `state: ready` shown (F-03) |
+| OJ-13 | Kinnso knows answers | Ask after answering the task's questions | Kinnso uses the owner's answers | **Fail** — asks for them again (F-04) |
+| OJ-14 | Shop facts | Business → Seats, hours and other facts | Facts typed in tasks appear | **Fail** — "No confirmed facts yet" (F-04) |
+| OJ-15 | Results | Open Results | Shows change, or how to get it | **Partial** — no rescan button, 25 % coverage unexplained (F-06) |
+| OJ-16 | Notifications | Open the bell | Recent, relevant, current wording | **Fail** — "approved / exported / deliveries" wording; no failed-draft notice (F-14) |
+| OJ-17 | zh-HK register | Today and a task in zh-HK | One consistent Cantonese register | **Partial** — task and follow-up text in formal written Chinese (F-15) |
+| OJ-18 | Desktop layout | Today and a task at 1440 px | Sidebar layout, same content | Pass |
+
+## Findings, ranked
+
+**P0 — blocks the core job**
+
+- **F-01 Task drafting fails on production.** Two tries on the FAQ task, ~55 s and ~65 s, no draft. Server returned `state: failed` (first `provider_usage_pending`, then an unmapped reason). Ask Kinnso answered in 29 s, so the AI service is up. Likely cause: the draft run allows 45 s of model time (`AGENT_LLM_OPTIONS.timeoutMs`) inside a 60 s route (`maxDuration`) while asking for up to 4,000 JSON tokens. No runtime log line was written for either run, so neither the owner nor the team can see why.
+- **F-02 Wrong language on API errors.** `runAction` sends no locale, and `/api/*` requests do not get `x-sme-locale`, so `localeFrom` falls back to zh-HK. English and zh-TW owners see Cantonese errors, and the run's `locale` (used in the prompt context) is zh-HK for them too.
+
+**P1 — confusing or wasteful**
+
+- **F-03 Kinnso answers show raw markdown and internal codes.** Replies render as plain text (`message-bubble.tsx`), so `**bold**` and `- ` appear literally; the prompt asks for `ev:N` citations, and answers also leak `state: ready`, "action page", "authorised person".
+- **F-04 Facts don't travel.** Phone, booking method and hours typed into a task are not offered to the shop profile, Kinnso asks for them again, and Business still says "Seats, hours and other facts: To do".
+- **F-05 Task list hides real state.** After answers and two failed drafts the card still says Recommended / Start. It should say Continue and show "Draft failed — try again".
+- **F-06 Results is a dead end.** "Scan again later" without a button; 25 % coverage with no "connect Instagram to check more" path; Google shows connected but no prompt to rescan.
+- **F-07 Old evidence isn't flagged.** The next step rests on a scan from 16 Oct (8 weeks); nothing says so or offers a fresh scan.
+- **F-08 Finished work disappears.** The completed review reply is only on Today's follow-up card; Tasks has no Done view and Results doesn't show what the owner did.
+- **F-09 Saved answers vanish.** After saving, the three questions disappear and nothing shows the saved answers.
+- **F-10 New task is hard to start on a phone.** Cards labelled "Your idea" the owner never had; example text about a lunch set on a review-reply task; required inputs shown as warnings although the scan has the reviews; **Start writing** far below.
+
+**P2 — polish**
+
+- **F-11** Today's follow-up card: "Independent verification is pending; an owner statement does not confirm publication or improved results" — legal tone for an owner.
+- **F-12** No loading feedback when opening a task (>1 s).
+- **F-13** "1 tasks"; tab titles "Action" and "New action" instead of Task.
+- **F-14** Notifications use retired wording ("Version 3 approved", "approved deliveries", "exported", "Upgrade for unlimited deliveries"); in-app list sits below two near-identical email sections.
+- **F-15** zh-HK mixes spoken Cantonese UI with formal written task and follow-up text (e.g. 「準備好後返回這三項人工核對」).
+- **F-16** Task page shows four draft buttons at once (Save inputs and generate, Ask Kinnso to revise, Generate a draft, Save manual edits) and says "agent"; the brand profile has Save before any change and two date formats.
+
+## Practical fixes (small, high return)
+
+1. **Make drafting finish** (F-01): stream or shorten the draft (smaller `maxTokens`, split FAQ into per-question calls), raise `maxDuration` where the plan allows, log a structured line for every failed run, and map every failure reason to owner copy.
+2. **Send the page locale with every workspace API call** (F-02): one header in `lib/workspace/client.ts`, plus a test that an English page gets English errors.
+3. **Render Kinnso replies as safe markdown and hide ids** (F-03): bold, lists, line breaks; drop `ev:N` from prose (the Evidence panel already shows sources); add a prompt rule against internal states and ids.
+4. **"Save to shop facts" everywhere** (F-04, F-09): after a task's answers save, show them and offer "Also save to shop profile" (one tap, owner-confirmed, guardrail 14 intact); prefill matching questions from confirmed facts.
+5. **Truthful task cards** (F-05): Continue / Draft failed / Draft ready states in Tasks and Today.
+6. **Next step on Results** (F-06, F-07): scan age, a Scan again button (paid gate unchanged), and "what we couldn't check and how to fix it".
+7. **Done tab** (F-08): finished tasks with date and what was copied.
+8. **Copy sweep** (F-11, F-13–F-16): glossary terms in notifications, Cantonese register for task templates, singular/plural, tab titles.
+
+## Ideas that add value as the product grows
+
+- **Shop memory.** One confirmed-facts store that every task and Kinnso reads, built up by one-tap saves from answers. Each new task needs fewer questions, so the product gets faster the more it is used.
+- **Weekly plan.** The owner says how much time they have ("30 minutes a week"); Today becomes a short weekly plan of 2–3 tasks that fit, with a Sunday email or WhatsApp digest.
+- **Review inbox.** With Google connected, new reviews arrive as reply tasks automatically, batched once a week; the owner confirms each reply. This is the most frequent, lowest-effort, highest-trust job.
+- **Chat to task in one step.** When Kinnso writes a draft in chat, "Save as task draft" puts it on the task page as a version, ready to confirm (the Make-this-a-task step from #206 is the start).
+- **What you did this month.** A Results section of owner effort only (replies written, posts confirmed, facts added) — counts of what the owner did, never claimed results, per the 2026-10-26 decision.
+- **Coverage builder.** Each missing source (Instagram, website, Google) as a one-step card with how much more Kinnso could check after connecting it, then an automatic rescan.
