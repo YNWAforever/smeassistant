@@ -17,6 +17,7 @@ import { freshnessText } from "@/lib/workspace/actions";
 import { applyResolvedInputs, resolveEvidenceInputs } from "@/lib/workspace/evidence-inputs";
 import { ipHashFor, recordNeonEvent } from "@/lib/workspace/audit";
 import { runAgentForAction, RunError } from "@/lib/workspace/runs";
+import { sendDraftFailedNotice } from "@/lib/workspace/run-notices";
 import { isOfferTemplate, TEMPLATES, type TemplateKey } from "@/lib/workspace/templates";
 import { after } from "next/server";
 
@@ -192,6 +193,11 @@ export async function POST(req: Request) {
       ipHash: ipHashFor(req),
       deferUsageSettlement: work => after(() => work.then(() => undefined)),
     });
+    // QA F-14: a first draft started from New task can fail after the owner
+    // leaves too, so it gets the same notice as a retry from the task page.
+    if (run.state === "failed") {
+      await sendDraftFailedNotice({ workspaceId, actionId, userId: auth.user.id });
+    }
     return json(
       {
         actionId,

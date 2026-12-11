@@ -12,6 +12,7 @@ import { RunError } from "@/lib/workspace/runs";
 const mocks = vi.hoisted(() => ({
   authorizeWorkspaceRequest: vi.fn(),
   runAgentForAction: vi.fn(),
+  sendDraftFailedNotice: vi.fn(),
   db: null as ReturnType<
     typeof import("@/app/api/actions/_shared/test-db").makeDb
   > | null,
@@ -42,6 +43,7 @@ vi.mock("@/lib/security/rate-limit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/security/rate-limit")>()),
   enforceRateLimit: async () => ({ allowed: true, retryAfterSeconds: 1 }),
 }));
+vi.mock("@/lib/workspace/run-notices", () => ({ sendDraftFailedNotice: mocks.sendDraftFailedNotice }));
 vi.mock("@/lib/workspace/runs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/workspace/runs")>()),
   runAgentForAction: (...args: unknown[]) => mocks.runAgentForAction(...args),
@@ -196,6 +198,16 @@ describe("POST /api/actions", () => {
         locale: "zh-HK",
       }),
     );
+  });
+
+  it("sends the failed-draft notice when the first draft fails, and not when it succeeds (QA F-14)", async () => {
+    mocks.runAgentForAction.mockResolvedValueOnce({ runId: "run-1", state: "succeeded", versionId: "v-1", versionNo: 1 });
+    await post({ ...base, run: true });
+    expect(mocks.sendDraftFailedNotice).not.toHaveBeenCalled();
+    mocks.runAgentForAction.mockResolvedValueOnce({ runId: "run-2", state: "failed" });
+    const res = await post({ ...base, run: true });
+    expect(await res.json()).toMatchObject({ actionId: "act-new", state: "failed" });
+    expect(mocks.sendDraftFailedNotice).toHaveBeenCalledWith({ workspaceId: expect.any(String), actionId: "act-new", userId: "user-1" });
   });
 
   it("keeps the created action and reports an AI budget refusal as its run error", async () => {
