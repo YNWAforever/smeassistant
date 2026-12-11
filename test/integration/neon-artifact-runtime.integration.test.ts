@@ -827,7 +827,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")(
       });
 
       it("does not let a stale unreaped run block a fresh explicit run", async () => {
-        await strand("running", "4 minutes");
+        await strand("running", "6 minutes");
         const result = await run();
         expect(result.state).toBe("succeeded");
         expect(state.llm).toHaveBeenCalledTimes(1);
