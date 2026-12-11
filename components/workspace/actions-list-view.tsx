@@ -1,9 +1,10 @@
 import Link from "next/link"
 import type { ReactNode } from "react"
-import { ArrowRight, Clock3, MapPin, ShieldCheck } from "lucide-react"
+import { Clock3, MapPin, ShieldCheck } from "lucide-react"
 
 import { EmptyState } from "@/components/kinnso/states"
 import { AskKinnsoLink } from "@/components/kinnso/ask-kinnso-link"
+import { LinkPendingArrow } from "@/components/kinnso/link-pending"
 import { FactType } from "@/components/product-ui"
 import { ActionsQueueFrame, type QueueView } from "@/components/workspace/actions-queue-frame"
 import { Badge } from "@/components/ui/badge"
@@ -84,7 +85,7 @@ function ActionCard({ action, locale, base, timezone, location, previewHref, can
         <div className="action-evidence"><p className="eyebrow">{sourceLabel(action.evidence.source, locale)}</p><FactType type={action.evidence.factType} />{action.evidence.value && <strong className="action-evidence-value">{evidenceValueLabel(action.evidence.value, locale)}</strong>}<p>{resolveText(action.evidence.detail, locale)}</p><small>{[resolveText(action.evidence.freshness, locale), formatDateTime(action.evidence.observedAt, locale, timezone)].filter(Boolean).join(" · ")}</small></div>
         <dl className="action-card-meta"><div><dt>{pc.assignee}</dt><dd className="break-all">{assigneeName}</dd></div><div><dt>{pc.due}</dt><dd>{action.dueAt ? formatDateTime(action.dueAt, locale, timezone) : "—"}</dd></div><div><dt>{pc.inputs}</dt><dd>{action.missingInputs.length ? (fill(pc.missing, { missingInputs: action.missingInputs.length })) : pc.ready}</dd></div></dl>
       </details>
-      <div className="action-card-footer"><span>{pc.lastChanged}{formatDateTime(action.updatedAt, locale, timezone)}</span><span className="action-card-links">{previewHref && <Link className="action-preview-link" href={previewHref} scroll={false}>{copy[locale].shell.panel.preview}</Link>}<Button asChild><Link href={href}>{cta}<ArrowRight /></Link></Button></span></div>
+      <div className="action-card-footer"><span>{pc.lastChanged}{formatDateTime(action.updatedAt, locale, timezone)}</span><span className="action-card-links">{previewHref && <Link className="action-preview-link" href={previewHref} scroll={false}>{copy[locale].shell.panel.preview}</Link>}<Button asChild><Link href={href}>{cta}<LinkPendingArrow locale={locale} /></Link></Button></span></div>
     </article>
   )
 }

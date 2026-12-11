@@ -10,6 +10,7 @@ import { LocationSelect } from "@/components/workspace/location-select"
 import { TemplateIcon } from "@/components/workspace/template-icon"
 import type { PrototypeLocale } from "@/lib/copy"
 import { homeCopyV2 } from "@/lib/copy-home-v2"
+import { LinkPendingArrow } from "@/components/kinnso/link-pending"
 import { fill } from "@/lib/copy-ui"
 import { resultsNextCopy } from "@/lib/copy-results-next"
 import { scanAgeLabel } from "@/components/workspace/results-next-step"
@@ -113,7 +114,7 @@ export function HomeView({
             </p>
           )}
           <div className="home-v2-next-actions">
-            {primaryHref && <Button asChild size="lg"><Link href={primaryHref}>{primaryLabel}<ArrowRight aria-hidden="true" /></Link></Button>}
+            {primaryHref && <Button asChild size="lg"><Link href={primaryHref}>{primaryLabel}<LinkPendingArrow locale={locale} /></Link></Button>}
             <details className="home-v2-why">
               <summary>{copy.whyThis}</summary>
               <div>
@@ -156,7 +157,7 @@ export function HomeView({
                   <strong>{resolveText(action.title, locale)}</strong>
                   {action.latestVersion && <small>{`v${action.latestVersion.versionNo}`}</small>}
                 </div>
-                <Link href={hrefFor(action, action.latestVersion?.id)}>{copy.review}<ArrowRight aria-hidden="true" /></Link>
+                <Link href={hrefFor(action, action.latestVersion?.id)}>{copy.review}<LinkPendingArrow locale={locale} /></Link>
               </li>
             ))}
           </ul>
