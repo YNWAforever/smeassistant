@@ -23,6 +23,7 @@ export function ActionsQueueFrame({
   role,
   view,
   tabHref,
+  counts,
   location,
   tools,
   children,
@@ -57,6 +58,10 @@ export function ActionsQueueFrame({
       {role === "viewer" && <RoleNotice kind="viewer" locale={locale} />}
       <div className="action-tabs">
         {view !== "all" && <Link href={tabHref("all")}>{t.queue.title}</Link>}
+        {/* QA F-08: finished work stays findable, with its count. */}
+        <Link className="queue-done-link" href={tabHref("completed")} aria-current={view === "completed" ? "page" : undefined}>
+          {t.queue.tabs.completed}{typeof counts?.completed === "number" ? ` · ${counts.completed}` : ""}
+        </Link>
         <details className="queue-more owner-disclosure">
           <summary>{t.queue.more}</summary>
           <nav aria-label={t.queue.navLabel}>

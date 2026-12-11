@@ -140,3 +140,10 @@ it.each([
   expect(savedCard).toHaveTextContent(savedPhase);
   expect(savedCard.querySelector(".action-card-links a:last-child")).toHaveTextContent(savedCta);
 });
+
+it("finished cards offer View, not Start (QA F-08)", () => {
+  const done = buildActionOverview({ ...row, action_state: "completed" }, { location: null, latestRun: null, latestVersion: null });
+  render(<ActionsListView locale="en" workspaceSlug="shop" workspaceId="w" timezone="Asia/Hong_Kong" role="owner" locations={[]} locationId={null}
+    filters={{ view: "completed" }} result={{ actions: [done], counts: { all: 0, drafts: 0, needs_input: 0, awaiting_approval: 0, completed: 1 }, nextCursor: null, hasMore: false }} />);
+  expect(document.querySelector(".action-card .action-card-links a:last-child")).toHaveTextContent("View task");
+});

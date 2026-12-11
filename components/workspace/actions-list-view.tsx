@@ -68,7 +68,8 @@ function ActionCard({ action, locale, base, timezone, location, previewHref, can
   const phase = action.displayPhaseKey
   // Same verbs as Today: say what happens next. A confirmed text waits to be copied.
   const focus = copy[locale].ownerFocus
-  const cta = phase === "draft_ready" || phase === "changes_requested" ? focus.review : phase === "approved_export_ready" ? (canAct ? focus.export : focus.view) : phase === "requires_connection" ? pc.reviewDependency : action.missingInputs.length > 0 ? pc.reviewInputs : phase === "draft_failed" ? pc.tryAgain : phase === "answers_saved" ? pc.continueTask : pc.openAction
+  const closed = ["completed", "dismissed", "cancelled", "expired"].includes(action.actionState)
+  const cta = closed ? focus.view : phase === "draft_ready" || phase === "changes_requested" ? focus.review : phase === "approved_export_ready" ? (canAct ? focus.export : focus.view) : phase === "requires_connection" ? pc.reviewDependency : action.missingInputs.length > 0 ? pc.reviewInputs : phase === "draft_failed" ? pc.tryAgain : phase === "answers_saved" ? pc.continueTask : pc.openAction
   const assigneeName = action.assignee?.name || (action.assignee ? pc.assignedMemberUnavailable : pc.unassigned)
   return (
     <article className="action-card">
