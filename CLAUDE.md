@@ -1215,7 +1215,7 @@ evidence tab values from snapshot metrics; history from audit events; sticky app
 
 **Create / Assets / Calendar / Activity / Settings** — bind per §3.1; keep layouts; replace the sample rows.
 
-**Copy hygiene** — every new string exists in all three locales in `lib/copy.ts`; zh-HK uses 香港書面中文 (the prototype's register),
+**Copy hygiene** — every new string exists in all three locales in `lib/copy.ts`; zh-HK uses 香港書面中文 on public pages and reports, and spoken Cantonese (嘅、咗、冇) everywhere in the owner workspace (task text, buttons, notices, Kinnso), never both on one screen (Appendix D 2026-12-12),
 zh-TW uses 台灣用語 (店家/據點; approval is 確認 in both Chinese locales, see Appendix D 2026-10-26), en is concise British-neutral. Never mix locales in one string.
 
 ---
@@ -1385,6 +1385,7 @@ corepack pnpm seed:demo --owned-test      # creates, seeds, verifies and destroy
 | 2026-10-21 | Legacy layer removed (Phase 11): unused legacy classes deleted; element defaults to `base`; the shadcn button/select overrides stay above utilities in `pages.shared`; pixel-identical | decided (Willy) |
 | 2026-10-26 | Owner glossary: approval is 確認 and waiting for approval is 待確認 in zh-HK and zh-TW (no 核准/批准/審批); the usage meter is 已用次數 (en "Used this month") with a note that only the first copy or export of a confirmed text counts; Google's listing is "Google 商家檔案" everywhere | decided (Willy) |
 | 2026-10-26 | Friendlier owner screens: Today shows an effort ring, weekly streak, source coverage and badges (counts of what the owner did, never results; the score stays folded); task-type icons; Shop profile level; Better? shows coverage per scan, not the score; the shop's own confirmed photos, else the three credited Pexels images as labelled decoration | decided (Willy) |
+| 2026-12-12 | zh-HK register: the owner workspace speaks Cantonese (確認呢一版、唔啱，改返, and task titles such as 回覆未覆嘅 Google 評論); public pages and reports keep 香港書面中文. Glossary terms (確認, Google 商家檔案) are the same in both. `lib/workspace/templates-zh-hk.test.ts` keeps task text in Cantonese (owner-journey QA F-15, #210, #211) | decided (Willy) |
 | open | Retention periods on the Trust page; owned photos for `public/brand/` | Willy |
 | open | Whether the 13 local-only commits and stale worktrees in `Documents\smescanner` get archived (tag) and removed | Willy |
 | open | Re-pin cadence: when upstream changes `scoringVersion` or the lease, both apps must move together | Willy + upstream maintainer |
