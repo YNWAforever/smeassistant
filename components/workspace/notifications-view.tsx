@@ -45,22 +45,26 @@ export function NotificationsView({ locale, workspaceId, timezone, model }: { lo
   return (
     <div className="settings-page notifications-page">
       <PageIntro eyebrow={pc.consentLedAlerts} title={copy[locale].shell.notifications.label} description={pc.onlyUsefulOperationalSignals} />
-      <div className="settings-grid">
-        <SectionCard>
-          <div className="section-card-heading"><div><p className="eyebrow">{t(locale, "mail.eyebrow")}</p><h2>{t(locale, "mail.allowTitle")}</h2></div></div>
-          <WorkspaceMailSwitchesForm locale={locale} workspaceId={workspaceId} initial={model.email} disabled={!isOwner} />
-          {!isOwner && <p className="limitation-note"><TriangleAlert /> {t(locale, "mail.ownerOnly")}</p>}
-        </SectionCard>
-        <SectionCard>
-          <div className="section-card-heading"><div><p className="eyebrow">{t(locale, "mail.eyebrow")}</p><h2>{t(locale, "mail.myEmailsTitle")}</h2></div></div>
-          <MyMailPreferencesForm locale={locale} workspaceId={workspaceId} initial={model.myEmails} workspaceGates={{ rescanComplete: model.email.rescanComplete, regressionAlert: model.email.regressionAlert }} />
-          {mailNote}
-        </SectionCard>
-        <SectionCard>
-          <div className="section-card-heading"><div><p className="eyebrow">{pc.inApp}</p><h2>{copy[locale].shell.notifications.label}</h2></div><Badge variant="outline"><Bell /> {fill(pc.unread, { unread })}</Badge></div>
-          <NotificationList locale={locale} workspaceId={workspaceId} timezone={timezone} rows={model.inApp} />
-        </SectionCard>
-      </div>
+      {/* QA F-14: the notices come first; the two email cards sat above them and looked alike. */}
+      <SectionCard className="notifications-inbox">
+        <div className="section-card-heading"><div><p className="eyebrow">{pc.inApp}</p><h2>{copy[locale].shell.notifications.label}</h2></div><Badge variant="outline"><Bell /> {fill(pc.unread, { unread })}</Badge></div>
+        <NotificationList locale={locale} workspaceId={workspaceId} timezone={timezone} rows={model.inApp} />
+      </SectionCard>
+      <details className="owner-disclosure notifications-email">
+        <summary>{t(locale, "mail.eyebrow")}</summary>
+        <div className="settings-grid">
+          <SectionCard>
+            <div className="section-card-heading"><div><h2>{t(locale, "mail.myEmailsTitle")}</h2></div></div>
+            <MyMailPreferencesForm locale={locale} workspaceId={workspaceId} initial={model.myEmails} workspaceGates={{ rescanComplete: model.email.rescanComplete, regressionAlert: model.email.regressionAlert }} />
+            {mailNote}
+          </SectionCard>
+          <SectionCard>
+            <div className="section-card-heading"><div><h2>{t(locale, "mail.allowTitle")}</h2></div></div>
+            <WorkspaceMailSwitchesForm locale={locale} workspaceId={workspaceId} initial={model.email} disabled={!isOwner} />
+            {!isOwner && <p className="limitation-note"><TriangleAlert /> {t(locale, "mail.ownerOnly")}</p>}
+          </SectionCard>
+        </div>
+      </details>
     </div>
   )
 }

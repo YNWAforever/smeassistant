@@ -16,6 +16,8 @@
 .role-contract-grid .section-card>svg{width:23px;color:var(--teal)}
 .role-contract-grid h2{font-size:15px}
 .settings-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:14px}
+.notifications-inbox{margin-bottom:14px}
+.notifications-email .settings-grid{margin-top:12px}
 .settings-checkboxes,.switch-list{display:grid;margin:16px 0;gap:12px}
 /* field-stack (now in shared.css) came later in legacy and set these on the brand checkbox group. */
 .settings-checkboxes.field-stack,.switch-list.field-stack{margin-top:20px;gap:8px}

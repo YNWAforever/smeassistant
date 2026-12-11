@@ -14,7 +14,7 @@ export type WorkspaceActionsCopy = {
     actionFilters: string; searchTitleAndSummary: string; search: string; filter: string; allChannels: string;
     filterByChannel: string; allStatuses: string; filterByStatus: string; allAssignees: string; filterByAssignee: string;
     overdue: string; next7Days: string; noDueDate: string; allDueDates: string; filterByDueDate: string;
-    actionsOnThisPage: string; sortedByPriorityUpdate: string; listPages: string; refreshFirstPage: string; nextPage: string;
+    actionsOnThisPage: string; actionOnThisPage: string; sortedByPriorityUpdate: string; listPages: string; refreshFirstPage: string; nextPage: string;
     separateLifecycleStates: string; actionAgentRunApproval: string; thisPageLinkIs: string; refreshList: string;
   }
   create: {
@@ -70,6 +70,7 @@ export const workspaceActionsEn: WorkspaceActionsCopy = {
     allDueDates: "All due dates",
     filterByDueDate: "Filter by due date",
     actionsOnThisPage: "tasks on this page",
+    actionOnThisPage: "task on this page",
     sortedByPriorityUpdate: "Most important first",
     listPages: "List pages",
     refreshFirstPage: "Back to the first page",
@@ -171,6 +172,7 @@ export const workspaceActionsZhHK: WorkspaceActionsCopy = {
     allDueDates: "所有到期日",
     filterByDueDate: "篩選到期日",
     actionsOnThisPage: "項待辦（本頁）",
+    actionOnThisPage: "項待辦（本頁）",
     sortedByPriorityUpdate: "最緊要嘅排先",
     listPages: "清單分頁",
     refreshFirstPage: "返去第一頁",
@@ -263,6 +265,7 @@ export const workspaceActionsZhTW: WorkspaceActionsCopy = {
     allDueDates: "所有到期日",
     filterByDueDate: "篩選到期日",
     actionsOnThisPage: "項待辦（本頁）",
+    actionOnThisPage: "項待辦（本頁）",
     sortedByPriorityUpdate: "最重要的排在前面",
     listPages: "清單分頁",
     refreshFirstPage: "回到第一頁",

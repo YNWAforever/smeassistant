@@ -155,7 +155,7 @@ export const shellEn: ShellCopy = {
     empty: "No locations yet.",
   },
   newAction: {
-    title: "New action",
+    title: "New task",
     lead: "Choose what you want to write. You confirm the draft before using it.",
     label: "Choose how to start",
     goal: { title: "From a goal", body: "Pick what you want to improve" },
@@ -193,7 +193,7 @@ export const shellEn: ShellCopy = {
     version: "Version {n}",
   },
   empty: {
-    actions: { title: "Nothing to do right now", body: "New actions appear when a scan finds something worth fixing. You can also start from a goal.", action: "New action" },
+    actions: { title: "Nothing to do right now", body: "New tasks appear when a scan finds something worth fixing. You can also start from a goal.", action: "New task" },
     filtered: { title: "No actions match these filters", body: "Change or clear the filters. An empty list does not mean there is no evidence.", action: "Clear filters" },
     due: { title: "Nothing is due", body: "Give an action a due date and it appears here, with your next scan." },
     fixPack: { title: "No drafts from the Fimmick team", body: "When the team prepares review replies or posts for you, they wait here for your approval.", action: "Start your own", drafts: "Open your drafts" },

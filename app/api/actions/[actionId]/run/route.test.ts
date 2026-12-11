@@ -10,6 +10,7 @@ import {
 } from "@/app/api/actions/_shared/test-db";
 
 const mocks = vi.hoisted(() => ({
+  sendDraftFailedNotice: vi.fn(),
   authorizeWorkspaceRequest: vi.fn(),
   llmComplete: vi.fn(),
   enforceRateLimit: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock("@/lib/repositories/workspace-read", () => ({
 vi.mock("@/lib/repositories/notifications", () => ({
   notificationRepository: () => mocks.db,
 }));
+vi.mock("@/lib/workspace/run-notices", () => ({ sendDraftFailedNotice: mocks.sendDraftFailedNotice }));
 vi.mock("@/lib/repositories/claims", () => ({
   recordClaimAuditEvent: (row: Record<string, unknown>) => mocks.db?.audit(row),
 }));
@@ -182,6 +184,11 @@ describe("POST /api/actions/[actionId]/run", () => {
     ).toEqual(["run.started", "run.succeeded"]);
   });
 
+  it("sends no failed-draft notice when the draft succeeds", async () => {
+    await post();
+    expect(mocks.sendDraftFailedNotice).not.toHaveBeenCalled();
+  });
+
   it("creates a local SEO v1 instead of returning an empty needs_input response", async () => {
     actionRow = {
       ...action,
@@ -241,6 +248,9 @@ describe("POST /api/actions/[actionId]/run", () => {
     expect(await res.json()).toMatchObject({ runId: "run-1", state: "failed" });
     expect(mocks.llmComplete).toHaveBeenCalledTimes(1);
     expect(mocks.db!.rpc).not.toHaveBeenCalled();
+    // QA F-14: the owner hears about a draft that did not finish, even after leaving the page.
+    expect(mocks.sendDraftFailedNotice).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: WORKSPACE_ID, actionId: ACTION_ID }));
+    expect(mocks.sendDraftFailedNotice.mock.calls[0][0].userId).toEqual(expect.any(String));
     consoleError.mockRestore();
   });
 

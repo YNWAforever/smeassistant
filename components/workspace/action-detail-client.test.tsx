@@ -237,7 +237,7 @@ describe("focused draft review", () => {
       reviewReference: "Synthetic review", note: "", evidenceAssetId: null, evidenceLabel: null, previousId: null,
       recordedAt: "2026-10-19T00:00:00Z", independent: false }] };
     const root = verificationMarkup(value, [], "en", context);
-    expect(root.querySelector(".action-verification-result")?.textContent).toContain("Await independent confirmation");
+    expect(root.querySelector(".action-verification-result")?.textContent).toContain("Nothing more to do here.");
     expect(root.querySelector(".action-verification-result")?.textContent).toContain("Current sources cannot verify");
   });
   it("retains owner check history after the applied mark is withdrawn", () => {
@@ -399,7 +399,7 @@ describe("owner step controls", () => {
     renderLive(<ActionDetailClient locale="en" workspaceSlug="kam-man-house" workspaceId="ws-1"
       timezone="Asia/Hong_Kong" role="owner" inScope location="yik-yam" detail={detail("review-response")}
       auditRows={[]} locations={[]} approvedAssets={[]} />);
-    const generate = screen.getByRole("button", { name: /^Generate a draft$/ });
+    const generate = screen.getByRole("button", { name: /^Write a draft$/ });
     expect(generate.closest(".draft-editor-card")).not.toBeNull();
     expect(document.querySelector(".sticky-approval-bar")).toBeNull();
   });
@@ -407,14 +407,14 @@ describe("owner step controls", () => {
   it("keeps Regenerate unique on re-edit and repeats Save only while text is dirty", () => {
     mountVersion();
     fireEvent.click(pageButton("Change the draft"));
-    expect(screen.getByRole("button", { name: /^Regenerate/ }).closest(".draft-editor-card")).not.toBeNull();
+    expect(screen.getByRole("button", { name: /^Write a new draft/ }).closest(".draft-editor-card")).not.toBeNull();
     expect(document.querySelector(".sticky-approval-bar")).toBeNull();
     fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "Unsaved owner revision" } });
-    expect(screen.getByRole("button", { name: /^Regenerate/ })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /^Write a new draft/ })).toBeNull();
     const sticky = document.querySelector(".sticky-approval-bar")! as HTMLElement;
-    expect(within(sticky).getByRole("button", { name: "Save manual edits as a new version" })).toBeEnabled();
+    expect(within(sticky).getByRole("button", { name: "Save my edits" })).toBeEnabled();
     fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "The exact saved reply" } });
-    expect(screen.getByRole("button", { name: /^Regenerate/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^Write a new draft/ })).toBeEnabled();
     expect(document.querySelector(".sticky-approval-bar")).toBeNull();
   });
 
@@ -440,13 +440,13 @@ describe("owner step controls", () => {
   it("returns from saved read-only text to one editable draft without approval or delivery peers", () => {
     mountVersion();
     expect(screen.getByLabelText("Draft")).toHaveAttribute("readonly");
-    expect(screen.queryByRole("button", { name: /Generate a draft|Regenerate with the agent/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(Write a draft|Write a new draft)$/ })).toBeNull();
     fireEvent.click(pageButton("Change the draft"));
     const draft = screen.getByLabelText("Draft");
     expect(draft).not.toHaveAttribute("readonly");
     expect(draft).toHaveValue("The exact saved reply");
     fireEvent.change(draft, { target: { value: "Owner's edited reply" } });
-    expect(pageButton("Save manual edits as a new version")).toBeEnabled();
+    expect(pageButton("Save my edits")).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Confirm this version" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Copy text/ })).toBeNull();
     expect(document.querySelector(".approval-panel")).toBeNull();
@@ -504,7 +504,7 @@ describe("owner step controls", () => {
     const version = pageButton(/^Version 2/);
     expect(version.closest("details")).toBeNull();
     const technical = document.querySelector(".version-technical-records");
-    expect(technical?.textContent).toContain("Agent");
+    expect(technical?.textContent).toContain("Kinnso");
     const why = technical?.closest("details");
     expect(why).not.toBeNull();
     expect(why?.hasAttribute("open")).toBe(false);
@@ -633,26 +633,31 @@ describe("assistant revisions preserve unsaved edits", () => {
       />,
     );
     editSavedDraft();
-    const triggerName = chinese ? "用 Kinnso 修改並建立新版本" : "Ask Kinnso to revise";
-    const regenerate = pageButton(chinese ? "以 Agent 重新生成為新版本" : "Regenerate with the agent as a new version");
+    // QA F-16: one main button at a time. Unsaved edits swap "write" and "ask Kinnso"
+    // for "save my edits"; undoing the edit brings them back.
+    const names = {
+      en: { revise: "Ask Kinnso to revise", regenerate: "Write a new draft", save: "Save my edits" },
+      "zh-HK": { revise: "叫 Kinnso 改", regenerate: "寫過一份新草稿", save: "儲存我嘅修改" },
+      "zh-TW": { revise: "請 Kinnso 修改", regenerate: "重新撰寫一份草稿", save: "儲存我的修改" },
+    }[locale];
     const editor = screen.getByLabelText(field === "body" ? (chinese ? "草稿" : "Draft") : "Image alt text");
     const savedValue = field === "body" ? "Saved example reply" : "Saved example description";
-    expect(pageButton(triggerName)).toBeEnabled();
-    expect(regenerate).toBeEnabled();
+    const present = (name: string) => screen.queryAllByRole("button", { name }).length + screen.queryAllByRole("link", { name }).length;
+    expect(pageButton(names.revise)).toBeEnabled();
+    expect(pageButton(names.regenerate)).toBeEnabled();
 
     fireEvent.change(editor, { target: { value: "Unsaved local edit" } });
-    expect(pageButton(triggerName)).toBeDisabled();
-    expect(regenerate).toBeDisabled();
+    expect(present(names.revise)).toBe(0);
+    expect(present(names.regenerate)).toBe(0);
     expect(editor).toHaveValue("Unsaved local edit");
-    expect(pageButton(chinese ? "儲存手動修改為新版本" : "Save manual edits as a new version")).toBeEnabled();
+    expect(pageButton(names.save)).toBeEnabled();
     expect(screen.getByText(message)).toBeInTheDocument();
-    fireEvent.click(pageButton(triggerName));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(fetchSpy).not.toHaveBeenCalled();
 
     fireEvent.change(editor, { target: { value: savedValue } });
-    expect(pageButton(triggerName)).toBeEnabled();
-    expect(regenerate).toBeEnabled();
+    expect(pageButton(names.revise)).toBeEnabled();
+    expect(pageButton(names.regenerate)).toBeEnabled();
     expect(screen.queryByText(message)).not.toBeInTheDocument();
   });
 });
@@ -697,7 +702,7 @@ describe("all generation paths preserve unsaved edits", () => {
     editSavedDraft();
     fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "Unsaved reply" } });
     fireEvent.change(screen.getByLabelText(copy.en.workspace.inputs.language), { target: { value: "en" } });
-    const submit = pageButton("Save inputs and generate");
+    const submit = pageButton("Save answers and write the draft");
     expect(submit).toBeDisabled();
     // Enter submits the form without relying on the disabled button.
     await act(async () => { fireEvent.submit(screen.getByRole("form", { name: "Required inputs" })); });
@@ -729,7 +734,7 @@ describe("all generation paths preserve unsaved edits", () => {
     fetchSpy.mockResolvedValue(Response.json({ versionId: "new-version", versionNo: 4 }));
     if (kind === "manual save") fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "Manually saved reply" } });
     await act(async () => {
-      fireEvent.click(pageButton(kind === "manual save" ? "Save manual edits as a new version" : "Regenerate with the agent as a new version"));
+      fireEvent.click(pageButton(kind === "manual save" ? "Save my edits" : "Write a new draft"));
     });
     expect(screen.getByLabelText("Draft")).toBeDisabled();
     expect(screen.getByLabelText("Image alt text")).toBeDisabled();
@@ -751,7 +756,7 @@ describe("all generation paths preserve unsaved edits", () => {
     const view = renderLive(element(value));
     editSavedDraft();
     fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "Manually saved reply" } });
-    await act(async () => { fireEvent.click(pageButton("Save manual edits as a new version")); });
+    await act(async () => { fireEvent.click(pageButton("Save my edits")); });
     view.rerender(element({ ...value, versions: [
       versionRow({ id: "new-version", version_no: 4, approval_state: "draft", body: "Manually saved reply" }),
       ...value.versions,
@@ -768,7 +773,7 @@ describe("all generation paths preserve unsaved edits", () => {
     editSavedDraft();
     fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "My local changes" } });
     fetchSpy.mockResolvedValue(Response.json({ error: "version_conflict" }, { status: 409 }));
-    await act(async () => { fireEvent.click(pageButton("Save manual edits as a new version")); });
+    await act(async () => { fireEvent.click(pageButton("Save my edits")); });
     fireEvent.click(pageButton("Load latest safely"));
     view.rerender(element({ ...value, versions: [
       versionRow({ id: "newer-version", version_no: 4, approval_state: "draft", body: "Another reviewer's saved changes" }),
@@ -780,7 +785,7 @@ describe("all generation paths preserve unsaved edits", () => {
     fireEvent.click(pageButton("Keep my edits over Version 4"));
     expect(screen.getByLabelText("Draft")).toHaveValue("My local changes");
     fetchSpy.mockResolvedValue(Response.json({ versionId: "merged-version", versionNo: 5 }));
-    await act(async () => { fireEvent.click(pageButton("Save manual edits as a new version")); });
+    await act(async () => { fireEvent.click(pageButton("Save my edits")); });
     const writes = fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/versions"));
     expect(JSON.parse(String(writes.at(-1)?.[1]?.body))).toMatchObject({ body: "My local changes", base_version_id: "newer-version" });
   });
@@ -803,7 +808,7 @@ describe("all generation paths preserve unsaved edits", () => {
     renderLive(element(draft()));
     editSavedDraft();
     clientMocks.runAction.mockResolvedValue({ ok: false, status: 0, error: "network" });
-    const generate = pageButton("Regenerate with the agent as a new version");
+    const generate = pageButton("Write a new draft");
     await act(async () => { fireEvent.click(generate); });
     expect(generate).toBeDisabled();
     expect(pageButton("Reload draft and run status")).toBeEnabled();
@@ -814,7 +819,7 @@ describe("all generation paths preserve unsaved edits", () => {
     renderLive(element(draft()));
     editSavedDraft();
     clientMocks.runAction.mockResolvedValue({ ok: true, data: { runId: "pending-usage", state: "failed", error: "timeout", usagePending: true } });
-    const generate = pageButton("Regenerate with the agent as a new version");
+    const generate = pageButton("Write a new draft");
     await act(async () => { fireEvent.click(generate); });
     expect(generate).toBeDisabled();
     expect(pageButton("Reload draft and run status")).toBeEnabled();
@@ -826,7 +831,7 @@ describe("all generation paths preserve unsaved edits", () => {
       created_at: "2026-10-17T08:00:00Z", finished_at: "2026-10-17T08:00:45Z", usage_pending: true }];
     renderLive(element(value));
     editSavedDraft();
-    expect(pageButton("Regenerate with the agent as a new version")).toBeDisabled();
+    expect(pageButton("Write a new draft")).toBeDisabled();
     expect(pageButton("Reload draft and run status")).toBeEnabled();
   });
 
@@ -838,17 +843,17 @@ describe("all generation paths preserve unsaved edits", () => {
     clientMocks.runAction
       .mockResolvedValueOnce({ ok: true, data: { runId: "missing-run", state: "succeeded", factsNeeded: ["reviews_without_response"] } })
       .mockResolvedValueOnce({ ok: true, data: { runId: "failed-run", state: "failed", error: "unconfirmed_business_fact" } });
-    await act(async () => { fireEvent.click(pageButton(/^Generate a draft$/)); });
+    await act(async () => { fireEvent.click(pageButton(/^Write a draft$/)); });
     const input = document.querySelector<HTMLTextAreaElement>("#input-reviews_without_response")!;
     expect(input).not.toBeNull();
     fireEvent.change(input, { target: { value: "A review supplied by the owner" } });
     fetchSpy.mockResolvedValue(Response.json({ action: value.action }));
-    await act(async () => { fireEvent.click(pageButton("Save inputs and generate")); });
+    await act(async () => { fireEvent.click(pageButton("Save answers and write the draft")); });
     // The server has stored the input even though the provider could not
     // supply a safe draft. The old local request must not outlive that read.
     view.rerender(element({ ...value, action: { ...value.action, actionState: "needs_input", missingInputs: [] } }));
     expect(document.querySelector("#input-reviews_without_response")).toBeNull();
-    expect(pageButton(/^Generate a draft$/)).toBeEnabled();
+    expect(pageButton(/^Write a draft$/)).toBeEnabled();
     expect(clientMocks.runAction).toHaveBeenCalledTimes(2);
   });
 
@@ -858,10 +863,10 @@ describe("all generation paths preserve unsaved edits", () => {
     editSavedDraft();
     fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "An abandoned local edit" } });
     fetchSpy.mockResolvedValue(Response.json({ error: "version_conflict" }, { status: 409 }));
-    await act(async () => { fireEvent.click(pageButton("Save manual edits as a new version")); });
+    await act(async () => { fireEvent.click(pageButton("Save my edits")); });
     fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "Saved reply" } });
     clientMocks.runAction.mockResolvedValue({ ok: true, data: { state: "succeeded", versionId: "regenerated-version", versionNo: 5 } });
-    await act(async () => { fireEvent.click(pageButton("Regenerate with the agent as a new version")); });
+    await act(async () => { fireEvent.click(pageButton("Write a new draft")); });
     view.rerender(element({ ...value, versions: [
       versionRow({ id: "regenerated-version", version_no: 5, approval_state: "draft", body: "A fresh server-confirmed reply" }),
       ...value.versions,
@@ -883,7 +888,7 @@ describe("all generation paths preserve unsaved edits", () => {
     clientMocks.runAction.mockResolvedValue({ ok: true, data: { state: "succeeded", versionId: "new-version", versionNo: 4 } });
     if (kind === "required inputs") {
       fireEvent.change(screen.getByLabelText(copy.en.workspace.inputs.language), { target: { value: "en" } });
-      await act(async () => { fireEvent.click(pageButton("Save inputs and generate")); });
+      await act(async () => { fireEvent.click(pageButton("Save answers and write the draft")); });
     } else {
       fireEvent.click(screen.getByText(copy.en.workspace.scanInputs.addOwn));
       fireEvent.change(document.querySelector<HTMLTextAreaElement>("#input-owner-review")!, { target: { value: "Additional review" } });
@@ -905,9 +910,8 @@ describe("all generation paths preserve unsaved edits", () => {
     expect(handoff.getAttribute("href")).toContain("location=yik-yam");
     if (makeDirty) {
       fireEvent.change(editor, { target: { value: "Unsaved reply" } });
-      const blocked = pageButton("Ask Kinnso to revise");
-      expect(blocked.tagName).toBe("BUTTON");
-      expect(blocked).toBeDisabled();
+      // QA F-16: unsaved edits leave one button, "Save my edits"; the hand-off returns once saved or undone.
+      expect(screen.queryByRole("button", { name: "Ask Kinnso to revise" })).not.toBeInTheDocument();
       expect(screen.queryByRole("link", { name: "Ask Kinnso to revise" })).not.toBeInTheDocument();
       expect(editor).toHaveValue("Unsaved reply");
     } else {
@@ -1003,7 +1007,7 @@ describe("version history preserves unsaved edits", () => {
 
 describe("checklist templates have a completion path", () => {
   // The defect: an agent-less template rendered exactly like an agent one, so
-  // the only primary control was "Generate a draft" -> 409 agent_unavailable.
+  // the only primary control was "Write a draft" -> 409 agent_unavailable.
   // Guards the condition over the registry, not the two instances.
   it.each(CHECKLIST_TEMPLATES.map((t) => [t.key] as const))("%s offers steps instead of Generate", (key) => {
     const text = render(key).textContent ?? "";
@@ -1011,9 +1015,9 @@ describe("checklist templates have a completion path", () => {
     expect(steps, `no checklist copy for ${key}`).toBeTruthy();
     for (const step of steps!.steps) expect(text).toContain(step);
     expect(text).toContain(appliedCopy.markButton);
-    expect(text).not.toContain("Generate a draft");
-    expect(text).not.toContain("Regenerate with the agent as a new version");
-    expect(text).not.toContain("Save manual edits as a new version");
+    expect(text).not.toContain("Write a draft");
+    expect(text).not.toContain("Write a new draft");
+    expect(text).not.toContain("Save my edits");
   });
 
   it.each(CHECKLIST_TEMPLATES.map((t) => [t.key] as const))("%s promises no approval or export", (key) => {
@@ -1223,7 +1227,7 @@ describe("the independent verification line", () => {
 describe("agent-backed templates keep the draft workflow", () => {
   it.each(AGENT_TEMPLATES.map((t) => [t.key] as const))("%s still offers Generate", (key) => {
     const text = render(key).textContent ?? "";
-    expect(text).toContain("Generate a draft");
+    expect(text).toContain("Write a draft");
     // The assertion control is now offered here too: a drafted action is
     // applied by publishing its approved version, which the product has no
     // way to observe until the next comparable scan.
@@ -1305,9 +1309,9 @@ describe("the AI drafting limit", () => {
   afterEach(cleanup);
 
   it.each([
-    ["en", "Generate a draft"],
-    ["zh-HK", "生成草稿"],
-    ["zh-TW", "生成草稿"],
+    ["en", "Write a draft"],
+    ["zh-HK", "寫草稿"],
+    ["zh-TW", "撰寫草稿"],
   ] as const)("says in %s that today's drafting limit was reached", async (locale, label) => {
     renderLive(
       <ActionDetailClient
@@ -1344,9 +1348,9 @@ describe("AI drafting paused for maintenance (P3.5d)", () => {
   afterEach(cleanup);
 
   it.each([
-    ["en", "Generate a draft"],
-    ["zh-HK", "生成草稿"],
-    ["zh-TW", "生成草稿"],
+    ["en", "Write a draft"],
+    ["zh-HK", "寫草稿"],
+    ["zh-TW", "撰寫草稿"],
   ] as const)("says in %s that AI drafting is paused", async (locale, label) => {
     renderLive(
       <ActionDetailClient
@@ -1387,8 +1391,8 @@ describe("the fallback failure toast", () => {
   afterEach(cleanup);
 
   it.each([
-    ["en", "Generate a draft", "The request failed. Try again, or contact Fimmick if it keeps happening."],
-    ["zh-HK", "生成草稿", "操作失敗，請再試一次；如持續出現，請聯絡 Fimmick。"],
+    ["en", "Write a draft", "The request failed. Try again, or contact Fimmick if it keeps happening."],
+    ["zh-HK", "寫草稿", "操作失敗，請再試一次；如持續出現，請聯絡 Fimmick。"],
   ] as const)("in %s shows a friendly message with no raw error code", async (locale, label, expected) => {
     renderLive(
       <ActionDetailClient
@@ -1426,9 +1430,9 @@ describe("provider limits while generating a draft", () => {
   afterEach(cleanup);
 
   it.each([
-    ["en", "Regenerate with the agent as a new version", /limit/i, /manually/i],
-    ["zh-HK", "以 Agent 重新生成為新版本", /用量|請求/, /手動/],
-    ["zh-TW", "以 Agent 重新生成為新版本", /用量|請求/, /手動/],
+    ["en", "Write a new draft", /limit/i, /manually/i],
+    ["zh-HK", "寫過一份新草稿", /用量|請求/, /手動/],
+    ["zh-TW", "重新撰寫一份草稿", /用量|請求/, /手動/],
   ] as const)("in %s explains the provider limit and preserves the draft without delivering it", async (locale, generateLabel, limitLabel, manualLabel) => {
     const value = detail("review-request");
     value.versions = [versionRow({ id: "ver-1", version_no: 1, approval_state: "draft", author_type: "user", body: "[TEST DRAFT - DO NOT SEND] Existing owner draft" })];

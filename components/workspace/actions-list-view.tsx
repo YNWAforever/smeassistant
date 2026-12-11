@@ -1,9 +1,10 @@
 import Link from "next/link"
 import type { ReactNode } from "react"
-import { ArrowRight, Clock3, MapPin, ShieldCheck } from "lucide-react"
+import { Clock3, MapPin, ShieldCheck } from "lucide-react"
 
 import { EmptyState } from "@/components/kinnso/states"
 import { AskKinnsoLink } from "@/components/kinnso/ask-kinnso-link"
+import { LinkPendingArrow } from "@/components/kinnso/link-pending"
 import { FactType } from "@/components/product-ui"
 import { ActionsQueueFrame, type QueueView } from "@/components/workspace/actions-queue-frame"
 import { Badge } from "@/components/ui/badge"
@@ -84,7 +85,7 @@ function ActionCard({ action, locale, base, timezone, location, previewHref, can
         <div className="action-evidence"><p className="eyebrow">{sourceLabel(action.evidence.source, locale)}</p><FactType type={action.evidence.factType} />{action.evidence.value && <strong className="action-evidence-value">{evidenceValueLabel(action.evidence.value, locale)}</strong>}<p>{resolveText(action.evidence.detail, locale)}</p><small>{[resolveText(action.evidence.freshness, locale), formatDateTime(action.evidence.observedAt, locale, timezone)].filter(Boolean).join(" · ")}</small></div>
         <dl className="action-card-meta"><div><dt>{pc.assignee}</dt><dd className="break-all">{assigneeName}</dd></div><div><dt>{pc.due}</dt><dd>{action.dueAt ? formatDateTime(action.dueAt, locale, timezone) : "—"}</dd></div><div><dt>{pc.inputs}</dt><dd>{action.missingInputs.length ? (fill(pc.missing, { missingInputs: action.missingInputs.length })) : pc.ready}</dd></div></dl>
       </details>
-      <div className="action-card-footer"><span>{pc.lastChanged}{formatDateTime(action.updatedAt, locale, timezone)}</span><span className="action-card-links">{previewHref && <Link className="action-preview-link" href={previewHref} scroll={false}>{copy[locale].shell.panel.preview}</Link>}<Button asChild><Link href={href}>{cta}<ArrowRight /></Link></Button></span></div>
+      <div className="action-card-footer"><span>{pc.lastChanged}{formatDateTime(action.updatedAt, locale, timezone)}</span><span className="action-card-links">{previewHref && <Link className="action-preview-link" href={previewHref} scroll={false}>{copy[locale].shell.panel.preview}</Link>}<Button asChild><Link href={href}>{cta}<LinkPendingArrow locale={locale} /></Link></Button></span></div>
     </article>
   )
 }
@@ -135,7 +136,7 @@ export function ActionsListView({ locale, workspaceSlug, workspaceId, timezone, 
           </section>
           {narrowed && result.actions.length > 0 && <Link className="queue-clear-filters" href={tabHref(base, { location: filters.location }, "all")}>{copy[locale].shell.empty.filtered.action}</Link>}
           {role !== "viewer" && <BulkApprove locale={locale} items={bulkApprove} />}
-          <div className="queue-summary"><span><strong>{result.actions.length}</strong> {pc.actionsOnThisPage}</span><span>{pc.sortedByPriorityUpdate}</span></div>
+          <div className="queue-summary"><span><strong>{result.actions.length}</strong> {result.actions.length === 1 ? pc.actionOnThisPage : pc.actionsOnThisPage}</span><span>{pc.sortedByPriorityUpdate}</span></div>
           {result.actions.length === 0 ? <QueueEmpty locale={locale} filtered={Boolean(filters.q || filters.channel || filters.status || filters.assignee || filters.due || view !== "all")} clearHref={tabHref(base, { location: filters.location }, "all")} newHref={role === "viewer" ? null : withLocation(`${base}/actions/new`, location)} /> : bulkEnabled && role !== "viewer" ? <BulkActionSelection key={JSON.stringify([workspaceId,role,locationId,filters.q,filters.assignee,filters.due,filters.channel,filters.status,view])} locale={locale} workspaceId={workspaceId} timezone={timezone} members={members} items={result.actions.map(action => ({ actionId: action.id, expectedUpdatedAt: action.updatedAt, title: resolveText(action.title,locale), closed: ["completed","dismissed","cancelled","expired"].includes(action.actionState) }))} cards={result.actions.map(card)} /> : <div className="action-list">{result.actions.map(card)}</div>}
           <nav className="queue-pages" aria-label={pc.listPages}>
             {filters.cursor && <Link href={tabHref(base, filters, view)}>{pc.refreshFirstPage}</Link>}

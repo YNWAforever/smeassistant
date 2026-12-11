@@ -44,16 +44,16 @@ beforeEach(() => {
 
 describe("sendDeliveryNotices", () => {
   it.each([
-    ["export", "Approved version exported", "已匯出確認版本"],
-    ["copy", "Approved version copied", "已複製確認版本"],
-    ["publish", "Approved reply published to Google", "已將確認回覆發佈到 Google"],
+    ["export", "Confirmed text downloaded", "已下載確認文字"],
+    ["copy", "Confirmed text copied", "已複製確認文字"],
+    ["publish", "Confirmed reply posted to Google", "確認回覆已貼上 Google"],
   ] as const)("%s: one delivery notice linking the action", async (kind, en, zh) => {
     await sendDeliveryNotices({ workspaceId: WORKSPACE, actionId: ACTION, kind, usage: usage(1, 3) });
     expect(mocks.inserted).toHaveLength(1);
     expect(mocks.inserted[0]).toMatchObject({
       kind: "delivery.exported",
       title: { en, "zh-HK": zh },
-      body: { en: "1 of 3 approved deliveries used this period." },
+      body: { en: "Used this month: 1 of 3." },
       href: `/owner/kam-man-house/actions/${ACTION}`,
     });
   });
@@ -62,7 +62,7 @@ describe("sendDeliveryNotices", () => {
     await sendDeliveryNotices({ workspaceId: WORKSPACE, actionId: ACTION, kind: "publish", usage: usage(2, 3) });
     expect(mocks.inserted.map((row) => row.kind)).toEqual(["delivery.exported", "usage.allowance_80"]);
     expect(mocks.inserted[1]).toMatchObject({
-      title: { en: "1 approved delivery left this period" },
+      title: { en: "1 use left this month", "zh-HK": "本月仲有 1 次可以用", "zh-TW": "本月還有 1 次可用" },
       href: "/owner/kam-man-house/settings/plan",
     });
     expect(mocks.hasInMonth).toHaveBeenCalledWith(WORKSPACE, "usage.allowance_80", "2026-10");
@@ -76,7 +76,14 @@ describe("sendDeliveryNotices", () => {
   it("an unlimited allowance says how many deliveries this period and never warns", async () => {
     await sendDeliveryNotices({ workspaceId: WORKSPACE, actionId: ACTION, kind: "export", usage: usage(9, null) });
     expect(mocks.inserted).toHaveLength(1);
-    expect(mocks.inserted[0]).toMatchObject({ body: { en: "9 approved deliveries this period." } });
+    expect(mocks.inserted[0]).toMatchObject({ body: { en: "Used this month: 9.", "zh-HK": "本月已用 9 次。" } });
+  });
+
+  it("uses the owner glossary, never the retired delivery wording (QA F-14)", async () => {
+    await sendDeliveryNotices({ workspaceId: WORKSPACE, actionId: ACTION, kind: "copy", usage: usage(2, 3) });
+    const text = JSON.stringify(mocks.inserted.map((row) => [row.title, row.body]));
+    expect(text).not.toMatch(/approved deliver|Upgrade for unlimited|exported|本期/i);
+    expect(mocks.inserted[1]).toMatchObject({ body: { en: "Used 2 of 3 this month. The Growth plan has no monthly limit." } });
   });
 
   it("never throws", async () => {

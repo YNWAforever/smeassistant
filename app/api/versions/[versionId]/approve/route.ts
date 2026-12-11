@@ -47,12 +47,13 @@ export async function POST(
         workspaceId: auth.scope.workspaceId,
         kind: "version.approved",
         title: localized(
-          `Version ${result.versionNo} approved`,
+          `Version ${result.versionNo} confirmed`,
           `第 ${result.versionNo} 版已確認`,
         ),
         body: localized(
-          "The approved version is ready to export.",
-          "已確認的版本可以匯出。",
+          "It's ready to copy or download.",
+          "可以複製或者下載。",
+          "可以複製或下載。",
         ),
         href: home ? `${home}/actions/${auth.scope.actionId}` : null,
       });

@@ -91,7 +91,7 @@ test("inline facts stay on Edit for a saved draft and persist before generation"
   await page.getByRole("option", { name: "純文字（不使用相片）" }).click();
   await expect(page.locator('.owner-steps [aria-current="step"]')).toContainText("改稿");
   const patched = page.waitForResponse(response => response.url().endsWith(`/api/actions/${merchant.actionId}`) && response.request().method() === "PATCH");
-  await page.getByRole("button", { name: "儲存資料並重新生成", exact: true }).click();
+  await page.getByRole("button", { name: "儲存答案並寫草稿", exact: true }).click();
   expect((await patched).status()).toBe(200);
   expect(sql(environment.db, `select provided_inputs->>'opening_hours' from actions where id='${merchant.actionId}';`)).toBe("每日 10:00–20:00");
   expect(sql(environment.db, `select provided_inputs->>'text_only' from actions where id='${merchant.actionId}';`)).toBe("true");
