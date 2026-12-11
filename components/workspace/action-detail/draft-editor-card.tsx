@@ -103,7 +103,15 @@ export function DraftEditorCard({ ed }: { ed: ActionEditor }) {
       {needsRunReconciliation && <div className="conflict-state" role="alert"><CircleAlert /><div><strong>{ac.editor.reconcileTitle}</strong><p>{ac.editor.reconcileBody}</p><Button variant="outline" onClick={() => window.location.reload()}>{ac.editor.reconcileReload}</Button></div></div>}
       {lastRunError && <p className="limitation-note" role="alert"><CircleAlert /> {ac.editor.lastRunFailed}{runErrorLabel(locale, lastRunError)}</p>}
       {pendingSelect && <div className="draft-editor-actions" role="status"><span>{t(locale, "editor.waitingForVersion")}</span><Button variant="outline" onClick={() => router.refresh()}>{t(locale, "editor.retryVersion")}</Button></div>}
-      {step === 0 && <>{ed.effectiveRole === "viewer" ? <Button disabled>{copy[locale].shell.access.askOwnerAction}</Button> : <div className="draft-editor-actions"><AskKinnsoLink locale={locale} workspaceSlug={workspaceSlug} location={location} actionId={action.id} versionId={selectedVersion?.id} ask="revise_action" label={ac.editor.reviseWithOperator} disabled={!canEdit || dirty} /><Button variant="outline" onClick={() => void generate()} disabled={!canGenerate || showInputForm}>{busy === "run" ? <LoaderCircle className="animate-spin" /> : <WandSparkles />} {selectedVersion ? ac.editor.regenerate : ac.editor.generate}</Button><Button onClick={() => void saveDraft()} disabled={!canEdit || !dirty}>{busy === "save" ? <LoaderCircle className="animate-spin" /> : <Save />} {ac.editor.saveManual}</Button></div>}
+      {/* QA F-16: one main button at a time instead of four. Unsaved edits -> save them;
+          otherwise write a draft (hidden while the questions form, which has its own button,
+          is open). Asking Kinnso to revise only makes sense once there is a draft. */}
+      {step === 0 && <>{ed.effectiveRole === "viewer" ? <Button disabled>{copy[locale].shell.access.askOwnerAction}</Button> : <div className="draft-editor-actions">
+        {dirty
+          ? <Button onClick={() => void saveDraft()} disabled={!canEdit}>{busy === "save" ? <LoaderCircle className="animate-spin" /> : <Save />} {ac.editor.saveManual}</Button>
+          : !showInputForm && <Button onClick={() => void generate()} disabled={!canGenerate}>{busy === "run" ? <LoaderCircle className="animate-spin" /> : <WandSparkles />} {selectedVersion ? ac.editor.regenerate : ac.editor.generate}</Button>}
+        {selectedVersion && !dirty && <AskKinnsoLink locale={locale} workspaceSlug={workspaceSlug} location={location} actionId={action.id} versionId={selectedVersion.id} ask="revise_action" label={ac.editor.reviseWithOperator} disabled={!canEdit} />}
+      </div>}
       {selectedVersion && ed.editingVersionId === selectedVersion.id && <Button variant="ghost" disabled={dirty || !canEdit} onClick={() => ed.setEditingVersionId(null)}>{locale === "zh-HK" ? "睇返儲存嗰版" : "Review saved text"}</Button>}
       <p role="status" aria-live="polite">{busy === "save" ? ac.editor.saving : pendingSelect ? t(locale, "editor.waitingForVersion") : saveFailed ? ac.editor.saveFailed : dirty ? ac.editor.unsaved : selectedVersion ? fill(ac.editor.saved, { version: versionName }) : ac.editor.noSavedDraft}</p>
       {comparing && <section className="field-stack" aria-label={ac.editor.compareAria}>

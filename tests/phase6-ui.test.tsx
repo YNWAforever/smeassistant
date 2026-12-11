@@ -95,7 +95,8 @@ describe("BrandView", () => {
     expect(owner).toContain("Clear and professional");
     expect(owner).toContain("20 seats");
     expect(owner).toContain('value="seats"');
-    expect(owner).toContain("Updated 2026-09-01");
+    // QA F-16: one written date format, not an ISO date beside it.
+    expect(owner).toContain("Updated 1 Sept 2026");
     const viewer = renderToStaticMarkup(<BrandView locale="zh-TW" workspaceId="ws" actorId="fixture-viewer" role="viewer" brand={brand} />);
     expect(viewer).not.toContain('type="submit"');
     expect(viewer).toContain("role-notice");

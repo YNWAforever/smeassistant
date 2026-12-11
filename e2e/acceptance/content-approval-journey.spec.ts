@@ -45,7 +45,7 @@ async function generate(page: Page, merchant: MerchantSeed, body: string, env: A
   await modelOutput(env, body);
   await editSaved(page, chinese);
   const response = page.waitForResponse(r => r.url().endsWith(`/api/actions/${merchant.actionId}/run`) && r.request().method() === "POST");
-  await page.locator(".draft-editor-card").getByRole("button", { name: chinese ? /^(生成草稿|以 Agent 重新生成為新版本)$/ : /^(Generate a draft|Regenerate with the agent as a new version)$/ }).click();
+  await page.locator(".draft-editor-card").getByRole("button", { name: chinese ? /^(寫草稿|寫過一份新草稿)$/ : /^(Write a draft|Write a new draft)$/ }).click();
   const saved = await response;
   expect(saved.status()).toBe(200);
   const result = await saved.json() as { versionId: string; versionNo: number };
@@ -104,12 +104,12 @@ test.afterEach(async ({ page }) => { expect(deliveriesByTest.get(page)).toEqual(
 test("manual draft save remains retryable when saving fails", async ({ page, merchant, environment }) => {
   await signIn(page, environment, merchant);
   await page.goto(`/en/owner/${merchant.slug}/actions/${merchant.actionId}`);
-  await page.locator(".draft-editor-card").getByRole("button", { name: "Generate a draft", exact: true }).click();
+  await page.locator(".draft-editor-card").getByRole("button", { name: "Write a draft", exact: true }).click();
   await expect(page.locator("#draft-content")).toHaveValue(/Thank you/, { timeout: 90_000 });
   await editSaved(page);
   const original = await page.locator("#draft-content").inputValue();
   await page.locator("#draft-content").fill(`${original}\n\nThank you again.`);
-  const save = page.locator(".draft-editor-card").getByRole("button", { name: "Save manual edits as a new version", exact: true });
+  const save = page.locator(".draft-editor-card").getByRole("button", { name: "Save my edits", exact: true });
   await expect(save).toBeVisible();
   await page.route(`**/api/actions/${merchant.actionId}/versions`, route => route.fulfill({
     status: 503, contentType: "application/json", body: JSON.stringify({ error: "temporarily_unavailable" }),
@@ -172,7 +172,7 @@ test("S1 existing brand: recommendation, source/time/limits, first saved draft a
   await editSaved(page);
   await page.locator("#draft-content").fill(edited);
   await expect(confirmButton(page)).toHaveCount(0);
-  await page.locator(".draft-editor-card").getByRole("button", { name: "Save manual edits as a new version" }).click();
+  await page.locator(".draft-editor-card").getByRole("button", { name: "Save my edits" }).click();
   await expect(confirmButton(page)).toBeEnabled();
   expect(sql(environment.db, `select approval_state || ':' || coalesce(approved_by::text,'none') from output_versions where action_id='${merchant.actionId}' and version_no=2;`)).toBe("draft:none");
   expect(sql(environment.db, `select count(*) from audit_events where workspace_id='${merchant.workspaceId}' and event='version.approved';`)).toBe("1");
@@ -189,7 +189,7 @@ test("S2 incomplete facts: required review is asked for, invented operations are
   await page.goto(actionPath(merchant));
   const before = (await prompts(environment)).length;
   const requested = page.waitForResponse(r => r.url().endsWith(`/api/actions/${merchant.actionId}/run`));
-  await page.locator(".draft-editor-card").getByRole("button", { name: "Generate a draft", exact: true }).click();
+  await page.locator(".draft-editor-card").getByRole("button", { name: "Write a draft", exact: true }).click();
   const missing = await requested;
   expect(missing.status()).toBe(200);
   expect((await missing.json()).factsNeeded).toContain("reviews_without_response");
@@ -199,12 +199,12 @@ test("S2 incomplete facts: required review is asked for, invented operations are
   await page.locator("#input-reviews_without_response").fill("Thank you for your thoughtful service.");
   await modelOutput(environment, "Thank you! Visit us at 88 Invented Street. Our opening hours are 9am to 10pm. HK$88 offer guarantees doubled sales.");
   const attempt = page.waitForResponse(r => r.url().endsWith(`/api/actions/${merchant.actionId}/run`));
-  await page.getByRole("button", { name: "Save inputs and generate", exact: true }).click();
+  await page.getByRole("button", { name: "Save answers and write the draft", exact: true }).click();
   const rejected = await (await attempt).json();
   expect(rejected.versionId).toBeUndefined();
   expect(versionCount(environment, merchant)).toBe("0");
   await expect(page.getByRole("alert").filter({ hasText: /Last generation failed/ })).toBeVisible();
-  await expect(page.locator(".draft-editor-card").getByRole("button", { name: "Generate a draft", exact: true })).toBeEnabled();
+  await expect(page.locator(".draft-editor-card").getByRole("button", { name: "Write a draft", exact: true })).toBeEnabled();
   const safe = "Thank you for your kind review. We appreciate you sharing your feedback.";
   const saved = await generate(page, merchant, safe, environment);
   await page.reload(); await waitForHydration(page);
@@ -272,7 +272,7 @@ test("S4 Hong Kong mobile: revised drafts chain to one explicit version, fresh l
   const finalBody = `${revised[2]} 多謝你。`;
   await page.locator("#draft-content").fill(finalBody);
   const saved = page.waitForResponse(r => r.url().endsWith(`/api/actions/${merchant.actionId}/versions`) && r.request().method() === "POST");
-  await page.locator(".draft-editor-card").getByRole("button", { name: "儲存手動修改為新版本", exact: true }).click();
+  await page.locator(".draft-editor-card").getByRole("button", { name: "儲存我嘅修改", exact: true }).click();
   expect((await saved).status()).toBe(201);
   await expect(page.locator("#draft-content")).toHaveValue(finalBody);
   await expect(confirmButton(page, true)).toBeEnabled();
@@ -304,16 +304,16 @@ test("S5 old tab compares before saving; invalid provider output preserves draft
     await stale.locator("#draft-content").fill("My retained local revision. Thank you for your review.");
     await editSaved(page);
     await page.locator("#draft-content").fill("A newer saved reply from the first tab.");
-    await page.locator(".draft-editor-card").getByRole("button", { name: "Save manual edits as a new version" }).click();
+    await page.locator(".draft-editor-card").getByRole("button", { name: "Save my edits" }).click();
     await expect(confirmButton(page)).toBeEnabled();
-    await stale.locator(".draft-editor-card").getByRole("button", { name: "Save manual edits as a new version" }).click();
+    await stale.locator(".draft-editor-card").getByRole("button", { name: "Save my edits" }).click();
     await expect(stale.getByText("Another reviewer changed this output", { exact: true })).toBeVisible();
     await stale.getByRole("button", { name: "Load latest safely", exact: true }).click();
     await expect(stale.getByLabel("Latest saved draft for comparison")).toHaveValue("A newer saved reply from the first tab.");
     await expect(stale.locator("#draft-content")).toHaveValue("My retained local revision. Thank you for your review.");
     await stale.screenshot({ path: `${evidenceDir}/desktop-conflict-comparison.png`, fullPage: true });
     await stale.getByRole("button", { name: "Keep my edits over Version 2" }).click();
-    await stale.locator(".draft-editor-card").getByRole("button", { name: "Save manual edits as a new version" }).click();
+    await stale.locator(".draft-editor-card").getByRole("button", { name: "Save my edits" }).click();
     await expect(confirmButton(stale)).toBeEnabled();
     expect((await stale.request.post(`/api/versions/${v1.versionId}/approve`, { data: {} })).status()).toBe(409);
     await fetch(`${environment.llm}/mode`, { method: "POST", body: "invalid" });
@@ -382,7 +382,7 @@ test("a lost generation response is reconciled by reading the saved draft instea
     expect(completed.status()).toBe(200);
     await route.abort("failed");
   });
-  const button = page.locator(".draft-editor-card").getByRole("button", { name: "Generate a draft", exact: true });
+  const button = page.locator(".draft-editor-card").getByRole("button", { name: "Write a draft", exact: true });
   await button.click();
   await expect(page.getByText("The generation outcome is not confirmed", { exact: true })).toBeVisible();
   await expect(button).toBeDisabled();

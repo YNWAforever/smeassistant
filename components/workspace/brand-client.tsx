@@ -80,6 +80,16 @@ function ScopedBrandSettingsForm({ locale, workspaceId, brand, readOnly, banner,
   const pending = useRef(false)
   const errorRef = useRef<HTMLDivElement>(null)
   const currentRevision = brand.revisions?.find((revision) => revision.id === revisionId) ?? null
+  // QA F-16: Save stays disabled until something differs from the saved profile.
+  const draftFacts = Object.fromEntries(facts.filter((row) => row.key.trim()).map((row) => [row.key.trim(), row.value.trim()]))
+  const dirty = voice !== (savedProfile.voiceConfigured === false ? "" : savedProfile.voice)
+    || JSON.stringify(fromLines(claims)) !== JSON.stringify(savedProfile.approvedClaims)
+    || JSON.stringify(fromLines(prohibited)) !== JSON.stringify(savedProfile.prohibitedTerms)
+    || JSON.stringify([...languages].sort()) !== JSON.stringify([...savedProfile.languages].sort())
+    || JSON.stringify(Object.entries(draftFacts).sort()) !== JSON.stringify(Object.entries(savedProfile.facts).sort())
+  // A never-saved profile (defaults) or one without a chosen voice can still be saved as is,
+  // so the owner can adopt the defaults or be told which choice is missing.
+  const canSave = dirty || !savedProfile.updatedAt || savedProfile.voiceConfigured === false
 
   useEffect(() => {
     active.current = true
@@ -166,7 +176,7 @@ function ScopedBrandSettingsForm({ locale, workspaceId, brand, readOnly, banner,
         eyebrow={t.eyebrow}
         title={t.title}
         description={t.description}
-        actions={readOnly ? <Button type="button" disabled>{copy[locale].shell.access.askOwnerAction}</Button> : <Button type="submit" disabled={busy || error?.conflict}>{busy ? <LoaderCircle className="animate-spin" /> : <Check />} {t.save}</Button>}
+        actions={readOnly ? <Button type="button" disabled>{copy[locale].shell.access.askOwnerAction}</Button> : <Button type="submit" disabled={busy || error?.conflict || !canSave} title={canSave ? undefined : t.noChanges}>{busy ? <LoaderCircle className="animate-spin" /> : <Check />} {t.save}</Button>}
       />
       {banner}
       {error && <div role="alert" tabIndex={-1} ref={errorRef} className="permission-banner">
@@ -188,14 +198,14 @@ function ScopedBrandSettingsForm({ locale, workspaceId, brand, readOnly, banner,
         <Button type="button" variant="outline" onClick={() => replaceDraft(latest)}>{t.replaceDraft}</Button>
       </section>}
       {/* The revision id stays in state for conflict fencing; owners see when it was saved, not the uuid. */}
-      {currentRevision && <p>{locale==='en'?'Current version saved':locale==='zh-TW'?'目前版本儲存於':'目前版本儲存於'} {formatDateTime(currentRevision.createdAt, locale, timezone)}</p>}
-      {brand.revisions?.length ? <details><summary>{locale==='en'?'Saved profile history':locale==='zh-TW'?'品牌儲存紀錄':'品牌儲存記錄'}</summary><ol>{brand.revisions.map(revision=><li key={revision.id}><details><summary>{formatDateTime(revision.createdAt, locale, timezone)} · {revision.source==='baseline'?(locale==='en'?'Known current baseline':'已知目前資料基線'):(locale==='en'?'Saved revision':'已儲存版本')}{revision.id===revisionId?(locale==='en'?' · current':' · 目前版本'):''}</summary><code>{revision.id}</code>{revision.profile ? <dl>
+      {currentRevision && <p>{t.currentSaved} {formatDateTime(currentRevision.createdAt, locale, timezone)}</p>}
+      {brand.revisions?.length ? <details><summary>{t.history}</summary><ol>{brand.revisions.map(revision=><li key={revision.id}><details><summary>{formatDateTime(revision.createdAt, locale, timezone)} · {revision.source==='baseline'?t.baseline:t.savedRevision}{revision.id===revisionId?t.current:''}</summary><code>{revision.id}</code>{revision.profile ? <dl>
         <dt>{t.voiceLabel}</dt><dd>{t.voices[revision.profile.voice]}</dd>
         <dt>{t.languagesLabel}</dt><dd>{revision.profile.languages.map(language=>t.languages[language]).join(', ')}</dd>
         <dt>{t.claimsLabel}</dt><dd><ul>{revision.profile.approved_claims.map((claim,i)=><li key={i}>{claim}</li>)}</ul></dd>
         <dt>{t.prohibitedLabel}</dt><dd><ul>{revision.profile.prohibited_terms.map((term,i)=><li key={i}>{term}</li>)}</ul></dd>
         <dt>{t.factsTitle}</dt><dd><dl>{Object.entries(revision.profile.facts).map(([key,value])=><div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl></dd>
-      </dl>:<p>{locale==='en'?'Historical content cannot be read.':'未能讀取這項歷史資料。'}</p>}</details></li>)}</ol></details>:null}
+      </dl>:<p>{t.unreadable}</p>}</details></li>)}</ol></details>:null}
       <div className="settings-grid">
         <SectionCard>
           <p className="eyebrow">{t.voiceEyebrow}</p>
@@ -250,7 +260,7 @@ function ScopedBrandSettingsForm({ locale, workspaceId, brand, readOnly, banner,
           <p className="eyebrow">{t.versionEyebrow}</p>
           <h2>{t.versionTitle}</h2>
           <p>{t.versionBody}</p>
-          <Badge variant="outline">{savedProfile.updatedAt ? `${t.updated} ${savedProfile.updatedAt.slice(0, 10)}` : t.neverSaved}</Badge>
+          <Badge variant="outline">{savedProfile.updatedAt ? `${t.updated} ${formatDateTime(savedProfile.updatedAt, locale, timezone, "date")}` : t.neverSaved}</Badge>
         </SectionCard>
       </div>
     </form>
@@ -280,6 +290,7 @@ const COPY = {
     prohibitedLabel: "Words never to use (one per line)", prohibitedPlaceholder: "best in town",
     versionEyebrow: "Last saved", versionTitle: "Your saved profile", versionBody: "Saving replaces the current profile. Each change is kept in your activity log.",
     updated: "Updated", neverSaved: "Defaults · not saved yet",
+    currentSaved: "Current version saved", history: "Saved profile history", baseline: "Known current baseline", savedRevision: "Saved revision", current: " · current", unreadable: "Historical content cannot be read.", noChanges: "Change something to save it.",
     conflict:"Someone else saved this profile just now. Your text is still here; load their version, then add your changes.",
     invalid: "The profile was rejected:", forbidden: "Only the owner can edit the brand profile.",
     network: "The server could not be reached; try again shortly.", failed: "The profile could not be saved.",
@@ -306,6 +317,7 @@ const COPY = {
     prohibitedLabel: "唔想用嘅字眼（每行一個）", prohibitedPlaceholder: "全港最好",
     versionEyebrow: "上次儲存", versionTitle: "你儲存咗嘅品牌資料", versionBody: "每次儲存都會取代舊嘅，改過咩都記低喺活動紀錄。",
     updated: "更新於", neverSaved: "預設值 · 尚未儲存",
+    currentSaved: "目前版本儲存於", history: "品牌儲存記錄", baseline: "已知目前資料基線", savedRevision: "已儲存版本", current: " · 目前版本", unreadable: "未能讀取這項歷史資料。", noChanges: "改咗嘢先可以儲存。",
     conflict:"啱啱有人儲存咗品牌資料。你寫嘅嘢仲喺度；先載入佢嗰版，再加返你嘅修改。",
     invalid: "品牌資料未獲接受：", forbidden: "只有店主可以編輯品牌資料。",
     network: "無法連接伺服器，請稍後再試。", failed: "未能儲存品牌資料。",
@@ -332,6 +344,7 @@ const COPY = {
     prohibitedLabel: "不想使用的字詞（每行一個）", prohibitedPlaceholder: "全台最好",
     versionEyebrow: "上次儲存", versionTitle: "你儲存的品牌資料", versionBody: "每次儲存都會取代舊的，改過什麼都會記在活動紀錄。",
     updated: "更新於", neverSaved: "預設值 · 尚未儲存",
+    currentSaved: "目前版本儲存於", history: "品牌儲存紀錄", baseline: "已知目前資料基線", savedRevision: "已儲存版本", current: " · 目前版本", unreadable: "未能讀取這項歷史資料。", noChanges: "修改內容後才能儲存。",
     conflict:"剛剛有人儲存了品牌資料。你寫的內容還在；先載入他的版本，再加回你的修改。",
     invalid: "品牌資料未獲接受：", forbidden: "只有店家負責人可以編輯品牌資料。",
     network: "無法連線至伺服器，請稍後再試。", failed: "無法儲存品牌資料。",

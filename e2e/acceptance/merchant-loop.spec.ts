@@ -24,7 +24,7 @@ for (const market of ["hk", "tw"] as const) test(`${market}: local fixture link 
   await page.screenshot({ path: test.info().outputPath("owner-task-detail.png"), fullPage: true });
   await page.locator("#input-brand_voice").fill("warm");
   const savedInputs = page.waitForResponse(response => response.url().endsWith(`/api/actions/${merchant.actionId}`) && response.request().method() === "PATCH");
-  await page.getByRole("button", { name: "Save inputs and generate", exact: true }).click();
+  await page.getByRole("button", { name: "Save answers and write the draft", exact: true }).click();
   expect((await savedInputs).status()).toBe(200);
   expect(sql(environment.db, `select provided_inputs->>'brand_voice' from actions where id='${merchant.actionId}';`)).toBe("warm");
   expect(sql(environment.db, `select count(*) from audit_events where entity_id='${merchant.actionId}' and event='action.updated';`)).toBe("1");
@@ -33,7 +33,7 @@ for (const market of ["hk", "tw"] as const) test(`${market}: local fixture link 
   await page.getByRole("tab", { name: "Write & confirm" }).click();
   await page.locator(".approval-panel").getByRole("button", { name: "Change the draft", exact: true }).click();
   await page.locator("#draft-content").fill("Edited version two: fixture acceptance.");
-  await page.locator(".draft-editor-card").getByRole("button", { name: /Save manual edits/ }).click();
+  await page.locator(".draft-editor-card").getByRole("button", { name: /Save my edits/ }).click();
   await page.getByRole("tab", { name: "History" }).click();
   await expect(page.locator(".version-list button")).toHaveCount(2);
   await page.getByRole("tab", { name: "Write & confirm" }).click();

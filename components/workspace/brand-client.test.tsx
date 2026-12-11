@@ -27,6 +27,8 @@ const mount = (brand = profile(), actorId = "owner-a") => render(
   <BrandSettingsForm locale="en" workspaceId={brand.workspaceId} actorId={actorId} brand={brand} readOnly={false} />,
 );
 const save = () => fireEvent.click(screen.getByRole("button", { name: "Save" }));
+// QA F-16: Save is disabled until the profile changes, so tests that save first change a line.
+const editClaims = (value = "A changed claim") => fireEvent.change(screen.getByLabelText("Lines you're happy to say (one per line)"), { target: { value } });
 function pendingResponse() {
   let resolve!: (response: Response) => void;
   const promise = new Promise<Response>((done) => { resolve = done; });
@@ -87,6 +89,7 @@ describe("Brand settings reliability", () => {
   it("rejects a success that repeats the original revision instead of confirming a new save", async () => {
     fetchMock.mockResolvedValue(response(200, { brand: profile() }));
     mount();
+    editClaims();
     save();
     expect(await screen.findByRole("alert")).toHaveTextContent(/couldn.t check that it saved/i);
     expect(mocks.success).not.toHaveBeenCalled();
@@ -104,7 +107,12 @@ describe("Brand settings reliability", () => {
       actorId={switchKind === "account" ? "owner-b" : "owner-a"} brand={nextBrand} readOnly={switchKind === "permission"} />);
     expect(screen.getByLabelText("Lines you're happy to say (one per line)")).toHaveValue("Owner B claim");
     expect(screen.getByRole("combobox", { name: "Choose voice" })).toHaveTextContent("Clear and professional");
-    if (switchKind !== "permission") expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    if (switchKind !== "permission") {
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+      editClaims("Owner B claim\nOne more");
+      expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+      editClaims("Owner B claim");
+    }
     await act(async () => pending.resolve(response(200, { brand: profile({ revisionId: NEXT_REVISION }) })));
     expect(mocks.success).not.toHaveBeenCalled();
     expect(mocks.refresh).not.toHaveBeenCalled();
@@ -116,8 +124,10 @@ describe("Brand settings reliability", () => {
     const newRequest = pendingResponse();
     fetchMock.mockReturnValueOnce(oldRequest.promise).mockReturnValueOnce(newRequest.promise);
     const view = mount();
+    editClaims();
     save();
     view.rerender(<BrandSettingsForm locale="en" workspaceId={WORKSPACE} actorId="owner-b" brand={profile()} readOnly={false} />);
+    editClaims("Owner B change");
     save();
     await act(async () => oldRequest.resolve(response(503, { error: "unavailable" })));
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
@@ -143,9 +153,19 @@ describe("Brand settings reliability", () => {
     expect(screen.getByLabelText("Lines you're happy to say (one per line)")).toHaveValue("My stale draft");
     fireEvent.click(screen.getByRole("button", { name: "Use latest profile and replace my draft" }));
     expect(screen.getByLabelText("Lines you're happy to say (one per line)")).toHaveValue("Latest claim");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    editClaims("Latest claim\nMy addition");
     save();
     await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(1));
     expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body)).expectedRevisionId).toBe(NEXT_REVISION);
+  });
+
+  it("disables Save until something changes and shows one date format (QA F-16)", () => {
+    mount();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.queryByText(/2026-10-15/)).toBeNull();
+    editClaims();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
   });
 
   it("shows a missing persisted voice as unset and refuses a save until a valid explicit selection", async () => {
