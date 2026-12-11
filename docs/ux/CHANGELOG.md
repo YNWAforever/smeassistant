@@ -2,6 +2,24 @@
 
 Each phase has a full report in `docs/ux/`.
 
+## Owner-journey QA fixes (2026-12-11 to 2026-12-12)
+
+- **Drafts finish:** task drafts get room to finish and answer in the page language (#208).
+- **P1 (#209):**
+  - Kinnso replies render as safe markdown.
+  - Answers can be saved to shop facts.
+  - Task cards say whether a draft failed or is ready.
+  - Results gives a next step, and Tasks has a Done view.
+- **P2 (#210):**
+  - Plain follow-up wording.
+  - A spinner when a task link is tapped.
+  - Notifications use the owner glossary, and a notice appears when a draft doesn't finish.
+  - One draft button at a time.
+  - The profile's Save works only after a change.
+- **Cantonese task wording:** zh-HK task titles, summaries and outcomes now match the Cantonese used everywhere else in the workspace. English and zh-TW are unchanged.
+
+Findings and test cases: [OWNER-JOURNEY-QA-2026-12-11.md](OWNER-JOURNEY-QA-2026-12-11.md).
+
 ## Owner IA v2: one next step, one Kinnso chat (2026-11-12)
 
 - **Navigation:** Today, Tasks, Kinnso, Results and Business are the five primary destinations; Settings moves to the account menu. Kinnso is canonical at `/conversation`, and old `/conversation/studio` links redirect there. Browser-only notes stay at `/conversation/notes`.
