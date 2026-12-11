@@ -38,10 +38,12 @@ export interface OwnerCheckContext {
 }
 export const EMPTY_OWNER_CHECK: OwnerCheckContext = { records: [], appliedVersionIds: [], unavailable: true };
 export function ownerCheckNextStep(decision: OwnerCheckDecision | "not_applied"): LocalizedText {
-  if (decision === "checked") return localized("Await independent confirmation", "等待獨立來源核實");
-  if (decision === "not_found") return localized("Locate the correct review and resolve the mismatch", "定位正確評論並處理不符之處");
-  if (decision === "not_applied") return localized("Select the applied version to check", "選擇已套用版本進行核對");
-  return localized("Return to the three manual checks when ready", "準備好後返回這三項人工核對");
+  // QA F-11 / F-15: plain words, zh-HK in Cantonese. "checked" still claims
+  // nothing beyond the owner's own look; nothing is left for them to do here.
+  if (decision === "checked") return localized("Nothing more to do here.", "呢度唔使再做嘢。", "這裡不需要再做什麼。");
+  if (decision === "not_found") return localized("Find the right review on Google, then check again.", "喺 Google 搵返啱嘅評論，再核對一次。", "在 Google 找到正確的評論，再核對一次。");
+  if (decision === "not_applied") return localized("Choose the version you posted.", "揀你貼出咗嘅版本。", "選擇你貼出的版本。");
+  return localized("Come back and check when you're ready.", "得閒再返嚟核對。", "有空再回來核對。");
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // audit_events uses a bigint sequence. Keep its ID opaque to avoid integer rounding.

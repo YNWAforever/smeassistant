@@ -21,38 +21,55 @@ import { localeDataFor } from "@/lib/locale-data/registry"
 
 export type PrototypeLocale = (typeof supportedLocales)[number]
 
-const homeReviewZh = {
-  title: "已套用回覆的下一步", applied: "已套用（店主回報）", completed: "已完成",
-  version: "第 {n} 版", pending: "待店主人工核對", checked: "店主已核對 · 店主聲明",
-  notFound: "未找到／內容不符", later: "稍後再核對", retracted: "店主核對已撤回",
-  check: "核對已儲存回覆", view: "查看已儲存核對", next: "下一步：",
-  compare: "比對商戶、指定評論及此已儲存回覆。",
-  independent: "獨立驗證仍待核實；店主聲明不代表已發佈或成效改善。",
-  newerDraft: "第 {n} 版是另一份待確認草稿；此核對及已套用聲明只屬第 {applied} 版。",
-  reviewDraft: "審閱第 {n} 版草稿", returnHome: "返回今日首頁",
-  returnBlocked: "請先儲存這份核對再返回。若結果未確認，請重試儲存；輸入會保留。",
-  missingVersion: "無法讀取指定的已儲存版本",
-  missingVersionHelp: "請重新開啟指定的已儲存版本；這裡不會自動選取另一版本。",
-  restoreVersion: "返回上一個畫面",
-}
-/** Shared vocabulary for the version-bound home/check handoff. */
+/**
+ * Today's follow-up card and the check page it opens (QA F-11, F-15): plain
+ * owner words, still honest that the owner's own check is not a verification
+ * and says nothing about results. zh-HK is Hong Kong Cantonese, zh-TW is
+ * Taiwan usage; they used to share one formal text.
+ */
 export const homeReviewCopy = {
   en: {
-    title: "Follow up an applied reply", applied: "Applied (reported)", completed: "Completed",
-    version: "Version {n}", pending: "Owner check pending", checked: "Owner checked · statement only",
-    notFound: "Not found / content differs", later: "Check deferred", retracted: "Owner check withdrawn",
-    check: "Check saved reply", view: "View saved check", next: "Next:",
-    compare: "Match the business, specified review and this saved reply.",
-    independent: "Independent verification is pending; an owner statement does not confirm publication or improved results.",
-    newerDraft: "Version {n} is a separate draft and needs its own review. This check and applied statement stay with version {applied}.",
-    reviewDraft: "Review draft version {n}", returnHome: "Return to today",
-    returnBlocked: "Save this check before going back. If the result is unclear, retry the save; your input stays here.",
+    title: "Check your posted reply", applied: "Posted (you told us)", completed: "Done",
+    version: "Version {n}", pending: "Not checked yet", checked: "You checked it",
+    notFound: "Not found or different", later: "Check later", retracted: "Check withdrawn",
+    check: "Check the reply", view: "See your check", next: "Next: find the review on Google and see the reply is there.",
+    compare: "Find the review on Google and check this reply is there.",
+    independent: "This is your own check. We can't see on Google whether it's posted, or whether it changed anything.",
+    newerDraft: "Version {n} is a newer draft and needs its own confirmation. This check stays with version {applied}.",
+    reviewDraft: "Open draft version {n}", returnHome: "Return to today",
+    returnBlocked: "Save this check before going back. If you're not sure it saved, try again; what you typed stays here.",
     missingVersion: "This saved version is unavailable",
     missingVersionHelp: "Open the intended saved version again. Another version will not be selected automatically.",
     restoreVersion: "Return to the previous view",
   },
-  "zh-HK": homeReviewZh,
-  "zh-TW": { ...homeReviewZh, independent: "獨立驗證仍待核實；店主聲明不代表已發佈或成效改善。" },
+  "zh-HK": {
+    title: "核對你貼出咗嘅回覆", applied: "已貼出（你話我哋知）", completed: "完成",
+    version: "第 {n} 版", pending: "未核對", checked: "你已核對",
+    notFound: "搵唔到或者唔同", later: "遲啲再核對", retracted: "已撤回核對",
+    check: "核對回覆", view: "睇你嘅核對", next: "下一步：喺 Google 搵返個評論，睇吓回覆係咪喺度。",
+    compare: "喺 Google 搵返個評論，睇吓呢個回覆係咪喺度。",
+    independent: "呢個係你自己嘅核對。我哋喺 Google 睇唔到回覆係咪已經貼出，亦唔知有冇帶嚟改變。",
+    newerDraft: "第 {n} 版係較新嘅草稿，要另外確認。呢次核對只屬於第 {applied} 版。",
+    reviewDraft: "打開第 {n} 版草稿", returnHome: "返去今日",
+    returnBlocked: "返去之前請先儲存呢次核對。唔肯定有冇存到就再試一次；你打咗嘅嘢會保留。",
+    missingVersion: "無法讀取指定的已儲存版本",
+    missingVersionHelp: "請重新開啟指定的已儲存版本；這裡不會自動選取另一版本。",
+    restoreVersion: "返回上一個畫面",
+  },
+  "zh-TW": {
+    title: "核對你貼出的回覆", applied: "已貼出（你告訴我們）", completed: "完成",
+    version: "第 {n} 版", pending: "尚未核對", checked: "你已核對",
+    notFound: "找不到或內容不同", later: "稍後再核對", retracted: "已撤回核對",
+    check: "核對回覆", view: "查看你的核對", next: "下一步：在 Google 找到那則評論，確認回覆在上面。",
+    compare: "在 Google 找到那則評論，確認這則回覆在上面。",
+    independent: "這是你自己的核對。我們無法在 Google 上確認回覆是否已貼出，也不知道是否帶來改變。",
+    newerDraft: "第 {n} 版是較新的草稿，需要另外確認。這次核對只屬於第 {applied} 版。",
+    reviewDraft: "開啟第 {n} 版草稿", returnHome: "回到今天",
+    returnBlocked: "返回前請先儲存這次核對。不確定是否已儲存就再試一次；你輸入的內容會保留。",
+    missingVersion: "無法讀取指定的已儲存版本",
+    missingVersionHelp: "請重新開啟指定的已儲存版本；這裡不會自動選取另一版本。",
+    restoreVersion: "返回上一個畫面",
+  },
 }
 
 /**

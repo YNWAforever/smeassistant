@@ -237,7 +237,7 @@ describe("focused draft review", () => {
       reviewReference: "Synthetic review", note: "", evidenceAssetId: null, evidenceLabel: null, previousId: null,
       recordedAt: "2026-10-19T00:00:00Z", independent: false }] };
     const root = verificationMarkup(value, [], "en", context);
-    expect(root.querySelector(".action-verification-result")?.textContent).toContain("Await independent confirmation");
+    expect(root.querySelector(".action-verification-result")?.textContent).toContain("Nothing more to do here.");
     expect(root.querySelector(".action-verification-result")?.textContent).toContain("Current sources cannot verify");
   });
   it("retains owner check history after the applied mark is withdrawn", () => {
