@@ -81,10 +81,10 @@ it("an empty unfiltered queue says there is nothing to do, with New only for tho
   const result = { actions: [], counts: { all: 0, drafts: 0, needs_input: 0, awaiting_approval: 0, completed: 0 }, nextCursor: null, hasMore: false };
   const owner = render(<ActionsListView locale="en" workspaceSlug="shop" workspaceId="w" timezone="Asia/Hong_Kong" role="owner" locations={[]} locationId={null} filters={{ location: "all" }} result={result} />);
   expect(screen.getByRole("heading", { name: "Nothing to do right now" })).toBeTruthy();
-  expect(screen.getAllByRole("link", { name: "New action" }).some((link) => link.getAttribute("href") === "/en/owner/shop/actions/new?location=all")).toBe(true);
+  expect(screen.getAllByRole("link", { name: "New task" }).some((link) => link.getAttribute("href") === "/en/owner/shop/actions/new?location=all")).toBe(true);
   owner.unmount();
   render(<ActionsListView locale="en" workspaceSlug="shop" workspaceId="w" timezone="Asia/Hong_Kong" role="viewer" locations={[]} locationId={null} filters={{ location: "all" }} result={result} />);
-  expect(screen.queryByRole("link", { name: "New action" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "New task" })).toBeNull();
 });
 
 
@@ -146,4 +146,11 @@ it("finished cards offer View, not Start (QA F-08)", () => {
   render(<ActionsListView locale="en" workspaceSlug="shop" workspaceId="w" timezone="Asia/Hong_Kong" role="owner" locations={[]} locationId={null}
     filters={{ view: "completed" }} result={{ actions: [done], counts: { all: 0, drafts: 0, needs_input: 0, awaiting_approval: 0, completed: 1 }, nextCursor: null, hasMore: false }} />);
   expect(document.querySelector(".action-card .action-card-links a:last-child")).toHaveTextContent("View task");
+});
+
+it("says '1 task on this page', not '1 tasks' (QA F-13)", () => {
+  const one = buildActionOverview(row, { location: null, latestRun: null, latestVersion: null });
+  render(<ActionsListView locale="en" workspaceSlug="shop" workspaceId="w" timezone="Asia/Hong_Kong" role="owner" locations={[]} locationId={null}
+    filters={{}} result={{ actions: [one], counts: { all: 1, drafts: 0, needs_input: 0, awaiting_approval: 0, completed: 0 }, nextCursor: null, hasMore: false }} />);
+  expect(document.querySelector(".queue-summary")?.textContent).toContain("1 task on this page");
 });
