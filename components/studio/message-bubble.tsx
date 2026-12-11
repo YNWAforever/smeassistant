@@ -1,5 +1,6 @@
 "use client"
 
+import { StudioProse, plainProse } from "@/components/studio/prose"
 import Link from "next/link"
 import { ArrowRight, CircleAlert, Copy, Check, TriangleAlert } from "lucide-react"
 import { useEffect, useRef, useState, type ReactNode } from "react"
@@ -95,7 +96,7 @@ export function StudioMessageBubble({
   for (const part of message.parts) {
     const text = textPart(part)
     if (text) {
-      if (text.text.trim().length > 0) prose.push(<p key={`text-${prose.length}`} className="studio-message-text" dir="auto">{text.text}</p>)
+      if (text.text.trim().length > 0) prose.push(<StudioProse key={`text-${prose.length}`} text={text.text} />)
       continue
     }
     const chips = evidencePart(part)
@@ -131,9 +132,10 @@ export function StudioMessageBubble({
     if (part.kind === "warning") warnings.push({ code: part.code, text: part.text })
   }
 
-  const plainText = message.content.trim().length > 0
+  const rawText = message.content.trim().length > 0
     ? message.content
     : message.parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])).join("\n")
+  const plainText = isUser ? rawText : plainProse(rawText)
 
   return (
     <article

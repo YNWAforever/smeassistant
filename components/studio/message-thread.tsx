@@ -1,5 +1,6 @@
 "use client"
 
+import { StudioProse } from "@/components/studio/prose"
 import { ArrowDown, Info, LoaderCircle, TriangleAlert } from "lucide-react"
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 
@@ -214,7 +215,7 @@ export function StudioMessageThread({
                 </header>
                 <div className="studio-message-parts">
                   {pending.text.length > 0 ? (
-                    <p className="studio-message-text studio-streaming-text" dir="auto">{pending.text}</p>
+                    <StudioProse text={pending.text} className="studio-streaming-text" />
                   ) : null}
                   <p className="studio-status">
                     <span className="studio-typing" aria-hidden="true"><span /><span /><span /></span>
