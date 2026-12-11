@@ -8,10 +8,10 @@ import { actionRunReaperRepository } from "@/lib/repositories/action-run-reaper"
  * calls it during an RSC render, and importing lib/workspace/runs.ts there would
  * drag the whole agent/LLM graph into every action-detail render.
  *
- * Threshold. ROUTE_MAX_DURATION_MS (lib/workspace/runs.ts) is 60_000 and matches
- * `maxDuration = 60` on app/api/actions/[actionId]/run/route.ts — the platform's
- * hard kill. Three minutes is 3x that ceiling, so a run this old provably has no
- * live handler behind it, while the owner's Generate button is dead for three
+ * Threshold. ROUTE_MAX_DURATION_MS (lib/workspace/runs.ts) is 120_000 and matches
+ * `maxDuration = 120` on app/api/actions/[actionId]/run/route.ts — the platform's
+ * hard kill. Five minutes is 2.5x that ceiling, so a run this old provably has no
+ * live handler behind it, while the owner's Generate button is dead for five
  * minutes rather than forever. lib/workspace/run-reaper.test.ts pins
  * `RUN_STALE_AFTER_MS > ROUTE_MAX_DURATION_MS * 2` so nobody can shorten it into
  * the window where the platform could still be executing the handler. Contrast

@@ -1,17 +1,25 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { ROUTE_MAX_DURATION_MS } from "./runs";
 import { RUN_STALE_AFTER_MS, reapStrandedRuns } from "./run-reaper";
 
 describe("RUN_STALE_AFTER_MS", () => {
   it("stays clear of the window where the platform could still be running the handler", () => {
-    // ROUTE_MAX_DURATION_MS mirrors `maxDuration = 60` on
+    // ROUTE_MAX_DURATION_MS mirrors `maxDuration = 120` on
     // app/api/actions/[actionId]/run/route.ts -- the platform's hard kill. A run
     // older than twice that provably has no live handler behind it, so this is
     // the invariant that stops anyone shortening the threshold into the live
-    // window. It is a floor, not the value: 3 minutes keeps the owner's dead
+    // window. It is a floor, not the value: 5 minutes keeps the owner's dead
     // Generate button short.
     expect(RUN_STALE_AFTER_MS).toBeGreaterThan(ROUTE_MAX_DURATION_MS * 2);
-    expect(RUN_STALE_AFTER_MS).toBe(180_000);
+    expect(RUN_STALE_AFTER_MS).toBe(300_000);
+  });
+
+  it("matches maxDuration on both routes that run an agent inline", () => {
+    for (const file of ["app/api/actions/[actionId]/run/route.ts", "app/api/actions/route.ts"]) {
+      const source = readFileSync(file, "utf8");
+      expect(source).toContain(`export const maxDuration = ${ROUTE_MAX_DURATION_MS / 1000};`);
+    }
   });
 });
 

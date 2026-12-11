@@ -18,7 +18,7 @@ import { after } from "next/server";
  * inside 60 s -- they do not, and the overrun stranded runs at 'running'.
  * Keep this number and ROUTE_MAX_DURATION_MS in step.
  */
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 export async function POST(
   req: Request,

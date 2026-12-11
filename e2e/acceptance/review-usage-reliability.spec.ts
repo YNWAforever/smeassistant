@@ -63,6 +63,9 @@ test("missing review still asks before any provider request", async ({ page, env
 });
 
 test("late measured usage settles after timeout without another inference or a late version", async ({ page, environment, merchant }) => {
+  // Sign-in (up to 60 s) plus the held 90 s task-draft deadline exceed the
+  // suite's 180 s default.
+  test.setTimeout(240_000);
   await signIn(page, environment, merchant);
   const original = "Existing owner draft. Thank you for your review.";
   const saved = await page.request.post(`/api/actions/${merchant.actionId}/versions`, { data: { body: original, base_version_id: null } });
@@ -74,20 +77,20 @@ test("late measured usage settles after timeout without another inference or a l
   const before = (await (await fetch(`${environment.llm}/requests`)).json()).length;
   await fetch(`${environment.llm}/hold`, { method: "POST" });
   try {
-    const response = page.waitForResponse(result => result.url().endsWith(`/api/actions/${merchant.actionId}/run`), { timeout: 65_000 });
+    const response = page.waitForResponse(result => result.url().endsWith(`/api/actions/${merchant.actionId}/run`), { timeout: 110_000 });
     const started = Date.now();
     await page.locator(".draft-editor-card").getByRole("button", { name: "Regenerate with the agent as a new version", exact: true }).click();
     const result = await (await response).json();
     const elapsedMs = Date.now() - started;
     expect(result).toMatchObject({ state: "failed", usagePending: true });
-    expect(elapsedMs).toBeGreaterThanOrEqual(45_000);
-    expect(elapsedMs).toBeLessThan(55_000);
+    expect(elapsedMs).toBeGreaterThanOrEqual(90_000);
+    expect(elapsedMs).toBeLessThan(100_000);
     const denied = await page.request.post(`/api/actions/${merchant.actionId}/run`, { data: { locale: "en" } });
     expect(denied.status()).toBe(409);
     expect((await denied.json()).error).toBe("provider_usage_pending");
     expect((await (await fetch(`${environment.llm}/requests`)).json()).length).toBe(before + 1);
-    // Release immediately: the usage-only window has not changed the 45s
-    // output deadline and remains within the existing 60s route lifetime.
+    // Release immediately: the usage-only window has not changed the 90s
+    // task-draft output deadline and remains within the 120s route lifetime.
     await fetch(`${environment.llm}/release`, { method: "POST" });
     await expect.poll(() => sql(environment.db, `select input #>> '{provider_usage,status}' from action_runs where id='${result.runId}';`),
       { timeout: 8000 }).toBe("complete");

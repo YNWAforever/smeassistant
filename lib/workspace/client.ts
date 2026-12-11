@@ -3,6 +3,8 @@ import type { ActionOverview } from "@/lib/workspace/overview";
 import type { Offer, OfferInput } from "@/lib/workspace/offers";
 import type { PackOverview } from "@/lib/workspace/packs-model";
 import type { OwnerCheckCommand, OwnerCheckRecord } from "@/lib/workspace/owner-review-check";
+import { isLocale, type Locale } from "@/lib/locale";
+import { LOCALE_HEADER } from "@/lib/funnel/locale-redirect";
 
 /**
  * Browser-side helpers for the Phase 4 mutation routes (CLAUDE.md §3.2.3,
@@ -57,11 +59,29 @@ function isOffline(): boolean {
   return typeof navigator !== "undefined" && navigator.onLine === false;
 }
 
+/**
+ * The page's locale (`/{locale}/owner/...`). The proxy stamps `x-sme-locale`
+ * only on locale-prefixed page requests, never on `/api/*`, so a route that
+ * falls back to that header (`localeFrom`) answered every English or zh-TW
+ * owner in zh-HK. A `locale` in the body still wins on the server.
+ */
+export function pageLocale(pathname: string | undefined = typeof window === "undefined" ? undefined : window.location.pathname): Locale | null {
+  const first = pathname?.split("/")[1];
+  return isLocale(first) ? first : null;
+}
+
+function withPageLocale(headers: HeadersInit | undefined): Headers {
+  const merged = new Headers(headers);
+  const locale = pageLocale();
+  if (locale && !merged.has(LOCALE_HEADER)) merged.set(LOCALE_HEADER, locale);
+  return merged;
+}
+
 async function request<T>(url: string, init: RequestInit): Promise<ClientResult<T>> {
   if (isOffline()) return { ok: false, status: 0, error: "offline" };
   let response: Response;
   try {
-    response = await fetch(url, { credentials: "same-origin", ...init });
+    response = await fetch(url, { credentials: "same-origin", ...init, headers: withPageLocale(init.headers) });
   } catch {
     return { ok: false, status: 0, error: "network" };
   }

@@ -44,3 +44,13 @@ export function isAgentKey(value: unknown): value is AgentKey {
 // agent prompt exhausted the allowance in reasoning and returned empty content
 // (no_model_output) in production; only tokens actually used are billed.
 export const AGENT_LLM_OPTIONS = { jsonMode: true, temperature: 0.4, maxTokens: 4000, timeoutMs: 45_000 } as const;
+
+/**
+ * Task drafts (lib/workspace/runs.ts) only. 2026-12-11 owner-journey QA: on a
+ * production FAQ draft 4000 tokens / 45 s failed both ways -- one attempt timed
+ * out (provider_usage_pending), the next came back empty (no_model_output)
+ * after ~60 s, its allowance spent on reasoning. 6000 tokens at the observed
+ * ~65 tokens/s needs ~90 s, which the 120 s task-run routes allow. Callers on
+ * 60 s routes (start preview, assistant) keep AGENT_LLM_OPTIONS.
+ */
+export const TASK_RUN_LLM_OPTIONS = { ...AGENT_LLM_OPTIONS, maxTokens: 6000, timeoutMs: 90_000 } as const;

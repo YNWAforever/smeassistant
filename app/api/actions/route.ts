@@ -28,7 +28,7 @@ import { after } from "next/server";
  * open action per (workspace, location, template, objective) — a repeat
  * submit returns the existing one instead of a duplicate.
  */
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 // Offer-backed templates are created only from an offer (R11), never from an objective.
 const TEMPLATE_KEYS = new Set<string>(TEMPLATES.filter((t) => !isOfferTemplate(t)).map((t) => t.key));

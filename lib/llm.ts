@@ -189,6 +189,22 @@ function requestDeadline(timeoutMs: number, budget?: ExecutionBudget) {
   };
 }
 
+/**
+ * Metadata only, never content: an empty answer after `length` means the
+ * allowance went to reasoning, which nothing else in the logs would show.
+ * Shared by the tracked (task draft) and untracked paths.
+ */
+function logEmptyModelOutput(data: unknown, usage: LLMUsage): void {
+  const first = (data as { choices?: Array<{ finish_reason?: unknown }> } | null)?.choices?.[0];
+  const finishReason = first?.finish_reason;
+  const details = (data as { usage?: { completion_tokens_details?: { reasoning_tokens?: unknown } } } | null)?.usage?.completion_tokens_details;
+  console.error("[llm] empty model output", {
+    finishReason: typeof finishReason === "string" ? finishReason : null,
+    reasoningTokens: typeof details?.reasoning_tokens === "number" ? details.reasoning_tokens : null,
+    outputTokens: usage.outputTokens,
+  });
+}
+
 function cancelBody(body: ReadableStream<Uint8Array> | null | undefined): void {
   try { void body?.cancel().catch(() => {}); } catch { /* best-effort transport cleanup */ }
 }
@@ -200,6 +216,18 @@ async function deadlineFetch(request: (signal: AbortSignal) => Promise<Response>
   return deadline.wait(pending);
 }
 
+/**
+ * Longest wait for a tracked call's usage after its output deadline. The old
+ * flat 55 s cap stays the floor for every existing caller; a longer output
+ * deadline (task drafts: 90 s) keeps up to 10 s of grace instead of having its
+ * settlement window silently clipped to the output deadline, which recorded
+ * unknown usage for a response arriving just after it.
+ */
+export const USAGE_SETTLEMENT_GRACE_MS = 10_000;
+export function settlementCeilingMs(outputMs: number): number {
+  return Math.max(55_000, outputMs + USAGE_SETTLEMENT_GRACE_MS);
+}
+
 /** Opt-in tracked transport: work abort stops I/O, while admitted accounting uses the final reserve. */
 async function budgetedTrackedCompletion(request: (signal: AbortSignal) => Promise<Response>, opts: LLMOptions, budget: ExecutionBudget): Promise<LLMOutcome> {
   const timedOut: LLMOutcome = { ok: false, code: "timeout", retryable: false, usagePending: true };
@@ -209,7 +237,7 @@ async function budgetedTrackedCompletion(request: (signal: AbortSignal) => Promi
   const outputMs = Math.min(opts.timeoutMs ?? 20_000, remaining);
   // Leave the unknown-observation allowance INSIDE the original final deadline.
   const collectionMs = Math.max(0, Math.min(
-    Math.max(outputMs, Math.min(opts.usageSettlementTimeoutMs ?? outputMs, 55_000)),
+    Math.max(outputMs, Math.min(opts.usageSettlementTimeoutMs ?? outputMs, settlementCeilingMs(outputMs))),
     remaining, finalRemaining() - Math.min(1000, finalRemaining()),
   ));
   const deadline = requestDeadline(collectionMs, budget);
@@ -257,9 +285,12 @@ async function budgetedTrackedCompletion(request: (signal: AbortSignal) => Promi
       const usage = readUsage(data);
       await observe({ state: "reported", usage, late, ...attribution() });
       const content = (data as { choices?: Array<{ message?: { content?: unknown } }> } | null)?.choices?.[0]?.message?.content;
-      return typeof content !== "string" ? { ok: false, code: "invalid_provider_response", retryable: false, usage }
-        : content.trim() ? { ok: true, result: { text: content.trim(), usage } }
-          : { ok: false, code: "no_model_output", retryable: false, usage };
+      if (typeof content !== "string") return { ok: false, code: "invalid_provider_response", retryable: false, usage };
+      if (!content.trim()) {
+        logEmptyModelOutput(data, usage);
+        return { ok: false, code: "no_model_output", retryable: false, usage };
+      }
+      return { ok: true, result: { text: content.trim(), usage } };
     } catch {
       // An already-started observation belongs to the caller's DB lifetime;
       // never launch a conflicting second write when its acknowledgement stalls.
@@ -301,7 +332,7 @@ async function trackedCompletion(request: (signal: AbortSignal) => Promise<Respo
   if (opts.executionBudget) return budgetedTrackedCompletion(request, opts, opts.executionBudget);
   const controller = new AbortController();
   const outputMs = opts.timeoutMs ?? 20_000;
-  const settlementMs = Math.max(outputMs, Math.min(opts.usageSettlementTimeoutMs ?? outputMs, 55_000));
+  const settlementMs = Math.max(outputMs, Math.min(opts.usageSettlementTimeoutMs ?? outputMs, settlementCeilingMs(outputMs)));
   const timedOut: LLMOutcome = { ok: false, code: "timeout", retryable: false, usagePending: true };
   let late = false, closed = false;
   let providerRequestId: string | undefined;
@@ -354,6 +385,7 @@ async function trackedCompletion(request: (signal: AbortSignal) => Promise<Respo
       await observe({ state: "reported", usage, late, ...(providerRequestId ? { providerRequestId } : {}) });
       const content = (data as { choices?: Array<{ message?: { content?: unknown } }> } | null)?.choices?.[0]?.message?.content;
       if (typeof content !== "string") return { ok: false, code: "invalid_provider_response", retryable: false, usage };
+      if (!content.trim()) logEmptyModelOutput(data, usage);
       return content.trim() ? { ok: true, result: { text: content.trim(), usage } }
         : { ok: false, code: "no_model_output", retryable: false, usage };
     } catch (error) {
@@ -454,17 +486,7 @@ export async function llmCompleteDetailed(prompt: string, opts: LLMOptions = {})
     const usage = readUsage(data);
     if (typeof content !== "string") return { ok: false, code: "invalid_provider_response", retryable: false, usage };
     const text = content.trim();
-    if (!text) {
-      // Metadata only, never content: an empty answer after `length` means the
-      // allowance went to reasoning, which nothing else in the logs would show.
-      const finishReason = first && typeof first === "object" ? (first as { finish_reason?: unknown }).finish_reason : undefined;
-      const details = (data as { usage?: { completion_tokens_details?: { reasoning_tokens?: unknown } } } | null)?.usage?.completion_tokens_details;
-      console.error("[llm] empty model output", {
-        finishReason: typeof finishReason === "string" ? finishReason : null,
-        reasoningTokens: typeof details?.reasoning_tokens === "number" ? details.reasoning_tokens : null,
-        outputTokens: usage.outputTokens,
-      });
-    }
+    if (!text) logEmptyModelOutput(data, usage);
     return text ? { ok: true, result: { text, usage } } : { ok: false, code: "no_model_output", retryable: false, usage };
   } catch (err) {
     const name = typeof (err as { name?: unknown } | null)?.name === "string" ? (err as { name: string }).name : "unknown";
