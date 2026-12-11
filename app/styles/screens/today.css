@@ -495,6 +495,8 @@
 .home-v2-next-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; color: var(--ink-2); font-size: 12px; }
 .home-v2-next-meta > span { display: inline-flex; align-items: center; gap: 6px; }
 .home-v2-next-meta svg { width: 14px; height: 14px; }
+.home-v2-scan-age { margin: 8px 0 0; color: var(--ink-2); font-size: 13px; }
+.home-v2-scan-age a { color: var(--brand-text); font-weight: 600; }
 .home-v2-next-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .home-v2-why { max-width: 100%; }
 .home-v2-why[open] { flex-basis: 100%; }

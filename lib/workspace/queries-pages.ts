@@ -333,6 +333,8 @@ export interface InsightsModel {
   ledger: { resolved: string[]; regressed: string[]; decayed: string[] };
   perLocation: InsightsLocationSummary[];
   deliveries: DeliveredWorkRow[];
+  /** What the latest scan measured per source, for "what we couldn't check" (QA F-06); null without a scan. */
+  headModuleStates?: SnapshotRecord["moduleStates"] | null;
 }
 
 export interface AuditEventRow {
@@ -1047,6 +1049,7 @@ export async function getInsights(ctx: WorkspaceContext, scope: LocationScope): 
     ledger: headDiff?.comparable ? { resolved: headDiff.resolved_findings, regressed: headDiff.regressed_findings, decayed: headDiff.decayed_findings } : { resolved: [], regressed: [], decayed: [] },
     perLocation,
     deliveries,
+    headModuleStates: head?.moduleStates ?? null,
   };
 }
 

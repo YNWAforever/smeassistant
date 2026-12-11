@@ -10,9 +10,13 @@ import { LocationSelect } from "@/components/workspace/location-select"
 import { TemplateIcon } from "@/components/workspace/template-icon"
 import type { PrototypeLocale } from "@/lib/copy"
 import { homeCopyV2 } from "@/lib/copy-home-v2"
+import { fill } from "@/lib/copy-ui"
+import { resultsNextCopy } from "@/lib/copy-results-next"
+import { scanAgeLabel } from "@/components/workspace/results-next-step"
+import { STALE_SCAN_DAYS, scanAgeDays } from "@/lib/workspace/results-next-step"
 import { resolveText } from "@/lib/domain"
 import type { ActionOverview } from "@/lib/workspace/overview"
-import { effortLabel, formatDateTime, priorityClass, priorityLabel, withLocation } from "@/lib/workspace/format"
+import { effortLabel, formatDateTime, formatDay, priorityClass, priorityLabel, withLocation } from "@/lib/workspace/format"
 import type { HomeBrief } from "@/lib/workspace/queries-pages"
 import type { WorkspaceRole } from "@/lib/workspace/authorize-workspace"
 
@@ -32,6 +36,7 @@ export function HomeView({
   problems,
   followUps,
   gettingStarted,
+  now = new Date(),
 }: {
   locale: PrototypeLocale
   workspaceSlug: string
@@ -42,8 +47,13 @@ export function HomeView({
   problems?: ReactNode
   followUps?: ReactNode
   gettingStarted?: ReactNode
+  /** Injected by tests; the page renders on the server, so "now" never differs between server and client. */
+  now?: Date
 }) {
   const copy = homeCopyV2[locale]
+  // QA F-07: say when the next step rests on an old scan, and where to look.
+  const scanAge = brief.snapshot ? scanAgeDays(brief.snapshot.observedAt, now) : null
+  const staleScan = brief.snapshot && scanAge !== null && scanAge > STALE_SCAN_DAYS ? brief.snapshot : null
   const base = `/${locale}/owner/${workspaceSlug}`
   const location = brief.locationSlug
   const priority = brief.priority
@@ -96,6 +106,12 @@ export function HomeView({
             <span><Clock3 aria-hidden="true" /> {effortLabel(priority.effortMinutes, locale)}</span>
             <span><FileClock aria-hidden="true" /> {resolveText(priority.displayPhase, locale)}</span>
           </div>
+          {staleScan && scanAge !== null && (
+            <p className="home-v2-scan-age">
+              {fill(resultsNextCopy[locale].todayNote, { date: formatDay(staleScan.observedAt, locale, timezone), age: scanAgeLabel(scanAge, locale) })}{" "}
+              <Link href={withLocation(`${base}/insights`, location)}>{resultsNextCopy[locale].todayLink}</Link>
+            </p>
+          )}
           <div className="home-v2-next-actions">
             {primaryHref && <Button asChild size="lg"><Link href={primaryHref}>{primaryLabel}<ArrowRight aria-hidden="true" /></Link></Button>}
             <details className="home-v2-why">

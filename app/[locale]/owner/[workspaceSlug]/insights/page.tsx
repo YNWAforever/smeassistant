@@ -10,6 +10,7 @@ import { loadInstagramInsightsPanel } from "@/lib/publishing/instagram-insights-
 import { conversationStudioEnabled } from "@/lib/studio/flag";
 import { conversationHomeEnabled } from "@/lib/workspace/conversation-flag";
 import { withLocation } from "@/lib/workspace/format";
+import { resultsNextStep } from "@/lib/workspace/results-next-step";
 
 export const dynamic = "force-dynamic";
 
@@ -24,8 +25,12 @@ export default async function InsightsRoute(props: OwnerPageProps) {
   const instagramInsightsCanPull = page.membership.role !== "viewer";
   const locationId = model.location?.id ?? null;
   const allowed = model.series.length > 0 && canRescan({ tier: page.ctx.workspace.tier, role: page.membership.role, locationId, inScope: inScopeFor(page.membership, locationId) });
+  const head = model.series.at(-1) ?? null;
+  const nextStep = head && model.headModuleStates
+    ? resultsNextStep({ observedAt: head.observedAt, moduleStates: model.headModuleStates, now: new Date(), canRescanHere: allowed, tier: page.ctx.workspace.tier, role: page.membership.role })
+    : null;
   const studioHref = conversationStudioEnabled() && conversationHomeEnabled()
     ? withLocation(`/${page.locale}/owner/${page.workspaceSlug}/conversation`, page.locationSlug)
     : undefined;
-  return <InsightsView locale={page.locale} workspaceSlug={page.workspaceSlug} workspaceId={page.ctx.workspace.id} timezone={page.ctx.workspace.timezone} locations={page.locations} model={model} instagramInsightsPanel={instagramInsightsPanel} instagramInsightsCanPull={instagramInsightsCanPull} rescanAllowed={allowed} rescan={allowed && <div className="owner-results-tools"><p>{rescanOwnerCopy[page.locale].prompt}</p><RescanButton locale={page.locale} workspaceId={page.ctx.workspace.id} workspaceSlug={page.workspaceSlug} locationId={locationId} tier={page.ctx.workspace.tier} role={page.membership.role} consentPolicyVersion={currentScanConsentPolicyVersion()} /></div>} studioHref={studioHref} />;
+  return <InsightsView locale={page.locale} workspaceSlug={page.workspaceSlug} workspaceId={page.ctx.workspace.id} timezone={page.ctx.workspace.timezone} locations={page.locations} model={model} instagramInsightsPanel={instagramInsightsPanel} instagramInsightsCanPull={instagramInsightsCanPull} rescanAllowed={allowed} nextStep={nextStep} rescan={allowed && <div className="owner-results-tools">{!nextStep && <p>{rescanOwnerCopy[page.locale].prompt}</p>}<RescanButton locale={page.locale} workspaceId={page.ctx.workspace.id} workspaceSlug={page.workspaceSlug} locationId={locationId} tier={page.ctx.workspace.tier} role={page.membership.role} consentPolicyVersion={currentScanConsentPolicyVersion()} /></div>} studioHref={studioHref} />;
 }

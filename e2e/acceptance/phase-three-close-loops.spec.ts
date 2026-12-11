@@ -134,9 +134,10 @@ test("rescan controls only appear beside their copy for a paid permitted branch"
   // Rescan belongs to Results now; Today stays one next step with no second control.
   for (const route of ["/insights"]) {
     await page.goto(`${base}${route}?location=primary`);
-    const tools = page.locator(".owner-results-tools");
-    await expect(tools).toContainText("想再睇一次舖頭？");
-    await expect(tools.getByRole("button", { name: "重新掃描", exact: true })).toBeVisible();
+    // QA F-06: the rescan control sits inside the Results next-step card, under its heading.
+    const card = page.locator(".results-next-step");
+    await expect(card).toContainText("再掃一次，睇吓有咩轉變");
+    await expect(card.locator(".owner-results-tools").getByRole("button", { name: "重新掃描", exact: true })).toBeVisible();
     await page.goto(`${base}${route}?location=all`);
     await expect(page.getByRole("button", { name: "重新掃描", exact: true })).toHaveCount(0);
   }

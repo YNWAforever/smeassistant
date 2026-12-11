@@ -99,3 +99,20 @@ describe("owner home v2", () => {
     expect(html).toContain("/en/scan")
   })
 })
+
+describe("Today scan-age note (QA F-07)", () => {
+  const NOW = new Date("2026-12-11T04:00:00Z")
+  it("says the next step rests on an old scan and links to Results", () => {
+    const html = renderToStaticMarkup(<HomeView locale="en" workspaceSlug="shop" timezone="Asia/Hong_Kong" locations={[]} now={NOW}
+      brief={brief({ snapshot: { id: "snap-1", observedAt: "2026-10-16T02:00:00Z" } as HomeBrief["snapshot"] })} role="owner" />)
+    expect(html).toContain("Based on the scan from 16 Oct")
+    expect(html).toContain("8 weeks ago")
+    expect(html).toContain('href="/en/owner/shop/insights?location=branch"')
+  })
+
+  it("stays quiet for a recent scan", () => {
+    const html = renderToStaticMarkup(<HomeView locale="zh-HK" workspaceSlug="shop" timezone="Asia/Hong_Kong" locations={[]} now={NOW}
+      brief={brief({ snapshot: { id: "snap-1", observedAt: "2026-12-01T02:00:00Z" } as HomeBrief["snapshot"] })} role="owner" />)
+    expect(html).not.toContain("home-v2-scan-age")
+  })
+})
