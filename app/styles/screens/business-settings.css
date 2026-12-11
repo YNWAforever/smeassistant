@@ -147,7 +147,7 @@
 .goal-card.is-selected { border-color: var(--teal); background: var(--teal-soft); box-shadow: 0 0 0 1px var(--teal) inset; }
 .create-tabs [data-slot="tabs-content"] { padding: 18px; }
 .create-tabs [data-slot="tabs-content"] > .eyebrow { margin: 0 0 10px; }
-.create-review-layout { display: grid; margin-top: 14px; grid-template-columns: minmax(0, 1.5fr) minmax(280px, .75fr); align-items: start; gap: 14px; }
+.create-review-layout { display: grid; margin-top: 14px; scroll-margin-top: 72px; grid-template-columns: minmax(0, 1.5fr) minmax(280px, .75fr); align-items: start; gap: 14px; }
 .create-review-layout > * { min-width: 0; }
 .required-inputs { display: flex; margin-top: 18px; flex-wrap: wrap; align-items: center; gap: 8px; }
 .required-inputs > strong { flex: 1 1 100%; font-size: 13px; }
@@ -165,6 +165,8 @@
 }
 .required-inputs > span:has(.lucide-circle-check-big, .lucide-circle-check) { border-color: var(--line-warm); background: var(--teal-soft); color: var(--ink-2); }
 .required-inputs > span svg { width: 14px; height: 14px; }
+/* QA F-10: an input Kinnso will ask for later is not a warning. */
+.required-inputs > span:has(> .lucide-circle) { border-color: var(--line-warm); background: var(--paper); color: var(--ink-2); }
 .usage-before-generation h2 { margin: 8px 0; font-size: 18px; }
 .usage-before-generation > p:not(.eyebrow):not(.limitation-note) { color: var(--ink-3); font-size: 13px; line-height: 1.55; }
 .usage-before-generation [data-slot="button"] { width: 100%; height: auto; min-height: 44px; margin-top: 10px; white-space: normal; }

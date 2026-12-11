@@ -4,7 +4,7 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import {
-  AlertTriangle, ArrowRight, CheckCircle2, ChevronRight, FileImage, Globe, Image as ImageIcon, Languages, LoaderCircle, MapPinned, MessageSquareText,
+  ArrowRight, CheckCircle2, ChevronRight, Circle, FileImage, Globe, Image as ImageIcon, Languages, LoaderCircle, MapPinned, MessageSquareText,
   Newspaper, Search, Sparkles, Star, UserRoundPen, WandSparkles, XCircle,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -113,17 +113,28 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
   const selected = ORDERED_GOALS.find((goal) => goal.key === selectedKey) ?? ORDERED_GOALS[0]
   const existing = openByTemplate.get(selected.key) ?? null
   const canCreate = role !== "viewer" && inScope
-  const objectiveTooShort = objective.trim().length < 8
+  /** Inputs the scan already holds for a scan-backed task (the sampled reviews behind a review reply). */
+  const scanSupplies = (key: string) => key === "reviews_without_response" && existing?.factType === "Observed"
+  // QA F-10: the field is labelled optional, so it is. A blank one records
+  // the chosen task itself as the objective (the route needs a non-empty one).
+  const objectiveToSend = (objective.trim() || labels[selected.key].title).slice(0, 500)
+  const reviewPanel = useRef<HTMLDivElement>(null)
+  function choose(key: TemplateKey) {
+    setSelectedKey(key)
+    setStage("idle")
+    // On a phone the choice and its Start button sit below every card; bring them into view.
+    const panel = reviewPanel.current
+    if (panel && typeof window !== "undefined" && window.matchMedia?.("(max-width: 767px)").matches) {
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      panel.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" })
+    }
+  }
 
   async function startDraft() {
     if (!canCreate) return
-    if (objectiveTooShort) {
-      toast.error(pc.describeTheObjectiveIn)
-      return
-    }
     setStage("queued")
     setFailure(null)
-    const result = await createObjectiveAction({ workspace_id: workspaceId, template_key: selected.key, location_id: locationId, objective: objective.trim(), run: true })
+    const result = await createObjectiveAction({ workspace_id: workspaceId, template_key: selected.key, location_id: locationId, objective: objectiveToSend, run: true })
     if (!result.ok) {
       setStage("failed")
       setFailure(result.error)
@@ -169,10 +180,11 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
     const Icon = ICONS[goal.key]
     const open = openByTemplate.get(goal.key)
     return (
-      <button key={goal.key} type="button" className={selectedKey === goal.key ? "goal-card is-selected" : "goal-card"} aria-pressed={selectedKey === goal.key} onClick={() => { setSelectedKey(goal.key); setStage("idle") }}>
+      <button key={goal.key} type="button" className={selectedKey === goal.key ? "goal-card is-selected" : "goal-card"} aria-pressed={selectedKey === goal.key} onClick={() => choose(goal.key)}>
         <span><Icon /></span>
         <div>
-          <Badge variant="outline">{open?.factType==='Observed' ? pc.evidenceLed : open?.factType==='Recommended' || !open ? pc.ownerObjective : pc.sourceUnconfirmed}</Badge>
+          {/* QA F-10: only a scan-backed card carries a source badge; "Your idea" labelled ideas the owner never had. */}
+          {open && open.factType !== "Recommended" && <Badge variant="outline">{open.factType === "Observed" ? pc.evidenceLed : pc.sourceUnconfirmed}</Badge>}
           {/* "Live" is the normal case; only a Beta or connection-gated writer needs a label. */}
           {goal.capability !== "Live" && <CapabilityBadge value={goal.capability} />}
           <h2>{labels[goal.key].title}</h2>
@@ -200,20 +212,22 @@ export function CreateView({ locale, workspaceSlug, workspaceId, role, inScope, 
           <div className="goal-card-grid">{SECONDARY_GOALS.map(goalCard)}</div>
         </details>
       </div>
-      <div className="create-review-layout">
-        <SectionCard>
-          <p className="eyebrow">{existing ? pc.whyThisIsSuggested : pc.ownerObjective}</p><h2>{labels[selected.key].title}</h2>
+      <div className="create-review-layout" ref={reviewPanel}>
+        <SectionCard className="create-choice">
+          {existing && <p className="eyebrow">{pc.whyThisIsSuggested}</p>}<h2>{labels[selected.key].title}</h2>
           <details className="owner-disclosure"><summary>{copy[locale].home.trust}</summary><div className="fact-stack">{existing ? <div><FactType type={existing.factType ?? "Unknown"} /><p>{existing.source ? `${existing.source} · ` : ""}{existing.evidence}{existing.freshness ? ` · ${existing.freshness}` : ""}</p></div> : <div><FactType type="Unknown" /><p>{pc.noMeasuredEvidenceBacks}</p></div>}<div><FactType type="Recommended" /><p>{labels[selected.key].summary}</p></div></div></details>
           <div className="field-stack"><Label htmlFor="objective">{pc.objectiveLabel}</Label><Textarea ref={objectiveField} id="objective" rows={4} value={objective} onChange={(event) => setObjective(event.target.value)} placeholder={pc.forExamplePromoteThis} disabled={!canCreate || stage === "queued"} /><small>{pc.theObjectiveIsRecorded}</small></div>
-          <div className="required-inputs"><strong>{pc.requiredBeforeStarting}</strong>{selected.requiredInputs.length === 0 ? <span><CheckCircle2 /> {pc.noExtraInputsNeeded}</span> : selected.requiredInputs.map((key) => <span key={key}><AlertTriangle /> {inputs[key] ?? key}</span>)}<span><CheckCircle2 /> {pc.ownerStillConfirmsFactual}</span></div>
           {existing && <p className="limitation-note"><Sparkles /> {pc.anOpenActionOf} <Link href={withLocation(`${base}/actions/${existing.id}`, location)}>{pc.openTheExistingAction}</Link></p>}
+          {/* QA F-10: Start sits right under the choice, above the details, instead of below a second card. */}
+          {stage === "idle" && <Button className="w-full min-h-11" onClick={() => void startDraft()} disabled={!canCreate}><WandSparkles /> {role === "viewer" ? copy[locale].shell.access.askOwnerAction : pc.createTheActionAnd}</Button>}
+          {stage === "queued" && <div className="run-state-box run-running" role="status"><LoaderCircle className="animate-spin" /><div><strong>{pc.creatingTheActionAnd}</strong><span>{pc.validatingSourceEvidenceGuardrails}</span></div></div>}
+          {stage === "failed" && <div className="run-state-box run-failed" role="alert"><XCircle /><div><strong>{pc.theActionCouldNot}</strong><span>{pc.existingWorkIsPreserved}{failure ? ` · ${failure}` : ""}</span></div><Button variant="outline" onClick={() => void startDraft()}>{copy[locale].workspace.packs.retry}</Button></div>}
+          {/* What the draft may still need: things Kinnso asks for on the task page, not warnings. */}
+          <div className="required-inputs"><strong>{pc.requiredBeforeStarting}</strong>{selected.requiredInputs.length === 0 ? <span><CheckCircle2 /> {pc.noExtraInputsNeeded}</span> : selected.requiredInputs.map((key) => scanSupplies(key) ? <span key={key}><CheckCircle2 /> {inputs[key] ?? key} · {pc.scanHasIt}</span> : <span key={key}><Circle /> {inputs[key] ?? key}</span>)}<span><CheckCircle2 /> {pc.ownerStillConfirmsFactual}</span></div>
         </SectionCard>
         <SectionCard className="usage-before-generation">
           <p className="eyebrow">{pc.usageAndDelivery}</p><h2>{pc.generationAndRevisionUse}</h2>
           <p>{pc.oneApprovedDeliveryIs}</p>
-          {stage === "idle" && <Button className="w-full" onClick={() => void startDraft()} disabled={!canCreate}><WandSparkles /> {role === "viewer" ? copy[locale].shell.access.askOwnerAction : pc.createTheActionAnd}</Button>}
-          {stage === "queued" && <div className="run-state-box run-running" role="status"><LoaderCircle className="animate-spin" /><div><strong>{pc.creatingTheActionAnd}</strong><span>{pc.validatingSourceEvidenceGuardrails}</span></div></div>}
-          {stage === "failed" && <div className="run-state-box run-failed" role="alert"><XCircle /><div><strong>{pc.theActionCouldNot}</strong><span>{pc.existingWorkIsPreserved}{failure ? ` · ${failure}` : ""}</span></div><Button variant="outline" onClick={() => void startDraft()}>{copy[locale].workspace.packs.retry}</Button></div>}
           <small>{fill(pc.scope, { scope: location === "all" ? pc.scopeAll : locations.find((l) => l.slug === location)?.name ?? location })}</small>
         </SectionCard>
       </div>

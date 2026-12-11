@@ -18,8 +18,8 @@ export type WorkspaceActionsCopy = {
     separateLifecycleStates: string; actionAgentRunApproval: string; thisPageLinkIs: string; refreshList: string;
   }
   create: {
-    describeTheObjectiveIn: string; yourRoleOrLocation: string; actionCreatedButThe: string; actionCreatedRunInProgress: string; actionCreatedAFew: string; draftFailedRetry: string;
-    actionCreatedAndThe: string; actionCreated: string; evidenceLed: string; ownerObjective: string; sourceUnconfirmed: string;
+    yourRoleOrLocation: string; actionCreatedButThe: string; actionCreatedRunInProgress: string; actionCreatedAFew: string; draftFailedRetry: string;
+    actionCreatedAndThe: string; actionCreated: string; evidenceLed: string; sourceUnconfirmed: string; scanHasIt: string;
     toReview: string; outcomeLedCreationCentre: string; whatDoYouWant: string; chooseABusinessOutcome: string; openActionQueue: string;
     recommendedFromEvidence: string; allOutcomes: string; noEvidenceLedGoals: string; youCanStillStart: string; recommendedStartingPoints: string;
     otherCapabilities: string; whyThisIsSuggested: string; noMeasuredEvidenceBacks: string; objectiveLabel: string; forExamplePromoteThis: string;
@@ -80,7 +80,6 @@ export const workspaceActionsEn: WorkspaceActionsCopy = {
     refreshList: "Refresh list",
   },
   create: {
-    describeTheObjectiveIn: "Describe the objective in a sentence or two first.",
     yourRoleOrLocation: "Your role or location scope cannot create actions.",
     actionCreatedButThe: "Action created, but the draft could not be started.",
     actionCreatedRunInProgress: "Action created; its draft is still being written and nothing was charged twice.",
@@ -89,7 +88,7 @@ export const workspaceActionsEn: WorkspaceActionsCopy = {
     actionCreatedAndThe: "Action created and the first draft is saved.",
     actionCreated: "Action created.",
     evidenceLed: "From your scan",
-    ownerObjective: "Your idea",
+    scanHasIt: "from your scan",
     sourceUnconfirmed: "Not yet checked",
     toReview: "{effortMinutes} of your time",
     outcomeLedCreationCentre: "Write something for your shop",
@@ -105,9 +104,9 @@ export const workspaceActionsEn: WorkspaceActionsCopy = {
     whyThisIsSuggested: "Why we suggest this",
     noMeasuredEvidenceBacks: "No measured evidence backs this goal; it is labelled an owner objective, not a finding.",
     objectiveLabel: "Anything to add? (optional)",
-    forExamplePromoteThis: "For example: promote this week's lunch set in a warm tone, without mentioning prices.",
+    forExamplePromoteThis: "For example: the tone you want, or anything to mention or leave out.",
     theObjectiveIsRecorded: "Tell us what you want to write; you still confirm the facts about your shop.",
-    requiredBeforeStarting: "What we need first",
+    requiredBeforeStarting: "Kinnso may ask you for",
     noExtraInputsNeeded: "No extra inputs needed",
     ownerStillConfirmsFactual: "You confirm every fact",
     anOpenActionOf: "An open action of this kind already exists for this location.",
@@ -182,7 +181,6 @@ export const workspaceActionsZhHK: WorkspaceActionsCopy = {
     refreshList: "重新載入清單",
   },
   create: {
-    describeTheObjectiveIn: "請用一兩句寫下你想達成的目標。",
     yourRoleOrLocation: "你的角色或地點範圍不允許建立待辦。",
     actionCreatedButThe: "待辦已建立，但未能開始生成草稿。",
     actionCreatedRunInProgress: "待辦已建立；草稿仍在生成中，沒有重複收費。",
@@ -191,7 +189,7 @@ export const workspaceActionsZhHK: WorkspaceActionsCopy = {
     actionCreatedAndThe: "已建立待辦，第一份草稿已儲存。",
     actionCreated: "已建立待辦。",
     evidenceLed: "掃描發現",
-    ownerObjective: "你嘅想法",
+    scanHasIt: "掃描已經搵到",
     sourceUnconfirmed: "未查證",
     toReview: "要你花{effortMinutes}",
     outcomeLedCreationCentre: "幫舖頭寫啲嘢",
@@ -207,10 +205,10 @@ export const workspaceActionsZhHK: WorkspaceActionsCopy = {
     whyThisIsSuggested: "點解建議做呢樣",
     noMeasuredEvidenceBacks: "此目標沒有量度證據支持；它會標示為店主目標，而非發現。",
     objectiveLabel: "有冇嘢想補充？（可以唔填）",
-    forExamplePromoteThis: "例如：本週推廣午市套餐，語氣溫暖，不提及價格。",
+    forExamplePromoteThis: "例如：想用咩語氣，或者有咩要提、有咩唔好提。",
     theObjectiveIsRecorded: "講低你想寫咩，舖頭資料照樣由你確認。",
-    requiredBeforeStarting: "開始前要嘅資料",
-    noExtraInputsNeeded: "不需要額外資料",
+    requiredBeforeStarting: "Kinnso 可能會問你",
+    noExtraInputsNeeded: "唔使額外資料",
     ownerStillConfirmsFactual: "所有資料都由你確認",
     anOpenActionOf: "此地點已有一項開啟中的同類待辦。",
     openTheExistingAction: "開啟現有待辦",
@@ -275,7 +273,6 @@ export const workspaceActionsZhTW: WorkspaceActionsCopy = {
     refreshList: "重新載入清單",
   },
   create: {
-    describeTheObjectiveIn: "請用一兩句寫下你想達成的目標。",
     yourRoleOrLocation: "你的角色或據點範圍不允許建立待辦。",
     actionCreatedButThe: "待辦已建立，但未能開始生成草稿。",
     actionCreatedRunInProgress: "待辦已建立；草稿仍在產生中，沒有重複計費。",
@@ -284,7 +281,7 @@ export const workspaceActionsZhTW: WorkspaceActionsCopy = {
     actionCreatedAndThe: "已建立待辦，第一份草稿已儲存。",
     actionCreated: "已建立待辦。",
     evidenceLed: "掃描發現",
-    ownerObjective: "你的想法",
+    scanHasIt: "掃描已經找到",
     sourceUnconfirmed: "尚未查證",
     toReview: "需要你花{effortMinutes}",
     outcomeLedCreationCentre: "幫店裡寫點東西",
@@ -300,9 +297,9 @@ export const workspaceActionsZhTW: WorkspaceActionsCopy = {
     whyThisIsSuggested: "為什麼建議做這件事",
     noMeasuredEvidenceBacks: "此目標沒有量測證據支持；它會標示為店家目標，而非發現。",
     objectiveLabel: "有沒有想補充的？（可以不填）",
-    forExamplePromoteThis: "例如：本週推廣午市套餐，語氣溫暖，不提及價格。",
+    forExamplePromoteThis: "例如：想要的語氣，或是要提到、不要提到的內容。",
     theObjectiveIsRecorded: "說說你想寫什麼，店裡的資料一樣由你確認。",
-    requiredBeforeStarting: "開始前需要的資料",
+    requiredBeforeStarting: "Kinnso 可能會問你",
     noExtraInputsNeeded: "不需要額外資料",
     ownerStillConfirmsFactual: "所有資料都由你確認",
     anOpenActionOf: "此據點已有一項開啟中的同類待辦。",

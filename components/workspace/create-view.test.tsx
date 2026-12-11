@@ -246,3 +246,45 @@ it("keeps the viewer's creation page read-only with an Ask owner primary", () =>
   expect(root.querySelector(".create-review-layout button.w-full")?.hasAttribute("disabled")).toBe(true);
   expect(root.querySelector(".role-notice")?.textContent).toBe("你睇到，改要問店主。");
 });
+
+describe("New task on a phone (QA F-10)", () => {
+  beforeEach(() => {
+    if (!window.matchMedia)
+      window.matchMedia = ((query: string) => ({ matches: false, media: query, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia;
+    clientMocks.createObjectiveAction.mockReset().mockResolvedValue({ ok: true, data: { actionId: "act-new" } });
+    toastMocks.error.mockReset();
+  });
+  afterEach(cleanup);
+
+  it("drops the 'Your idea' badge and keeps the scan badge only where a scan backs the card", () => {
+    const root = render({ openActions: [{ id: "a1", templateKey: "review-response", evidence: "3 reviews without a reply", freshness: "today", factType: "Observed" }] });
+    expect(root.textContent).not.toContain("Your idea");
+    expect(root.querySelector(".goal-card")?.textContent).toContain("From your scan");
+    expect(root.querySelectorAll(".goal-card").length).toBeGreaterThan(1);
+    expect(root.querySelectorAll(".goal-card")[1].textContent).not.toContain("From your scan");
+  });
+
+  it("uses a neutral example, and lists what Kinnso may ask for without warning icons", () => {
+    const root = render({ openActions: [{ id: "a1", templateKey: "review-response", evidence: "3 reviews", freshness: "today", factType: "Observed" }] });
+    expect((root.querySelector("#objective") as HTMLTextAreaElement).placeholder).not.toMatch(/lunch/i);
+    const inputs = root.querySelector(".required-inputs")!;
+    expect(inputs.textContent).toContain("Kinnso may ask you for");
+    expect(inputs.querySelector(".lucide-triangle-alert, .lucide-alert-triangle")).toBeNull();
+    expect(inputs.textContent).toContain("from your scan");
+  });
+
+  it("puts Start writing in the chosen task's card, before what Kinnso may ask for", () => {
+    const card = render().querySelector(".create-choice")!;
+    const start = Array.from(card.querySelectorAll("button")).find((node) => node.textContent?.includes("Start writing"))!;
+    expect(start).toBeDefined();
+    expect(start.compareDocumentPosition(card.querySelector(".required-inputs")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(render().querySelector(".usage-before-generation button")).toBeNull();
+  });
+
+  it("starts without typing anything: the optional field falls back to the task itself", async () => {
+    renderLive(<CreateView locale="zh-HK" workspaceSlug="kam-man-house" workspaceId="ws-1" role="owner" inScope location="yik-yam" locationId="loc-1" locations={[{ slug: "yik-yam", name: "Yik Yam" }]} openActions={[]} />);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /開始寫稿/ })); });
+    expect(toastMocks.error).not.toHaveBeenCalled();
+    expect(clientMocks.createObjectiveAction).toHaveBeenCalledWith(expect.objectContaining({ template_key: "review-response", objective: copy["zh-HK"].workspace.templates["review-response"].title }));
+  });
+});
