@@ -17,6 +17,9 @@ import { EMPTY_OWNER_CHECK, ownerCheckNextStep } from "@/lib/workspace/owner-rev
 import { createEditorActions } from "@/components/workspace/action-detail/editor-actions"
 import type { ActionDetailClientProps, Busy } from "@/components/workspace/action-detail/types"
 
+/** One answer shown under "Your answers": `factKey` is the shop-profile fact it can be saved as, or null when none fits. */
+type SavedAnswer = { key: string; question: string; value: string; factKey: string | null; inProfile: boolean }
+
 /**
  * The action editor's state and everything derived from it, read during render.
  * Versions arrive from the server; the editor re-points itself after a refresh
@@ -41,11 +44,22 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
   // added to the shop profile. A search-derived question has no profile key of
   // its own, so its wording (in the owner's language) becomes the detail name.
   const profile = detail.profile ?? { ready: false, facts: {} }
-  const savedAnswers = faqQuestions.flatMap((q) => q.saved
+  const faqAnswers: SavedAnswer[] = faqQuestions.flatMap((q) => q.saved
     ? [{ key: q.key, question: resolveText(q.question, locale), value: q.saved, factKey: profileFactKey(resolveText(q.question, locale), q.brandFactKey), inProfile: profileFactFor(profile.facts, q) === q.saved }]
     : [])
+  // Everything else the owner typed on this task (approved claim, booking link,
+  // FAQ answers when the scan gave no questions): labelled by its field name,
+  // and offered to the profile only where a profile fact fits (re-test 2026-12-12).
+  const typedAnswers: SavedAnswer[] = (detail.ownerAnswers ?? []).map((answer) => ({
+    key: answer.key,
+    question: inputs[answer.key] ?? answer.key,
+    value: answer.saved,
+    factKey: answer.profileFactKey,
+    inProfile: answer.profileFactKey !== null && profile.facts[answer.profileFactKey]?.trim() === answer.saved,
+  }))
+  const savedAnswers = [...faqAnswers, ...typedAnswers]
   // The same lookup the run's prefill uses, so "in your profile" means Kinnso will find it.
-  const answersNotInProfile = savedAnswers.filter((answer) => !answer.inProfile)
+  const answersNotInProfile = savedAnswers.filter((answer): answer is SavedAnswer & { factKey: string } => answer.factKey !== null && !answer.inProfile)
   const social = action.templateKey === "social-post"
   /**
    * P2.1 item 6 / P2.2 item 12. `gbp-profile-fix` and `ig-highlights` have no

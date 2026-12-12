@@ -18,11 +18,11 @@
   "applied": {
     "markButton": "我已完成",
     "markHint": "我們只記錄你告訴我們的內容；下次掃描才會檢查。",
-    "assertedOn": "你在 {date} 標記為已完成 · 未經獨立核實",
-    "retract": "撤回此標記",
-    "retractHint": "撤回只是收回這項聲明；相關紀錄仍會保留在活動紀錄內。",
+    "assertedOn": "你喺 {date} 標記咗完成 · 下次掃描會檢查",
+    "retract": "取消呢個標記",
+    "retractHint": "如果仲未做，可以取消標記。活動紀錄會留低取消咗嘅記錄。",
     "markedToast": "已記錄：你表示已完成。下次掃描會檢查結果。",
-    "retractedToast": "已撤回「已完成」標記。"
+    "retractedToast": "已取消「已完成」標記。"
   },
   "verified": {
     "confirmedOn": "已在 {date} 於你的網站核實 · 我們檢查的是頁面本身，並非何人作出改動"
@@ -41,7 +41,7 @@
     "saveManualEditsBeforeVersionChange": "請先將手動修改儲存為新版本，再切換版本。"
   },
   "draftFailure": {
-    "statusUnconfirmed": "上次生成未能完成。請先重新讀取狀態，再決定是否重新生成。",
+    "statusUnconfirmed": "未能確認上次嘅草稿有冇完成。寫新嘅之前，請先檢查有冇已儲存嘅草稿。",
     "serviceUnavailable": "AI 草稿服務尚未可用，請聯絡支援確認服務恢復後再試。",
     "tryLater": "AI 服務今次未能完成草稿，請稍後再試。",
     "providerLimited": "AI 服務已達請求或用量上限，現有草稿已保留。你可以繼續手動編輯及儲存，或聯絡支援恢復 AI 草稿服務。",

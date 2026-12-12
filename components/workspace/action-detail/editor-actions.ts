@@ -29,29 +29,35 @@ export function createEditorActions(state: EditorState) {
     setVersionId, versionId, versionName, versions
   } = state
 
-  function failureToast<T>(result: Extract<ClientResult<T>, { ok: false }>) {
+  /** Shows why a request failed and returns the owner-facing text, or null when nothing needs keeping on the page. */
+  function failureToast<T>(result: Extract<ClientResult<T>, { ok: false }>): string | null {
     // P3.5a: named before the generic 429, which means "too many requests".
     const budgetRefusal = aiBudgetRefusal(locale, result.status, result.error)
     // P4.1: approve/export refuse a draft whose offer changed, ended or was archived. Plain copy, never the code.
-    if (result.status === 409 && isOfferStaleCode(result.error)) { setOfferRefusal(result.error); toast.error(offersCopy.stale[result.error]) }
+    if (result.status === 409 && isOfferStaleCode(result.error)) { setOfferRefusal(result.error); toast.error(offersCopy.stale[result.error]); return null }
     // F-14: a second click while the first draft is still being written. Nothing was charged; show the live run.
-    else if (result.status === 409 && result.error === "run_in_progress") {
+    if (result.status === 409 && result.error === "run_in_progress") {
       toast.message(ac.toasts.runInProgress)
       router.refresh()
+      return null
     }
-    else if (result.status === 409 && result.error === "provider_usage_pending") {
+    if (result.status === 409 && result.error === "provider_usage_pending") {
       setNeedsRunReconciliation(true)
       toast.message(ac.toasts.usagePending)
+      return null
     }
-    else if (result.error === "offline" || result.error === "network") toast.error(ac.toasts.unreachable)
-    else if (budgetRefusal) toast.error(budgetRefusal)
-    else if (result.status === 403) toast.error(ac.toasts.forbidden)
-    else if (result.status === 429) toast.error(ac.toasts.tooMany)
-    else if (result.error === "agent_unavailable") toast.error(ac.toasts.agentUnavailable)
+    let message: string
+    if (result.error === "offline" || result.error === "network") message = ac.toasts.unreachable
+    else if (budgetRefusal) message = budgetRefusal
+    else if (result.status === 403) message = ac.toasts.forbidden
+    else if (result.status === 429) message = ac.toasts.tooMany
+    else if (result.error === "agent_unavailable") message = ac.toasts.agentUnavailable
     // 503 before any run row exists: say the drafting service is down, not "try again".
-    else if (result.error === "provider_unconfigured") toast.error(runErrorLabel(locale, result.error))
+    else if (result.error === "provider_unconfigured") message = runErrorLabel(locale, result.error)
     // P3.5b: never a raw error code in front of an owner.
-    else toast.error(ac.toasts.failed)
+    else message = ac.toasts.failed
+    toast.error(message)
+    return message
   }
 
   async function generate(extraInputs?: Record<string, unknown>) {
@@ -66,8 +72,13 @@ export function createEditorActions(state: EditorState) {
     if (!result.ok) {
       // A lost response can follow a completed run. Read the server's current
       // draft/run first rather than spending another model request blindly.
-      if (result.error === "network" || result.status >= 500) setNeedsRunReconciliation(true)
-      return failureToast(result)
+      const lostResponse = result.error === "network" || result.status >= 500
+      if (lostResponse) setNeedsRunReconciliation(true)
+      const message = failureToast(result)
+      // A refused draft keeps its reason on the page; a toast alone fades before
+      // the owner reads it (QA re-test, 2026-12-12).
+      if (message && !lostResponse) setLastRunError(message)
+      return
     }
     if (result.data.factsNeeded?.length) {
       setFactsNeeded(result.data.factsNeeded)
