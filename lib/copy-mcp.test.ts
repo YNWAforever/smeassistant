@@ -19,4 +19,11 @@ describe("mcpCopy parity", () => {
     for (const [, v] of en) expect(v.trim()).not.toBe("");
     for (const l of ["en", "zh-HK", "zh-TW"] as const) expect(mcpCopy[l].consent.lead).toContain("{client}");
   });
+
+  it("grants exactly the five read-only things and says what is never done", () => {
+    expect(mcpCopy.en.consent.canRead).toHaveLength(5);
+    const never = mcpCopy.en.consent.never.join(" ").toLowerCase();
+    for (const word of ["post", "confirm", "copy", "settings", "scans"]) expect(never).toContain(word);
+    for (const l of ["zh-HK", "zh-TW"] as const) expect(mcpCopy[l].consent.canRead).toHaveLength(5);
+  });
 });
