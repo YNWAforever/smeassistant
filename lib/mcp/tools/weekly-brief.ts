@@ -27,7 +27,7 @@ export async function weeklyBrief(auth: McpAuthOk, input: McpToolInput): Promise
   const t = mcpCopy[locale].tools;
 
   const [brief, events] = await Promise.all([getHomeBrief(ctx, location.slug), getActivity(ctx, { limit: ACTIVITY_LIMIT })]);
-  if (!brief.snapshot) return withDemo(ctx, noScanResult(locale, links));
+  if (!brief.snapshot) return withDemo(ctx, location.id, noScanResult(locale, links));
 
   const now = new Date();
   const since = now.getTime() - WEEK_MS;
@@ -68,5 +68,5 @@ export async function weeklyBrief(auth: McpAuthOk, input: McpToolInput): Promise
     observed_at: nowIso,
     fact_type: priority ? "Recommended" : "Unknown",
   });
-  return withDemo(ctx, { facts, links: [step] });
+  return withDemo(ctx, location.id, { facts, links: [step] });
 }

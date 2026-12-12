@@ -81,5 +81,5 @@ export async function shopFacts(auth: McpAuthOk, input: McpToolInput): Promise<M
     : brandFacts;
 
   const facts: McpFact[] = [...identity, ...scoped];
-  return withDemo(ctx, { facts, links: [{ label: t.links.business, href: links.owner("business/profile") }] });
+  return withDemo(ctx, location.id, { facts, links: [{ label: t.links.business, href: links.owner("business/profile") }] });
 }

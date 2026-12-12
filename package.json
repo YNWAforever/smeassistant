@@ -40,6 +40,7 @@
     "e2e:neon-auth": "playwright test --config playwright.neon-auth.config.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@neondatabase/auth": "0.5.0-beta",
     "@sme-scanner/contracts": "workspace:*",
     "@sme-scanner/region": "workspace:*",

@@ -25,7 +25,7 @@ export async function shopSummary(auth: McpAuthOk, input: McpToolInput): Promise
 
   const [model, googleConnected] = await Promise.all([getInsights(ctx, location.slug), googleConnectedNow(ctx)]);
   const head = model.series.at(-1) ?? null;
-  if (!head || !model.headModuleStates) return withDemo(ctx, noScanResult(locale, links));
+  if (!head || !model.headModuleStates) return withDemo(ctx, location.id, noScanResult(locale, links));
 
   const now = new Date();
   const canRescanHere = canRescan({ tier: ctx.workspace.tier, role: ctx.membership.role, locationId: location.id, inScope: inLocationScope(ctx.membership, location.id) });
@@ -51,7 +51,7 @@ export async function shopSummary(auth: McpAuthOk, input: McpToolInput): Promise
     { label: t.summary.google, value: googleConnected ? t.summary.connected : t.summary.notConnected, source: t.sources.connections, observed_at: now.toISOString(), fact_type: "Observed" },
     { label: t.summary.instagram, value: ctx.workspace.instagramHandle ? t.summary.added : t.summary.notAdded, source: t.sources.settings, observed_at: now.toISOString(), fact_type: "Observed" },
   ];
-  return withDemo(ctx, {
+  return withDemo(ctx, location.id, {
     facts,
     links: [
       { label: t.links.results, href: links.owner("insights") },

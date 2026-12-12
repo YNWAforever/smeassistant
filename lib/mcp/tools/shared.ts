@@ -12,9 +12,18 @@ export function noScanResult(locale: McpLocale, links: McpLinker): McpToolResult
   return { facts: [], links: [{ label: t.startScan, href: links.startScan() }], note: t.noScan };
 }
 
+const resultLocation = new WeakMap<McpToolResult, string>();
+
+/** The location a result was read for, kept off the result itself so it never reaches the AI app. */
+export function resultLocationId(result: McpToolResult): string | null {
+  return resultLocation.get(result) ?? null;
+}
+
 /** Guardrail 12: a demo workspace's answers are labelled demo. */
-export function withDemo(ctx: WorkspaceContext, result: McpToolResult): McpToolResult {
-  return ctx.workspace.isDemo ? { ...result, demo: true } : result;
+export function withDemo(ctx: WorkspaceContext, locationId: string, result: McpToolResult): McpToolResult {
+  const scoped = ctx.workspace.isDemo ? { ...result, demo: true as const } : { ...result };
+  resultLocation.set(scoped, locationId);
+  return scoped;
 }
 
 /** Coverage as the pages show it: a whole percentage ("25%"), from either a 0-1 or a 0-100 value. */

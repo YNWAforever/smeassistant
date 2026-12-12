@@ -27,7 +27,7 @@ export async function openTasks(auth: McpAuthOk, input: McpToolInput): Promise<M
     loadSnapshotsForLocation(ctx.workspace.id, location.id, 1),
     listActions(ctx, { location: location.slug, view: "all", pageSize: OPEN_TASKS_LIMIT }),
   ]);
-  if (latest.length === 0) return withDemo(ctx, noScanResult(locale, links));
+  if (latest.length === 0) return withDemo(ctx, location.id, noScanResult(locale, links));
 
   const tasks = list.actions.slice(0, OPEN_TASKS_LIMIT);
   const facts = tasks.map((task): McpFact => {
@@ -43,7 +43,7 @@ export async function openTasks(auth: McpAuthOk, input: McpToolInput): Promise<M
       ...dated(task.evidence.observedAt || task.createdAt, "Recommended"),
     };
   });
-  return withDemo(ctx, {
+  return withDemo(ctx, location.id, {
     facts,
     links: [
       { label: t.links.tasks, href: links.owner("actions") },

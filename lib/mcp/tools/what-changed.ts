@@ -39,13 +39,13 @@ export async function whatChanged(auth: McpAuthOk, input: McpToolInput): Promise
 
   const model = await getInsights(ctx, location.slug);
   const head = model.series.at(-1) ?? null;
-  if (!head) return withDemo(ctx, noScanResult(locale, links));
+  if (!head) return withDemo(ctx, location.id, noScanResult(locale, links));
   const resultLinks = [{ label: t.links.results, href: links.owner("insights") }];
   // Stored timestamps arrive as Postgres text; every observed_at is normalised to ISO (null → Unknown).
   const comparison = (factType: McpFact["fact_type"]) => ({ source: t.sources.comparison, ...dated(head.observedAt, factType) });
 
   if (!model.ledgerComparable) {
-    return withDemo(ctx, {
+    return withDemo(ctx, location.id, {
       facts: [{
         label: t.changed.comparison,
         value: comparisonReasonText(model.trend.reasonCode ?? head.incomparableReason ?? "NO_DIFF", locale),
@@ -96,5 +96,5 @@ export async function whatChanged(auth: McpAuthOk, input: McpToolInput): Promise
       ...(row.fact_type === "Attributed" ? { limitation: t.changed.attributedLimitation } : {}),
     });
   }
-  return withDemo(ctx, { facts, links: resultLinks });
+  return withDemo(ctx, location.id, { facts, links: resultLinks });
 }
