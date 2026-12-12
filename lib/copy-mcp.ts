@@ -23,6 +23,24 @@ export interface McpCopy {
     errorTitle: string;
     errorBody: string;
   };
+  connected: {
+    navTitle: string;
+    navBody: string;
+    title: string;
+    lead: string;
+    workspace: string;
+    connectedOn: string;
+    lastRead: string;
+    neverRead: string;
+    you: string;
+    member: string;
+    disconnect: string;
+    disconnecting: string;
+    toast: string;
+    failed: string;
+    emptyTitle: string;
+    emptyBody: string;
+  };
   /** Labels and notes in the read-only tools' answers. "{x}" placeholders are filled by the tool. */
   tools: {
     sources: { scan: string; comparison: string; tasks: string; connections: string; settings: string; activity: string; schedule: string; shopRecord: string; shopProfile: string };
@@ -135,6 +153,24 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
       noWorkspace: "Your account has no shop to connect yet. Open a shop in Kinnso OS first, then try again.",
       errorTitle: "This connection link can't be used",
       errorBody: "The link is incomplete or doesn't match the AI app. Go back to the AI app and start the connection again.",
+    },
+    connected: {
+      navTitle: "Connected AIs",
+      navBody: "AI apps that can read your shop, and disconnecting them",
+      title: "Connected AIs",
+      lead: "AI apps you connected can read your shop's summary, tasks and confirmed facts. They cannot change anything. Disconnect one and it stops at once.",
+      workspace: "Shop: {name}",
+      connectedOn: "Connected {date}",
+      lastRead: "Last read {date}",
+      neverRead: "Not read yet",
+      you: "You",
+      member: "Connected by {email}",
+      disconnect: "Disconnect",
+      disconnecting: "Disconnecting",
+      toast: "Disconnected. {app} can no longer read your shop.",
+      failed: "Could not disconnect. Try again.",
+      emptyTitle: "No AI app is connected",
+      emptyBody: "When you connect an AI app to Kinnso OS, it appears here.",
     },
     tools: {
       sources: { scan: "Kinnso scan", comparison: "Kinnso scan comparison", tasks: "Kinnso tasks", connections: "Kinnso connections", settings: "Kinnso settings", activity: "Kinnso activity log", schedule: "Kinnso scan schedule", shopRecord: "Kinnso shop record", shopProfile: "Shop profile · confirmed by the owner" },
@@ -257,6 +293,24 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
       errorTitle: "呢條連接連結用唔到",
       errorBody: "連結唔齊全，或者同 AI 應用程式對唔上。請返去 AI 應用程式，重新開始連接。",
     },
+    connected: {
+      navTitle: "已連接嘅 AI",
+      navBody: "可以讀取你間店嘅 AI 應用程式，同中斷連接",
+      title: "已連接嘅 AI",
+      lead: "你連接咗嘅 AI 應用程式可以讀取你間店嘅摘要、待辦事項同已確認嘅資料，但改唔到任何嘢。中斷連接後即時停止。",
+      workspace: "店舖：{name}",
+      connectedOn: "連接於 {date}",
+      lastRead: "上次讀取：{date}",
+      neverRead: "未讀取過",
+      you: "你",
+      member: "由 {email} 連接",
+      disconnect: "中斷連接",
+      disconnecting: "中斷緊",
+      toast: "已中斷連接。{app} 以後讀取唔到你間店嘅資料。",
+      failed: "中斷唔到連接，請再試一次。",
+      emptyTitle: "未有連接任何 AI 應用程式",
+      emptyBody: "當你將 AI 應用程式連接到 Kinnso OS，就會喺呢度顯示。",
+    },
     tools: {
       sources: { scan: "Kinnso 掃描", comparison: "Kinnso 掃描比較", tasks: "Kinnso 待辦", connections: "Kinnso 連接", settings: "Kinnso 設定", activity: "Kinnso 活動紀錄", schedule: "Kinnso 掃描排程", shopRecord: "Kinnso 店舖紀錄", shopProfile: "店舖資料 · 店主已確認" },
       noScan: "呢個地點未掃描過，所以未有嘢報告。開始掃描，收集間店嘅公開資料。",
@@ -377,6 +431,24 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
       noWorkspace: "你的帳號目前沒有可連接的店家。請先在 Kinnso OS 建立店家，再試一次。",
       errorTitle: "這個連接連結無法使用",
       errorBody: "連結不完整，或與 AI 應用程式不符。請回到 AI 應用程式，重新開始連接。",
+    },
+    connected: {
+      navTitle: "已連接的 AI",
+      navBody: "可以讀取你店家資料的 AI 應用程式，以及中斷連接",
+      title: "已連接的 AI",
+      lead: "你連接的 AI 應用程式可以讀取店家的摘要、待辦事項與已確認的資料，但無法更改任何內容。中斷連接後會立即停止。",
+      workspace: "店家：{name}",
+      connectedOn: "連接於 {date}",
+      lastRead: "上次讀取：{date}",
+      neverRead: "尚未讀取",
+      you: "你",
+      member: "由 {email} 連接",
+      disconnect: "中斷連接",
+      disconnecting: "中斷中",
+      toast: "已中斷連接。{app} 之後無法再讀取你的店家資料。",
+      failed: "無法中斷連接，請再試一次。",
+      emptyTitle: "尚未連接任何 AI 應用程式",
+      emptyBody: "當你將 AI 應用程式連接到 Kinnso OS，就會顯示在這裡。",
     },
     tools: {
       sources: { scan: "Kinnso 掃描", comparison: "Kinnso 掃描比較", tasks: "Kinnso 待辦", connections: "Kinnso 連結", settings: "Kinnso 設定", activity: "Kinnso 活動紀錄", schedule: "Kinnso 掃描排程", shopRecord: "Kinnso 店家紀錄", shopProfile: "店家資料 · 店主已確認" },

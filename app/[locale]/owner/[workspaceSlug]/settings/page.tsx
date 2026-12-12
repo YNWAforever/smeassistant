@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
-import { Activity, ArrowLeftRight, Bell, CreditCard, Users } from "lucide-react";
+import { Activity, ArrowLeftRight, Bell, CreditCard, Plug, Users } from "lucide-react";
 
 import { DestinationIndex } from "@/components/workspace/destination-index";
 import { copy } from "@/lib/copy";
+import { mcpCopy } from "@/lib/copy-mcp";
+import { mcpServerEnabled } from "@/lib/mcp/flag";
 import { loadOwnerPage, ownerPageMetadata, type OwnerPageProps } from "@/lib/workspace/page-context";
 
 export const dynamic = "force-dynamic";
@@ -26,6 +28,9 @@ export default async function SettingsRoute(props: OwnerPageProps) {
         { key: "plan", ...t.settings.plan, icon: CreditCard, href: `${base}/plan` },
         { key: "notifications", ...t.settings.notifications, icon: Bell, href: `${base}/notifications` },
         { key: "activity", ...t.settings.activity, icon: Activity, href: `${base}/activity` },
+        ...(mcpServerEnabled()
+          ? [{ key: "connected-ais", title: mcpCopy[page.locale].connected.navTitle, body: mcpCopy[page.locale].connected.navBody, icon: Plug, href: `${base}/connected-ais` }]
+          : []),
         // The only way to switch workspace or sign out on a phone, where the sidebar's account controls are hidden.
         { key: "account", ...t.settings.account, icon: ArrowLeftRight, href: `/${page.locale}/owner/select-workspace` },
       ]}

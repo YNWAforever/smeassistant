@@ -131,7 +131,7 @@ A test asserts this (§10).
 1. Hash the bearer token and look up an unexpired, unrevoked access token whose connection is active.
 2. Load the user's accepted `workspace_members` row for the connection's workspace through the existing `authorizeWorkspace`. If there is none (removed, pending, or workspace deleted), refuse the call, mark the connection `ended` with reason `membership_lost`, and record an audit event.
 3. Apply role and `location_scope` exactly as the pages do. Any role may read. A manager asking for a location outside their scope gets `location_not_in_scope`, with no data.
-4. Rate limit each connection with the existing `consume_rate_limit`. The bucket is `mcp_read`, 60 calls per hour. Over the limit, the call returns a tool error with `retry_after_seconds`.
+4. Rate limit each connection with the existing `consume_rate_limit`. The bucket is `mcp_read`, 60 calls per hour. Over the limit, the call returns HTTP 429 with a `Retry-After` header.
 
 ### 5.3 Errors
 
@@ -141,6 +141,7 @@ A test asserts this (§10).
 | Membership lost | 403 `membership_ended`; the connection is ended |
 | Location out of scope or unknown | Tool error `location_not_in_scope` |
 | No scan yet | A normal result that says "no scan yet", with a link to start one |
+| Over the rate limit | 429 with a `Retry-After` header |
 | Flag off | 404 for every MCP and OAuth path |
 | Internal failure | Tool error "Kinnso couldn't read this right now" with a reference id; details are logged server-side only |
 
