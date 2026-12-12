@@ -260,6 +260,16 @@ describe("typed action runtime", () => {
     expect(finish.mock.calls[0][0].output?.facts_needed).toEqual([]);
     expect(finish.mock.calls[0][0].output?.warnings).toContain("opening_hours");
   });
+  it("treats the typed approved claim as approved and names the business (website-basics run, 2026-12-12)", async () => {
+    row = { ...action, template_key: "website-basics", required_inputs: ["approved_claim"], provided_inputs: { approved_claim: "  Handmade noodles since 1998 " } } as unknown as typeof action;
+    const llm = vi.fn(async (_prompt: string) => good());
+    await run({ llm });
+    const prompt = llm.mock.calls[0][0];
+    const brand = prompt.split("GUARDRAILS:")[0];
+    expect(brand).toContain("Approved claims:\n- Handmade noodles since 1998");
+    expect(brand).toContain("Business name: Kam Man House");
+    expect(brand).toContain("Location: Yik Yam");
+  });
   it("saves a no-input local SEO brief and treats free-form missing evidence as limitations", async () => {
     row = {
       ...action,

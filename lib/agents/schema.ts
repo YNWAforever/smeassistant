@@ -44,7 +44,12 @@ export interface AgentContext {
     languages: string[];
     facts: Record<string, unknown>;
   };
-  location: { name: string; address?: string | null; district?: string | null };
+  /**
+   * `businessName` is the workspace's business name. It is set when it differs
+   * from the location name, so a draft names the business rather than asking
+   * the owner for it (website-basics run, 2026-12-12).
+   */
+  location: { name: string; businessName?: string | null; address?: string | null; district?: string | null };
   action: ActionOverview;
   /** Snapshot metrics, module states, website checks and the action's own evidence, already bounded. */
   evidence: Record<string, unknown>;
