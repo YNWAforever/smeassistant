@@ -48,8 +48,8 @@ export function ConsentForm({
       {Object.entries(fields).map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />)}
       <input type="hidden" name="locale" value={locale} />
       <div className="mcp-consent-actions">
-        {hasWorkspace && <button type="submit" name="decision" value="allow">{t.allow}</button>}
-        <button type="submit" name="decision" value="cancel" formNoValidate>{t.cancel}</button>
+        {hasWorkspace && <button className="mcp-consent-allow" type="submit" name="decision" value="allow">{t.allow}</button>}
+        <button className="mcp-consent-cancel" type="submit" name="decision" value="cancel" formNoValidate>{t.cancel}</button>
       </div>
     </form>
   );

@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { AuthFrame } from "@/components/auth/auth-frame";
 import { ErrorState } from "@/components/kinnso/states";
@@ -7,7 +7,7 @@ import { ConsentForm } from "@/components/mcp/consent-form";
 import { listMemberships, requireUser } from "@/lib/auth";
 import { normaliseLocale } from "@/lib/copy";
 import { mcpCopy } from "@/lib/copy-mcp";
-import { redirectWith, validateAuthorizeRequest } from "@/lib/mcp/authorize-request";
+import { validateAuthorizeRequest } from "@/lib/mcp/authorize-request";
 import { mcpServerEnabled } from "@/lib/mcp/flag";
 import { mcpRepository } from "@/lib/repositories/mcp";
 import { workspaceReadRepository } from "@/lib/repositories/workspace-read";
@@ -28,11 +28,12 @@ export default async function ConnectAiPage({ params, searchParams }: { params: 
 
   const client = await mcpRepository().getClient(firstParam(query.client_id) ?? "");
   const check = validateAuthorizeRequest(query, client);
-  // An unknown client or unregistered redirect_uri is never redirected to: show the error state instead.
-  if (!client || (!check.ok && !check.redirectable)) {
-    return <AuthFrame locale={locale}><main id="main-content"><ErrorState locale={locale} level={1} body={`${t.errorTitle}. ${t.errorBody}`} /></main></AuthFrame>;
+  // This page never redirects to the client: a dynamically registered redirect_uri is not trusted before the
+  // member has acted (RFC 9700 §4.11.2). Every invalid request shows the error state; only the POST authorize
+  // route, after Allow or Cancel, sends errors back to the client.
+  if (!client || !check.ok) {
+    return <AuthFrame locale={locale}><main id="main-content"><ErrorState locale={locale} level={1} title={t.errorTitle} body={t.errorBody} /></main></AuthFrame>;
   }
-  if (!check.ok) redirect(redirectWith(check.redirectUri, { error: check.error, state: check.state }));
 
   const search = new URLSearchParams();
   for (const key of FORWARDED) {

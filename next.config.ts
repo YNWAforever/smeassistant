@@ -26,6 +26,18 @@ const nextConfig: NextConfig = {
       { source: "/.well-known/oauth-authorization-server", destination: "/api/mcp/well-known/authorization-server" },
     ];
   },
+  // The AI-app consent page must never be framed (clickjacking on Allow).
+  async headers() {
+    return [
+      {
+        source: "/:locale/connect-ai",
+        headers: [
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+          { key: "X-Frame-Options", value: "DENY" },
+        ],
+      },
+    ];
+  },
   images: {
     remotePatterns: [{ protocol: "https", hostname: "images.pexels.com" }],
   },
