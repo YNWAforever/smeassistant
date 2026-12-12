@@ -99,7 +99,7 @@ test("late measured usage settles after timeout without another inference or a l
     expect(observed).toMatchObject({ state: "failed", output: null, input_tokens: 10, output_tokens: 10 });
     expect(Object.values(observed.provider_usage.attempts)).toEqual([expect.objectContaining({ state: "reported", late: true })]);
     expect(sql(environment.db, `select count(*) from output_versions where action_id='${merchant.actionId}';`)).toBe("1");
-    await expect(page.getByRole("button", { name: "Reload draft and run status" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Check for a saved draft" })).toBeVisible();
     await page.reload(); await waitForHydration(page);
     await expect(page.locator("#draft-content")).toHaveValue(original);
     await page.locator(".approval-panel").getByRole("button", { name: "Change the draft", exact: true }).click();

@@ -18,11 +18,11 @@
   "applied": {
     "markButton": "I've done it",
     "markHint": "We record what you tell us; the next scan is what checks it.",
-    "assertedOn": "You marked this done on {date} · not independently verified",
-    "retract": "Withdraw this mark",
-    "retractHint": "Withdrawing takes back the claim. The record of it stays in activity.",
+    "assertedOn": "You marked this done on {date} · the next scan checks it",
+    "retract": "Undo this mark",
+    "retractHint": "If you haven't done it yet, undo the mark. Activity keeps a note that it was undone.",
     "markedToast": "Recorded: you said you've done this. The next scan will check the result.",
-    "retractedToast": "Done mark withdrawn."
+    "retractedToast": "Mark undone."
   },
   "verified": {
     "confirmedOn": "Verified on your site on {date} · we checked the page, not who changed it"
@@ -41,7 +41,7 @@
     "saveManualEditsBeforeVersionChange": "Save manual edits as a new version before switching versions."
   },
   "draftFailure": {
-    "statusUnconfirmed": "The previous generation did not finish. Reload its status before deciding whether to start again.",
+    "statusUnconfirmed": "We couldn't confirm the last draft finished. Check for a saved draft before writing another.",
     "serviceUnavailable": "AI drafting is not available yet. Please contact support before trying again.",
     "tryLater": "The AI service could not complete this draft. Please try again later.",
     "providerLimited": "The AI service has reached a request or usage limit. Your existing draft is safe. You can edit and save it manually, or contact support to restore AI drafting.",
