@@ -1908,7 +1908,7 @@ describe("saved task answers (QA F-09, F-04)", () => {
 describe("saved answers beyond the scan's FAQ questions (QA F-09 re-test, 2026-12-12)", () => {
   afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
-  function typed(templateKey: string, ownerAnswers: NonNullable<ActionDetail["ownerAnswers"]>, profile: ActionDetail["profile"] = { ready: true, facts: {} }) {
+  function typed(templateKey: TemplateKey, ownerAnswers: NonNullable<ActionDetail["ownerAnswers"]>, profile: ActionDetail["profile"] = { ready: true, facts: {} }) {
     const value = detail(templateKey);
     value.faqQuestions = [];
     value.ownerAnswers = ownerAnswers;
