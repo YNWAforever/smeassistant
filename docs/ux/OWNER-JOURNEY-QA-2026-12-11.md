@@ -4,14 +4,52 @@ Production (`smeassistant.vercel.app`, `main` at `ef6fa22d`), UAT workspace `sme
 
 ## Status
 
-All sixteen findings are fixed in `main`:
+All sixteen findings have fixes in `main`:
 
 - **F-01, F-02:** #208.
 - **F-03 to F-10:** #209.
 - **F-11 to F-16:** #210.
-- **Task template wording (zh-HK):** branch `fix/zh-hk-task-register`, the rest of practical fix 8. Open tasks pick up the new wording on their next scan; new tasks get it at once.
+- **Task template wording (zh-HK):** #211, the rest of practical fix 8. Open tasks pick up the new wording on their next scan; new tasks get it at once.
 
-F-01 was re-tested on production after #208. The P1 and P2 fixes have not been re-tested on production.
+F-01 was re-tested on production after #208. The other fixes were re-tested locally on 2026-12-12, below.
+
+## Re-test, 2026-12-12 (local)
+
+`main` at `a9616be0`, run on the isolated stack the acceptance tests use: a throwaway Docker PostgreSQL, fixture sign-in and mail, and a fixture AI. The workspace was seeded with five tasks (four from the real templates) and no scan. Phone width (375 × 812) where it matters, English, and zh-HK for the wording.
+
+| Finding | Result | What was seen |
+|---|---|---|
+| F-03 Kinnso markdown | **Not re-tested** | Kinnso chat needs `CONVERSATION_STUDIO_ENABLED`; the restarted stack with it on did not come up. The CI "Kinnso enabled acceptance" check passed on #209 to #211. |
+| F-04 Facts travel | **Not reachable here** · fixed in #212 | "Also save to shop profile" needed scan-derived questions; the seed has no scan. See the gap below. |
+| F-05 Task card state | Pass | "Draft ready · Check the draft" after a draft; "Draft didn't finish · try again" with **Try again** after a failed one. |
+| F-06, F-07 Results next step | Not re-tested | Needs a scan; the seed has none. |
+| F-08 Done view | Pass | Tasks has **Completed · 2** with date and **View task**. Cards say "Applied (reported)" where Today says "Posted (you told us)", and don't show what was copied. |
+| F-09 Saved answers | **Partial** · fixed in #212 | See the gap below. |
+| F-10 New task on a phone | Pass | No "Your idea"; neutral example; inputs as neutral chips; picking a card scrolls to **Start writing** mid-screen. |
+| F-11 Follow-up card | Pass | "Check your posted reply · Next: find the review on Google and see the reply is there." |
+| F-12 Loading feedback | Pass | The tapped button shows "Loading…" within 120 ms. |
+| F-13 Plurals, tab titles | Pass | "1 task on this page"; tabs "Task" and "New task". |
+| F-14 Notifications | Pass | In-app list first, email folded. "Version 1 confirmed", "Confirmed text copied · Used this month: 1 of 3", "A draft didn't finish · Nothing was used up." |
+| F-15 Cantonese tasks | Pass | zh-HK Tasks: 請最近嘅客人喺 Google 留評論, 改好 Instagram 簡介, 頭兩行講清楚你做咩、喺邊、點樣預約. |
+| F-16 One button, profile Save | Pass | One draft button, no "agent". Profile **Save** is off until a change and off again when it's undone; one date style. |
+
+### Gap found: answers still vanish outside scan questions (F-09, F-04) · fixed in #212
+
+"Your answers" and "Also save to shop profile" are built only from the FAQ questions a scan supplies. Two cases still lose what the owner typed after saving:
+
+- **Inputs that aren't FAQ questions.** On "Sharpen the Instagram bio", **Approved claim** and **CTA link** were saved and used for the draft, then shown nowhere.
+- **FAQ tasks without scan questions.** The three fields fall back to "Owner fact 1–3", and the answers disappear the same way.
+
+**Fixed in #212 (318432ab):** "Your answers" now lists every answer the owner typed on the task under its field name, and **Edit answers** reopens the form with them. Values copied from the brand profile are left out. **Also save to shop profile** is offered where a profile field fits (opening hours, booking link). Not re-checked in a browser; covered by unit and page tests.
+
+### Smaller notes · all fixed in #213
+
+- After a failed draft the task page shows two buttons, **Reload draft and run status** and **Write a draft**, and says "Last generation failed". F-16 asked for one button and plain words.
+- The task page's posted mark says "not independently verified" and "Withdrawing takes back the claim", the tone F-11 removed from Today.
+- When a draft was refused (409, the AI budget still holding an earlier failed run), the task page showed no message: the click seemed to do nothing. The local stack caused this refusal, but any 409 there would look the same to an owner.
+- A confirmed task offers **Export again (not counted twice)** next to **Download text file**: two names for one action.
+
+**Fixed in #213 (90d97ed3):** an unconfirmed draft offers only **Check for a saved draft**, and a failed one says "The last draft didn't finish."; a refused draft keeps its reason on the page; the posted mark says "the next scan checks it" and **Undo this mark**; the repeat download reads **Download again (already counted)**. Not re-checked in a browser; the updated acceptance tests passed in CI.
 
 ## Test cases
 
