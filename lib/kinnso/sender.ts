@@ -63,6 +63,8 @@ export function senderFor(origin: string) {
     })
     if (response.status !== 200 || !/^application\/json(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
       await response.body?.cancel()
+      // A used code may still preview, but a different snapshot cannot be replayed.
+      if (payload.action === "deliver" && response.status === 409) throw new PartnerError(410)
       if (response.status === 429 || response.status === 409) throw new PartnerError(response.status)
       if ([400, 404, 410].includes(response.status)) throw new PartnerError(410)
       throw new Error("handoff_unavailable")

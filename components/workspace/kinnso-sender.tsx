@@ -104,6 +104,7 @@ export function KinnsoSender({ locale, options }: { locale: PrototypeLocale; opt
       if (response.status === 409) return invalidate(t.changed)
       if (response.status === 410 || response.status === 400) {
         setCode("")
+        if (response.status === 410) return invalidate(unresolved ? "" : t.unusable)
         return invalidate(t.invalid)
       }
       if (response.status === 429) return setError(t.limit)

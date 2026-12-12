@@ -78,6 +78,17 @@ describe("private owner handoff", () => {
     expect(await res.json()).toEqual({ snapshot, destination: recipient, fingerprint: expect.any(String) })
   })
 
+  it("maps only the partner delivery conflict to an unusable code", async () => {
+    const body = await approval()
+    const conflict = () => Response.json({ ok: false, code: "conflict" }, { status: 409 })
+    remote.mockResolvedValueOnce(success(recipient)).mockResolvedValueOnce(conflict())
+    const res = await request(body)
+    expect(res.status).toBe(410)
+    expect(await res.json()).toEqual({ ok: false })
+    remote.mockResolvedValueOnce(conflict())
+    expect((await request(preview())).status).toBe(409)
+  })
+
   it("rechecks the destination and signs only wire v1 fields, including identical retries", async () => {
     const body = await approval()
     for (const attempt of [1, 2]) {

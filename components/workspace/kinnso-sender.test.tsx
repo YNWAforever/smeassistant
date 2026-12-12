@@ -79,6 +79,19 @@ it("offers a manual identical retry after an uncertain delivery, then clears sta
   expect(post.mock.calls[2][1].body).toBe(post.mock.calls[1][1].body)
   expect(screen.queryByRole("checkbox")).toBeNull()
 })
+it("clears an unusable code and directs the owner to the inbox instead of another preview", async () => {
+  await openReview()
+  post.mockResolvedValueOnce(Response.json({ ok: false }, { status: 410 }))
+  fireEvent.click(screen.getByRole("checkbox"))
+  fireEvent.click(screen.getByRole("button", { name: "Send to Kinnso" }))
+  const alert = await screen.findByRole("alert")
+  expect(alert).toHaveTextContent(/private Kinnso inbox before requesting another code/i)
+  expect(alert).not.toHaveTextContent(/preview again|unconfirmed/i)
+  expect(screen.getByLabelText("One-time Kinnso code")).toHaveValue("")
+  expect(screen.getByRole("button", { name: "Preview" })).toBeDisabled()
+  expect(post).toHaveBeenCalledTimes(2)
+})
+
 async function loseDelivery() {
   await openReview()
   post.mockRejectedValueOnce(new Error("response lost"))
