@@ -16,7 +16,7 @@ import type { ModuleStateKey, ModuleStates } from "./module-states";
 /** A scan older than this is called out as possibly out of date. */
 export const STALE_SCAN_DAYS = 30;
 
-export type SourceFix = "add_instagram" | "connect_google" | "add_website" | "next_scan";
+export type SourceFix = "add_instagram" | "connect_google" | "google_connected" | "add_website" | "next_scan";
 export interface SourceGap { source: ModuleStateKey; fix: SourceFix }
 export type RescanPath = "button" | "upgrade" | "ask_owner";
 
@@ -40,10 +40,12 @@ export function scanAgeDays(observedAt: string, now: Date): number {
  * Sources this scan did not measure, each with the one thing that would let
  * the next scan measure it. "pending" is a scan still running, not a gap.
  */
-export function sourceGaps(states: ModuleStates): SourceGap[] {
+export function sourceGaps(states: ModuleStates, googleConnected = false): SourceGap[] {
   const gaps: SourceGap[] = [];
   const missing = (key: ModuleStateKey) => states[key].status !== "measured" && states[key].status !== "pending";
-  if (missing("google_business")) gaps.push({ source: "google_business", fix: "connect_google" });
+  // A shop that connected Google after this scan must not be told to connect
+  // it again (production re-check, 2026-12-12): the next scan reads it.
+  if (missing("google_business")) gaps.push({ source: "google_business", fix: googleConnected ? "google_connected" : "connect_google" });
   if (missing("instagram")) gaps.push({ source: "instagram", fix: states.instagram.limitationCode === "IG_HANDLE_NOT_PROVIDED" ? "add_instagram" : "next_scan" });
   // `unsupported` means no website was given; `unavailable` means it could not be reached.
   if (missing("website")) gaps.push({ source: "website", fix: states.website.status === "unsupported" ? "add_website" : "next_scan" });
@@ -64,13 +66,15 @@ export function resultsNextStep(input: {
   canRescanHere: boolean;
   tier: "lite" | "paid";
   role: WorkspaceRole;
+  /** Google Business Profile connection is active now (not at scan time). */
+  googleConnected?: boolean;
 }): ResultsNextStep {
   const ageDays = scanAgeDays(input.observedAt, input.now);
   return {
     observedAt: input.observedAt,
     ageDays,
     stale: ageDays > STALE_SCAN_DAYS,
-    gaps: sourceGaps(input.moduleStates),
+    gaps: sourceGaps(input.moduleStates, input.googleConnected ?? false),
     rescan: rescanPath(input),
   };
 }

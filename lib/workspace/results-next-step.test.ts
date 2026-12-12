@@ -51,6 +51,14 @@ describe("sourceGaps", () => {
     ]);
   });
 
+  it("does not ask a shop to connect Google again once it is connected (production re-check, 2026-12-12)", () => {
+    const unread = states({ google_business: { ...measured, status: "unavailable" } });
+    expect(sourceGaps(unread, true)).toEqual([{ source: "google_business", fix: "google_connected" }]);
+    expect(sourceGaps(unread, false)).toEqual([{ source: "google_business", fix: "connect_google" }]);
+    expect(resultsNextStep({ observedAt: "2026-10-16T10:49:00Z", moduleStates: unread, now: new Date("2026-12-12T00:00:00Z"),
+      canRescanHere: false, tier: "lite", role: "owner", googleConnected: true }).gaps).toEqual([{ source: "google_business", fix: "google_connected" }]);
+  });
+
   it("does not ask the owner to fix what only a retry can (a provider failure, an unreachable site)", () => {
     expect(sourceGaps(states({
       instagram: { ...measured, status: "failed", limitationCode: "IG_PROVIDER_FAILED" },

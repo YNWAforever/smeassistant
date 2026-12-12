@@ -731,6 +731,15 @@ function toStoredDiff(diff: ScanDiffRow | null): StoredDiff | null {
 // Integrations (also embedded in the home brief)
 // ---------------------------------------------------------------------------
 
+/**
+ * Whether the Google Business Profile connection is active now. Results uses
+ * it to stop asking a connected shop to connect again. A failed read answers
+ * false, which keeps the old "Connect Google" wording rather than failing the page.
+ */
+export async function googleConnectedNow(ctx: WorkspaceContext): Promise<boolean> {
+  try { return (await workspaceReadRepository().latestConnection(ctx.workspace.id))?.status === "active"; } catch { return false; }
+}
+
 export async function getIntegrations(ctx: WorkspaceContext, latest?: SnapshotRecord | null): Promise<IntegrationsModel> {
   const row = await read("connections", () => workspaceReadRepository().latestConnection(ctx.workspace.id));
   // Separate read: the Meta Graph connection is an owner-authorised account

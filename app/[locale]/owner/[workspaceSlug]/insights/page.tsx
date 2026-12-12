@@ -5,7 +5,7 @@ import { inScopeFor, loadOwnerPage, ownerPageMetadata, type OwnerPageProps } fro
 import { RescanButton } from "@/components/workspace/rescan-button";
 import { currentScanConsentPolicyVersion } from "@/lib/scan/consent";
 import { canRescan, rescanOwnerCopy } from "@/lib/workspace/rescan-eligibility";
-import { getInsights } from "@/lib/workspace/queries-pages";
+import { getInsights, googleConnectedNow } from "@/lib/workspace/queries-pages";
 import { loadInstagramInsightsPanel } from "@/lib/publishing/instagram-insights-state";
 import { conversationStudioEnabled } from "@/lib/studio/flag";
 import { conversationHomeEnabled } from "@/lib/workspace/conversation-flag";
@@ -20,14 +20,14 @@ export async function generateMetadata(props: OwnerPageProps): Promise<Metadata>
 
 export default async function InsightsRoute(props: OwnerPageProps) {
   const page = await loadOwnerPage(props);
-  const model = await getInsights(page.ctx, page.locationSlug);
+  const [model, googleConnected] = await Promise.all([getInsights(page.ctx, page.locationSlug), googleConnectedNow(page.ctx)]);
   const instagramInsightsPanel = await loadInstagramInsightsPanel({ workspaceId: page.ctx.workspace.id });
   const instagramInsightsCanPull = page.membership.role !== "viewer";
   const locationId = model.location?.id ?? null;
   const allowed = model.series.length > 0 && canRescan({ tier: page.ctx.workspace.tier, role: page.membership.role, locationId, inScope: inScopeFor(page.membership, locationId) });
   const head = model.series.at(-1) ?? null;
   const nextStep = head && model.headModuleStates
-    ? resultsNextStep({ observedAt: head.observedAt, moduleStates: model.headModuleStates, now: new Date(), canRescanHere: allowed, tier: page.ctx.workspace.tier, role: page.membership.role })
+    ? resultsNextStep({ observedAt: head.observedAt, moduleStates: model.headModuleStates, now: new Date(), canRescanHere: allowed, tier: page.ctx.workspace.tier, role: page.membership.role, googleConnected })
     : null;
   const studioHref = conversationStudioEnabled() && conversationHomeEnabled()
     ? withLocation(`/${page.locale}/owner/${page.workspaceSlug}/conversation`, page.locationSlug)
