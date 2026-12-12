@@ -201,6 +201,14 @@ describe("private owner handoff", () => {
     expect(remote).not.toHaveBeenCalled()
   })
 
+  it("distinguishes a failed offer list from an empty one without blocking the location", async () => {
+    list.mockRejectedValueOnce(new Error("unavailable"))
+    expect(await senderOptions(member, workspace.market, [location])).toMatchObject({
+      offersUnavailable: true, offers: null, locations: [{ id: location.id }],
+    })
+    expect((await request({ ...preview(), offerId: null })).status).toBe(200)
+  })
+
   it("uses eligible choices only, keeps location-only working with offers dark", async () => {
     list.mockResolvedValueOnce([offer, { ...offer, status: "draft" }, { ...offer, locationId: workspace.id }])
     const options = await senderOptions(member, workspace.market, [location])

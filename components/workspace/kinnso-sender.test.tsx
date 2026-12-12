@@ -145,6 +145,14 @@ it("clears uncertainty after successful replay", async () => {
   expect(screen.queryByRole("alert")).toBeNull()
 })
 
+it("explains an unavailable offer list and keeps location-only preview available", () => {
+  render(<KinnsoSender locale="en" options={{ ...options, offers: null, offersUnavailable: true }} />)
+  expect(screen.getByText(/offers couldn’t be loaded/i)).toBeVisible()
+  fireEvent.change(screen.getByLabelText("Source location"), { target: { value: location.id } })
+  fireEvent.change(screen.getByLabelText("One-time Kinnso code"), { target: { value: code } })
+  expect(screen.getByRole("button", { name: "Preview" })).toBeEnabled()
+})
+
 it.each(["zh-HK", "zh-TW"] as const)("localises the owner panel and respects dark offers in %s", locale => {
   render(<KinnsoSender locale={locale} options={{ ...options, offers: null }} />)
   expect(screen.getByRole("heading", { name: "傳送至 Kinnso" })).toBeVisible()

@@ -1,6 +1,7 @@
 import { loadInstagramPublishPanel, loadPublishPanel } from "@/lib/publishing/page-state";
 import { offerRepository } from "@/lib/repositories/offers";
 import { assetLocationScope, assetUsableByAction, listAssets } from "@/lib/workspace/assets";
+import { canReadOffer } from "@/lib/workspace/offers";
 import { formatOfferPrice } from "@/lib/workspace/offer-format";
 import { OPEN_ACTION_STATES } from "@/lib/domain";
 import { offerPromotionsEnabled } from "@/lib/workspace/offers-flag";
@@ -100,7 +101,8 @@ export async function loadActionDetailProps(page: OwnerPageContext, actionId: st
     detail,
     auditRows,
     approvedAssets,
-    offer: offer ? {
+    // Old actions stay readable after relocation. The live card follows the current offer scope.
+    offer: offer && canReadOffer(page.membership, offer.locationId) ? {
       title: offer.title,
       priceText: formatOfferPrice(offer.priceAmount, offer.currency, page.locale),
       validFrom: offer.validFrom,

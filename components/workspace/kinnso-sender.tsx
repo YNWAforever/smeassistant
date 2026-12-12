@@ -151,6 +151,7 @@ export function KinnsoSender({ locale, options }: { locale: PrototypeLocale; opt
                 {options.locations.map(l => <option key={l.id} value={l.id}>{[l.name, l.address].filter(Boolean).join(" · ")}</option>)}
               </select>
             </div>
+            {options.offersUnavailable && <p role="status" className="limitation-note">{t.offersUnavailable}</p>}
             {offers && (
               <div className="field-stack min-w-0">
                 <Label htmlFor={id + "offer"}>{t.offer}</Label>

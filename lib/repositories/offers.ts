@@ -1,5 +1,7 @@
 import "server-only";
 import type { Pool } from "pg";
+import type { Membership } from "../auth";
+import type { OfferScope } from "../workspace/offer-scope";
 import { getPool } from "../db/client";
 import { OfferError, type Offer, type OfferCurrency, type OfferErrorCode, type OfferInput, type OfferStatus } from "../workspace/offers";
 
@@ -122,13 +124,32 @@ export function offerRepository(client?: Pick<Pool, "query">) {
       return rows[0] ? toOffer(rows[0]) : null;
     },
 
-    /** The offer's workspace and location, by id alone: what a route needs to authorize before it touches the row. */
-    async scope(offerId: string): Promise<{ offerId: string; workspaceId: string; locationId: string | null } | null> {
-      const { rows } = await db().query<{ id: string; workspace_id: string; location_id: string | null }>(
-        `SELECT id, workspace_id, location_id FROM offers WHERE id=$1`,
+    /** Used only on the transaction client in withLockedOffer. */
+    async lock(workspaceId: string, offerId: string): Promise<Offer | null> {
+      const { rows } = await db().query<OfferRow>(
+        `SELECT ${columns("")} FROM offers WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, [workspaceId, offerId],
+      );
+      return rows[0] ? toOffer(rows[0]) : null;
+    },
+
+    async lockAccess(workspaceId: string, userId: string, locationId: string | null) {
+      const { rows } = await db().query<Pick<Membership, "role" | "locationScope"> & { market: string | null; today: string }>(
+        `SELECT m.role, m.location_scope AS "locationScope", w.market,
+                (clock_timestamp() AT TIME ZONE CASE w.market WHEN 'tw' THEN 'Asia/Taipei' ELSE 'Asia/Hong_Kong' END)::date::text AS today
+           FROM workspace_members m JOIN workspaces w ON w.id=m.workspace_id
+          WHERE m.workspace_id=$1 AND m.user_id=$2 AND m.accepted_at IS NOT NULL
+            AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM locations l WHERE l.workspace_id=w.id AND l.id=$3))
+            FOR SHARE OF m,w`, [workspaceId, userId, locationId],
+      );
+      return rows[0] ?? null;
+    },
+
+    async scope(offerId: string): Promise<OfferScope | null> {
+      const { rows } = await db().query<{ id: string; workspace_id: string; location_id: string | null; revision: number }>(
+        `SELECT id, workspace_id, location_id, revision FROM offers WHERE id=$1`,
         [offerId],
       );
-      return rows[0] ? { offerId: rows[0].id, workspaceId: rows[0].workspace_id, locationId: rows[0].location_id } : null;
+      return rows[0] ? { offerId: rows[0].id, workspaceId: rows[0].workspace_id, locationId: rows[0].location_id, revision: rows[0].revision } : null;
     },
 
     async create(workspaceId: string, actorId: string, input: OfferInput): Promise<Offer> {

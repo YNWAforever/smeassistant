@@ -2,6 +2,7 @@ import type { PrototypeLocale } from "@/lib/copy"
 
 const en = {
   title: "Send to Kinnso", code: "One-time Kinnso code", location: "Source location", choose: "Choose a location",
+  offersUnavailable: "Offers couldn’t be loaded. You can still send the location on its own.",
   offer: "Offer (optional)", none: "No offer", noLocation: "Add a business location before sending.",
   intro: "Paste the code from the recipient’s Kinnso private inbox. It opens a one-time private handoff. Nothing syncs or goes public. No bookings, orders or financial transactions can be made.",
   preview: "Preview", recipient: "Private recipient", branch: "Receiving branch", expiry: "Code expires",
@@ -19,6 +20,7 @@ const en = {
 }
 const zh = {
   title: "傳送至 Kinnso", code: "Kinnso 一次性代碼", location: "來源分店", choose: "選擇分店",
+  offersUnavailable: "暫時無法載入優惠。你仍可單獨傳送分店資料。",
   offer: "優惠（選填）", none: "不附優惠", noLocation: "請先新增分店。",
   intro: "貼上收件人從 Kinnso 私人收件箱取得的代碼，即可私下傳送一次資料。資料不會同步或公開，亦不能用來預訂、下單或進行金錢交易。",
   preview: "預覽", recipient: "私人收件人", branch: "接收分店", expiry: "代碼到期時間",

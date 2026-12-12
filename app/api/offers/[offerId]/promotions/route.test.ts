@@ -4,14 +4,15 @@ import { authorizeLike, LOCATION_ID, WORKSPACE_ID } from "@/app/api/actions/_sha
 import type { Offer } from "@/lib/workspace/offers";
 
 const L2 = "33333333-3333-4333-8333-333333333333";
-const OFFER_ID = "55555555-5555-4555-8555-555555555555";
+const OFFER_ID = "abcdef12-5555-4555-8555-555555555555";
 
 const mocks = vi.hoisted(() => ({
   authorizeWorkspaceRequest: vi.fn(),
   enforceRateLimit: vi.fn(),
   recordNeonEvent: vi.fn(),
   llmComplete: vi.fn(),
-  offers: { scope: vi.fn(), get: vi.fn() },
+  client: { query: vi.fn() },
+  offers: { scope: vi.fn(), get: vi.fn(), lockAccess: vi.fn() },
   actions: { createObjective: vi.fn() },
 }));
 
@@ -19,7 +20,8 @@ vi.mock("@/lib/auth", async (original) => ({
   ...(await original<typeof import("@/lib/auth")>()),
   authorizeWorkspaceRequest: (...args: unknown[]) => mocks.authorizeWorkspaceRequest(...args),
 }));
-vi.mock("@/lib/repositories/offers", () => ({ offerRepository: () => mocks.offers }));
+vi.mock("@/lib/db/transaction", () => ({ withTransaction: (run: (client: object) => unknown) => run(mocks.client) }));
+vi.mock("@/lib/repositories/offers", () => ({ offerRepository: () => ({ ...mocks.offers, lock: mocks.offers.get }) }));
 vi.mock("@/lib/repositories/action-mutations", () => ({ actionMutationRepository: () => mocks.actions }));
 vi.mock("@/lib/security/rate-limit", async (original) => ({
   ...(await original<typeof import("@/lib/security/rate-limit")>()),
@@ -77,8 +79,9 @@ beforeEach(() => {
   vi.stubEnv("OFFER_PROMOTIONS_ENABLED", "true");
   mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("owner"));
   mocks.enforceRateLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 1 });
-  mocks.offers.scope.mockResolvedValue({ offerId: OFFER_ID, workspaceId: WORKSPACE_ID, locationId: LOCATION_ID });
+  mocks.offers.scope.mockResolvedValue({ offerId: OFFER_ID, workspaceId: WORKSPACE_ID, revision: 3, locationId: LOCATION_ID });
   mocks.offers.get.mockResolvedValue(offer());
+  mocks.offers.lockAccess.mockResolvedValue({ role: "owner", locationScope: null, market: "hk", today: "2026-10-10" });
   createdIds = new Map();
   mocks.actions.createObjective.mockImplementation(async (row: Record<string, unknown>) => {
     const key = row.dedupe_key as string;
@@ -145,6 +148,77 @@ describe("POST /api/offers/[offerId]/promotions", () => {
     expect(rowFor("offer-google-post").dedupe_key).toBe(`offer:${OFFER_ID}:offer-google-post`);
   });
 
+  it("uses the canonical database UUID for mixed-case requests and reuses the open action", async () => {
+    const first = await post({ channels: ["google"] }, { params: Promise.resolve({ offerId: OFFER_ID.toUpperCase() }) });
+    expect(first.status).toBe(201);
+    const second = await post({ channels: ["google"] });
+    expect((await second.json()).actions).toEqual([{ channel: "google", actionId: "act-1", created: false }]);
+    expect(rowFor("offer-google-post").offer_id).toBe(OFFER_ID);
+  });
+
+  it.each([
+    [{ revision: 4 }, "offer_changed"],
+    [{ locationId: null }, "offer_changed"],
+    [{ confirmedAt: null }, "offer_inactive"],
+    [{ validUntil: "2026-10-09" }, "offer_expired"],
+    [{ currency: "TWD" as const }, "offer_inactive"],
+  ] as const)("blocks stale or ineligible locked offers %o", async (change, code) => {
+    mocks.offers.get.mockResolvedValue(offer(change));
+    const res = await post({});
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: code });
+    expect(mocks.actions.createObjective).not.toHaveBeenCalled();
+    expect(mocks.recordNeonEvent).not.toHaveBeenCalled();
+  });
+
+  it("denies a manager whose scope changed while waiting for the lock", async () => {
+    mocks.offers.lockAccess.mockResolvedValue({ role: "manager", locationScope: [L2] });
+    expect((await post({})).status).toBe(403);
+    expect(mocks.actions.createObjective).not.toHaveBeenCalled();
+  });
+
+  it("does not audit a partial batch when the second insert fails", async () => {
+    mocks.actions.createObjective.mockResolvedValueOnce({ id: "first", created: true }).mockRejectedValueOnce(new Error("failed"));
+    expect((await post({})).status).toBe(503);
+    expect(mocks.recordNeonEvent).not.toHaveBeenCalled();
+  });
+
+  it("checks old action scope and refreshes matching evidence on the locked connection", async () => {
+    const { actionMutationRepository } = await vi.importActual<typeof import("@/lib/repositories/action-mutations")>(
+      "@/lib/repositories/action-mutations",
+    );
+    mocks.actions.createObjective.mockImplementation((row, locked) =>
+      actionMutationRepository(locked.client).createObjective(row, locked));
+    const query = mocks.client.query;
+    const prior = {
+      id: "legacy", location_id: LOCATION_ID, source: "owner_objective", revision: "2",
+      dedupe_key: `offer:${OFFER_ID.toUpperCase()}:offer-google-post`,
+    };
+    query.mockResolvedValueOnce({ rows: [{ ...prior, location_id: L2 }] });
+    const stale = await post({ channels: ["google"] });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toEqual({ error: "offer_changed" });
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledWith(expect.stringMatching(/FOR UPDATE/), [WORKSPACE_ID, OFFER_ID, "offer-google-post"]);
+    query.mockResolvedValueOnce({ rows: [prior] }).mockResolvedValueOnce({ rows: [] });
+    const reused = await post({ channels: ["google"] });
+    expect(await reused.json()).toEqual({ actions: [{ channel: "google", actionId: "legacy", created: false }] });
+    const [sql, [id, evidence, key]] = query.mock.calls[2];
+    expect(sql).toContain("UPDATE actions SET evidence");
+    expect([id, key]).toEqual(["legacy", `offer:${OFFER_ID}:offer-google-post`]);
+    expect(JSON.parse(evidence)).toMatchObject({ offer_revision: 3, detail: { en: "Lunch set" } });
+    expect(mocks.recordNeonEvent).not.toHaveBeenCalled();
+  });
+
+  it("does not insert an offer objective without the promotion lock", async () => {
+    const { actionMutationRepository } = await vi.importActual<typeof import("@/lib/repositories/action-mutations")>(
+      "@/lib/repositories/action-mutations",
+    );
+    const repo = actionMutationRepository(mocks.client);
+    await expect(repo.createObjective({ offer_id: OFFER_ID })).rejects.toMatchObject({ code: "offer_inactive" });
+    expect(mocks.client.query).not.toHaveBeenCalled();
+  });
+
   it("works with no body at all", async () => {
     expect((await post()).status).toBe(201);
     expect(mocks.actions.createObjective).toHaveBeenCalledTimes(2);
@@ -160,7 +234,7 @@ describe("POST /api/offers/[offerId]/promotions", () => {
   });
 
   it("uses the offer's location, including null for a workspace-wide offer", async () => {
-    mocks.offers.scope.mockResolvedValue({ offerId: OFFER_ID, workspaceId: WORKSPACE_ID, locationId: null });
+    mocks.offers.scope.mockResolvedValue({ offerId: OFFER_ID, workspaceId: WORKSPACE_ID, revision: 3, locationId: null });
     mocks.offers.get.mockResolvedValue(offer({ locationId: null }));
     await post({ channels: ["google"] });
     expect(rowFor("offer-google-post").location_id).toBeNull();
@@ -248,14 +322,14 @@ describe("POST /api/offers/[offerId]/promotions", () => {
 
   it("lets a scoped manager use a workspace-wide offer", async () => {
     mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", [LOCATION_ID]));
-    mocks.offers.scope.mockResolvedValue({ offerId: OFFER_ID, workspaceId: WORKSPACE_ID, locationId: null });
+    mocks.offers.scope.mockResolvedValue({ offerId: OFFER_ID, workspaceId: WORKSPACE_ID, revision: 3, locationId: null });
     mocks.offers.get.mockResolvedValue(offer({ locationId: null }));
     expect((await post({})).status).toBe(201);
   });
 
   it("refuses a scoped manager on an offer at a location outside their scope", async () => {
     mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", [LOCATION_ID]));
-    mocks.offers.scope.mockResolvedValue({ offerId: OFFER_ID, workspaceId: WORKSPACE_ID, locationId: L2 });
+    mocks.offers.scope.mockResolvedValue({ offerId: OFFER_ID, workspaceId: WORKSPACE_ID, revision: 3, locationId: L2 });
     mocks.offers.get.mockResolvedValue(offer({ locationId: L2 }));
     expect((await post({})).status).toBe(403);
     expect(mocks.actions.createObjective).not.toHaveBeenCalled();
@@ -263,7 +337,7 @@ describe("POST /api/offers/[offerId]/promotions", () => {
 
   it("refuses a scoped manager when the offer read moved it out of scope after the scope check (F2)", async () => {
     mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", [LOCATION_ID]));
-    mocks.offers.scope.mockResolvedValue({ offerId: OFFER_ID, workspaceId: WORKSPACE_ID, locationId: LOCATION_ID });
+    mocks.offers.scope.mockResolvedValue({ offerId: OFFER_ID, workspaceId: WORKSPACE_ID, revision: 3, locationId: LOCATION_ID });
     mocks.offers.get.mockResolvedValue(offer({ locationId: L2 }));
     const res = await post({});
     expect(res.status).toBe(403);

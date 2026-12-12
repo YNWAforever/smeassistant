@@ -26,6 +26,7 @@ export type SenderOptions = {
   workspaceId: string
   locations: { id: string; name: string; address: string | null }[]
   offers: Choice[] | null
+  offersUnavailable?: boolean
 }
 
 export async function senderOptions(
@@ -37,7 +38,8 @@ export async function senderOptions(
   let offers: Choice[] | null = null
   if (offerPromotionsEnabled() && choices.length) {
     // Keep the location-only path and existing connectors available during an offer outage.
-    const rows = await offerRepository().list(member.workspaceId).catch(() => [])
+    const rows = await offerRepository().list(member.workspaceId).catch(() => null)
+    if (!rows) return { owner, workspaceId: member.workspaceId, locations: choices, offers: null, offersUnavailable: true }
     offers = rows.flatMap(row => {
       if (row.locationId !== null && !choices.some(l => l.id === row.locationId)) return []
       const offer = eligible(member, market, row)

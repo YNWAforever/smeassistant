@@ -2,6 +2,34 @@ import "server-only";
 import type { Pool } from "pg";
 import { getPool } from "../db/client";
 import { artifactRepository } from "./artifacts";
+import type { LockedOffer } from "../workspace/offer-scope";
+import { OfferError } from "../workspace/offers";
+
+/** The offer lock serializes all channels, including legacy mixed-case dedupe keys. */
+async function openPromotion(locked: LockedOffer, template: string, key: string, evidence: object) {
+  const { client, offer } = locked;
+  const { rows } = await client.query<{
+    id: string; location_id: string | null; dedupe_key: string; revision: string | null; source: string;
+  }>(
+    `SELECT id, location_id, dedupe_key, evidence->>'offer_revision' AS revision, source
+       FROM actions WHERE workspace_id=$1 AND offer_id=$2 AND template_key=$3
+        AND action_state NOT IN ('completed','dismissed','cancelled','expired')
+      FOR UPDATE`,
+    [offer.workspaceId, offer.id, template],
+  );
+  const current = rows[0];
+  if (!current) return null;
+  if (rows.length !== 1 || current.location_id !== offer.locationId || current.source !== "owner_objective" ||
+      current.dedupe_key.toLowerCase() !== key) throw new OfferError("offer_changed");
+  // Re-confirmation can change the title without moving the offer. Refresh
+  // open action evidence only. Historical output versions retain their bindings.
+  if (current.revision !== String(offer.revision) || current.dedupe_key !== key) {
+    await client.query("UPDATE actions SET evidence=$2::jsonb, dedupe_key=$3, updated_at=now() WHERE id=$1",
+      [current.id, JSON.stringify(evidence), key]);
+  }
+  return { id: current.id, created: false };
+}
+
 /** Called only after persisted action/evidence authorization in the route. */
 export function actionMutationRepository(client?: Pick<Pool, "query">) {
   const db = () => client ?? getPool();
@@ -45,7 +73,20 @@ export function actionMutationRepository(client?: Pick<Pool, "query">) {
     },
     async createObjective(
       row: Record<string, unknown>,
+      locked?: LockedOffer,
     ): Promise<{ id: string; created: boolean }> {
+      if (row.offer_id != null || locked) {
+        if (!locked || locked.intent !== "promote" || locked.client !== client) throw new OfferError("offer_inactive");
+        const { offer } = locked;
+        const template = row.template_key;
+        if (offer.workspaceId !== row.workspace_id || offer.id !== row.offer_id || offer.locationId !== row.location_id ||
+            (template !== "offer-instagram-post" && template !== "offer-google-post")) throw new OfferError("offer_changed");
+        const key = `offer:${offer.id}:${template}`;
+        const evidence = { ...(row.evidence as object), offer_revision: offer.revision };
+        const existing = await openPromotion(locked, template, key, evidence);
+        if (existing) return existing;
+        row = { ...row, evidence, dedupe_key: key };
+      }
       const keys = [
         "workspace_id",
         "location_id",
@@ -86,6 +127,8 @@ export function actionMutationRepository(client?: Pick<Pool, "query">) {
           ),
         );
         if (created.rows[0]) return { id: created.rows[0].id, created: true };
+        // Never fall back to an unbound dedupe-key lookup for an offer.
+        if (locked) throw new OfferError("offer_changed");
         const existing = (
           await db().query<{ id: string }>(
             "SELECT id FROM actions WHERE workspace_id=$1 AND dedupe_key=$2 AND action_state IN ('recommended','needs_input','ready','in_progress') LIMIT 1",
@@ -94,7 +137,8 @@ export function actionMutationRepository(client?: Pick<Pool, "query">) {
         ).rows[0];
         if (!existing) throw new Error("action_create_failed");
         return { id: existing.id, created: false };
-      } catch {
+      } catch (error) {
+        if (error instanceof OfferError) throw error;
         throw new Error("action_create_failed");
       }
     },

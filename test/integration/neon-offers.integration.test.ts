@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
+import type { Membership } from "../../lib/auth";
+import { withLockedOffer, type LockedOffer, type OfferScope } from "../../lib/workspace/offer-scope";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { applyMigrations, loadMigrations } from "../../scripts/neon/migrations";
@@ -494,8 +496,8 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon offers schema and fun
       ).rows[0].id as string;
       const wide = await repo.create(ws, actor, input());
       const local = await repo.create(ws, actor, input({ location_id: location }));
-      expect(await repo.scope(wide.id)).toEqual({ offerId: wide.id, workspaceId: ws, locationId: null });
-      expect(await repo.scope(local.id)).toEqual({ offerId: local.id, workspaceId: ws, locationId: location });
+      expect(await repo.scope(wide.id)).toEqual({ offerId: wide.id, workspaceId: ws, locationId: null, revision: 1 });
+      expect(await repo.scope(local.id)).toEqual({ offerId: local.id, workspaceId: ws, locationId: location, revision: 1 });
       expect(await repo.scope(randomUUID())).toBeNull();
     });
 
@@ -536,22 +538,58 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon offers schema and fun
       offer_id: offerId,
     });
 
-    it("concurrent calls with the same offer dedupe key create one row and both return its id", async () => {
+    async function member(workspaceId: string, userId: string, locationScope: string[] | null = null): Promise<Membership> {
+      const role = locationScope ? "manager" : "owner";
+      const email = `${userId}@example.test`;
+      await runtime.query(
+        "INSERT INTO workspace_members(workspace_id,user_id,email,role,location_scope,accepted_at) VALUES($1,$2,$3,$4,$5,now())",
+        [workspaceId, userId, email, role, locationScope],
+      );
+      return { workspaceId, workspaceSlug: "fixture", userId, role, email, locationScope };
+    }
+
+    const create = (locked: LockedOffer) => {
+      const { offer, client } = locked;
+      const row = promotionRow(offer.workspaceId, offer.id);
+      return actionMutationRepository(client).createObjective({
+        ...row, location_id: offer.locationId,
+        evidence: { ...row.evidence, detail: { en: offer.title } },
+      }, locked);
+    };
+
+    const promote = (scope: OfferScope, actor: Membership) =>
+      withLockedOffer(scope, actor, "promote", create, runtime);
+
+    // Wait for the second connection to actually queue behind the first.
+    async function waitForWaiter(client: PoolClient) {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        const { rows } = await client.query(
+          "SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)) LIMIT 1",
+        );
+        if (rows.length) return;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      throw new Error("offer mutation did not wait for the row lock");
+    }
+
+    it("serializes concurrent requests, including upper-case UUIDs, into one canonical action", async () => {
       const ws = await workspace();
+      const actor = await member(ws, await user());
       const offer = await insertOffer(ws);
-      const repo = actionMutationRepository(runtime);
-      const results = await Promise.all(Array.from({ length: 6 }, () => repo.createObjective(promotionRow(ws, offer))));
-      expect(new Set(results.map((r) => r.id)).size).toBe(1);
-      expect(results.filter((r) => r.created)).toHaveLength(1);
-      const rows = (await runtime.query("SELECT id, offer_id FROM actions WHERE workspace_id=$1", [ws])).rows;
-      expect(rows).toEqual([{ id: results[0].id, offer_id: offer }]);
+      await confirm(offer, actor.userId);
+      const scope = (await offerRepository(runtime).scope(offer.toUpperCase()))!;
+      const results = await Promise.all(Array.from({ length: 6 }, () => promote(scope, actor)));
+      expect(new Set(results.map(r => r.id)).size).toBe(1);
+      expect(results.filter(r => r.created)).toHaveLength(1);
+      const rows = (await runtime.query("SELECT id, offer_id, dedupe_key FROM actions WHERE workspace_id=$1", [ws])).rows;
+      expect(rows).toEqual([{ id: results[0].id, offer_id: offer, dedupe_key: `offer:${offer}:offer-instagram-post` }]);
     });
 
     it("relocate, re-confirm, promote: the new action is created at the new location (F1)", async () => {
       const ws = await workspace();
       const actor = await user();
       const offers = offerRepository(runtime);
-      const actions = actionMutationRepository(runtime);
+      const ownerMember = await member(ws, actor);
       const [l1, l2] = await Promise.all(
         ["one", "two"].map(async (slug) =>
           (await runtime.query("INSERT INTO locations(workspace_id,slug,name) VALUES($1,$2,$2) RETURNING id", [ws, slug])).rows[0].id as string,
@@ -572,13 +610,13 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon offers schema and fun
       });
       const offer = await offers.create(ws, actor, offerInput(l1));
       await offers.confirm(offer.id, actor, 1);
-      const first = await actions.createObjective({ ...promotionRow(ws, offer.id), location_id: l1 });
+      const first = await promote((await offers.scope(offer.id))!, ownerMember);
       expect(first.created).toBe(true);
 
       const moved = await offers.update(ws, offer.id, 1, offerInput(l2));
       expect(moved).toMatchObject({ kind: "updated", cancelledActions: 1 });
       await offers.confirm(offer.id, actor, 2);
-      const second = await actions.createObjective({ ...promotionRow(ws, offer.id), location_id: l2 });
+      const second = await promote((await offers.scope(offer.id))!, ownerMember);
       expect(second.created).toBe(true);
       expect(second.id).not.toBe(first.id);
       const rows = (await runtime.query("SELECT id, location_id, action_state FROM actions WHERE offer_id=$1 ORDER BY action_state", [offer.id])).rows;
@@ -588,18 +626,101 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon offers schema and fun
       ]);
     });
 
-    it("after archive_offer cancels the action, a new call creates a fresh one", async () => {
+    it("rejects direct, draft, expired and archived creation, even when the old key is free", async () => {
       const ws = await workspace();
-      const actor = await user();
+      const actor = await member(ws, await user());
       const offer = await insertOffer(ws);
-      const repo = actionMutationRepository(runtime);
-      const first = await repo.createObjective(promotionRow(ws, offer));
-      expect(first.created).toBe(true);
-      await offerRepository(runtime).archive(offer, actor);
-      expect((await runtime.query("SELECT action_state FROM actions WHERE id=$1", [first.id])).rows[0].action_state).toBe("cancelled");
-      const second = await repo.createObjective(promotionRow(ws, offer));
-      expect(second.created).toBe(true);
-      expect(second.id).not.toBe(first.id);
+      const repo = offerRepository(runtime);
+      const scope = (await repo.scope(offer))!;
+      await expect(actionMutationRepository(runtime).createObjective(promotionRow(ws, offer))).rejects.toMatchObject({ code: "offer_inactive" });
+      await expect(promote(scope, actor)).rejects.toMatchObject({ code: "offer_inactive" });
+      const expired = await insertOffer(ws, {
+        validFrom: "CURRENT_DATE - 30", validUntil: "CURRENT_DATE - 5", status: "confirmed", confirmedAt: new Date().toISOString(),
+      });
+      await expect(promote((await repo.scope(expired))!, actor)).rejects.toMatchObject({ code: "offer_expired" });
+      await confirm(offer, actor.userId);
+      const first = await promote(scope, actor);
+      await withLockedOffer(scope, actor, "manage", async ({ client }) => {
+        await offerRepository(client).archive(offer, actor.userId);
+      }, runtime);
+      await expect(promote(scope, actor)).rejects.toMatchObject({ code: "offer_inactive" });
+      expect((await runtime.query("SELECT id, action_state FROM actions WHERE offer_id=$1", [offer])).rows)
+        .toEqual([{ id: first.id, action_state: "cancelled" }]);
+    });
+
+    it("refreshes current evidence on a valid legacy action and refuses a mismatched location", async () => {
+      const ws = await workspace();
+      const actor = await member(ws, await user());
+      const offer = await insertOffer(ws);
+      const repo = offerRepository(runtime);
+      await confirm(offer, actor.userId);
+      const first = await promote((await repo.scope(offer))!, actor);
+      await runtime.query("UPDATE actions SET dedupe_key=upper(dedupe_key) WHERE id=$1", [first.id]);
+      await runtime.query("UPDATE offers SET title='New lunch', revision=revision+1, status='draft', confirmed_at=NULL WHERE id=$1", [offer]);
+      await confirm(offer, actor.userId, 2);
+      const scope = (await repo.scope(offer))!;
+      expect(await promote(scope, actor)).toEqual({ id: first.id, created: false });
+      const [action] = (await runtime.query("SELECT dedupe_key, evidence FROM actions WHERE id=$1", [first.id])).rows;
+      expect(action.dedupe_key).toBe(`offer:${offer}:offer-instagram-post`);
+      expect(action.evidence).toMatchObject({ offer_revision: 2, detail: { en: "New lunch" } });
+      const location = (await runtime.query("INSERT INTO locations(workspace_id,slug,name) VALUES ($1,'old','Old') RETURNING id", [ws])).rows[0].id;
+      await runtime.query("UPDATE actions SET location_id=$2 WHERE id=$1", [first.id, location]);
+      await expect(promote(scope, actor)).rejects.toMatchObject({ code: "offer_changed" });
+    });
+
+    it("rejects stale manager archive and promotion after a competing relocation and re-confirmation", async () => {
+      const ws = await workspace();
+      const [old, next] = (await runtime.query(
+        "INSERT INTO locations(workspace_id,slug,name) VALUES ($1,'old','Old'),($1,'next','Next') RETURNING id", [ws],
+      )).rows.map(row => row.id as string);
+      const manager = await member(ws, await user(), [old]);
+      const actor = await member(ws, await user());
+      const id = await insertOffer(ws);
+      await runtime.query("UPDATE offers SET location_id=$2 WHERE id=$1", [id, old]);
+      await confirm(id, actor.userId);
+      const scope = (await offerRepository(runtime).scope(id))!;
+      const blocker = await runtime.connect();
+      try {
+        await blocker.query("BEGIN");
+        await blocker.query("UPDATE offers SET location_id=$2, revision=revision+1, status='draft', confirmed_at=NULL WHERE id=$1", [id, next]);
+        await blocker.query("SELECT public.confirm_offer($1,$2,2)", [id, actor.userId]);
+        const archive = withLockedOffer(scope, manager, "manage",
+          ({ client }) => offerRepository(client).archive(id, manager.userId), runtime);
+        const checks = Promise.all([
+          expect(archive).rejects.toMatchObject({ code: "offer_revision_changed" }),
+          expect(promote(scope, actor)).rejects.toMatchObject({ code: "offer_changed" }),
+        ]);
+        await waitForWaiter(blocker);
+        await blocker.query("COMMIT");
+        await checks;
+      } finally {
+        await blocker.query("ROLLBACK");
+        blocker.release();
+      }
+      expect(await offerRepository(runtime).get(ws, id)).toMatchObject({ locationId: next, revision: 2, status: "confirmed" });
+      expect(await auditRows(id, "offer.archived")).toHaveLength(0);
+      expect((await runtime.query("SELECT id FROM actions WHERE offer_id=$1", [id])).rows).toHaveLength(0);
+    });
+
+    it("a relocation queued behind promotion sees and cancels the new action", async () => {
+      const ws = await workspace();
+      const actor = await member(ws, await user());
+      const id = await insertOffer(ws);
+      await confirm(id, actor.userId);
+      const scope = (await offerRepository(runtime).scope(id))!;
+      const location = (await runtime.query("INSERT INTO locations(workspace_id,slug,name) VALUES ($1,'next','Next') RETURNING id", [ws])).rows[0].id;
+      const move = () => withLockedOffer(scope, actor, "manage", ({ client }) => offerRepository(client).update(ws, id, 1, {
+        location_id: location, title: "Lunch", details: "New lunch", terms: "", price_amount: null, currency: null,
+        valid_from: "2026-01-01", valid_until: "2099-12-31", claims: [], prohibited_terms: [], asset_id: null,
+      }), runtime);
+      let pending: ReturnType<typeof move> | undefined;
+      const action = await withLockedOffer(scope, actor, "promote", async locked => {
+        pending = move();
+        await waitForWaiter(locked.client);
+        return create(locked);
+      }, runtime);
+      expect(await pending).toMatchObject({ kind: "updated", cancelledActions: 1 });
+      expect((await runtime.query("SELECT action_state FROM actions WHERE id=$1", [action.id])).rows[0].action_state).toBe("cancelled");
     });
   });
 });

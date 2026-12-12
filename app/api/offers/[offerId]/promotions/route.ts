@@ -1,14 +1,13 @@
 import { json, localeFrom, UUID_RE } from "@/app/api/actions/_shared/mutation";
-import { offersDisabledResponse } from "@/app/api/offers/_shared";
+import { offerErrorResponse, offersDisabledResponse } from "@/app/api/offers/_shared";
 import { authorizeWorkspaceRequest } from "@/lib/auth";
 import { localized } from "@/lib/domain";
 import { actionMutationRepository } from "@/lib/repositories/action-mutations";
-import { offerRepository } from "@/lib/repositories/offers";
 import { enforceRateLimit, rateLimitedResponse } from "@/lib/security/rate-limit";
 import { freshnessText } from "@/lib/workspace/actions";
 import { ipHashFor, recordNeonEvent } from "@/lib/workspace/audit";
-import { loadOfferScope } from "@/lib/workspace/offer-scope";
-import { canUseOffer } from "@/lib/workspace/offers";
+import { loadOfferScope, withLockedOffer } from "@/lib/workspace/offer-scope";
+import { canUseOffer, OfferError } from "@/lib/workspace/offers";
 import { templateByKey, type OfferTemplateKey } from "@/lib/workspace/templates";
 
 /**
@@ -70,69 +69,70 @@ export async function POST(req: Request, { params }: Ctx) {
     const limit = await enforceRateLimit({ req, scope: "action_mutation", identifiers: [auth.user.id], failClosed: true });
     if (!limit.allowed) return rateLimitedResponse(limit.retryAfterSeconds);
 
-    const offer = await offerRepository().get(scope.workspaceId, offerId);
-    if (!offer) return json({ error: "not_found" }, 404);
-    // The action is created at the location this read returns, so authorize that one too:
-    // a relocation between the scope read and this read must not widen the caller's reach.
-    if (!canUseOffer(auth.membership, offer.locationId)) return json({ error: "forbidden" }, 403);
-    if (offer.status !== "confirmed") return json({ error: "offer_inactive" }, 409);
-    if (offer.expired) return json({ error: "offer_expired" }, 409);
-
     const locale = localeFrom(req, null);
     const ipHash = ipHashFor(req);
-    const now = new Date();
-    const actions: Array<{ channel: Channel; actionId: string; created: boolean }> = [];
-    for (const channel of channels) {
-      const templateKey = TEMPLATE_BY_CHANNEL[channel];
-      const template = templateByKey(templateKey);
-      const created = await actionMutationRepository().createObjective({
-        workspace_id: scope.workspaceId,
-        // The run gate requires the action's location to equal the offer's exactly, null included.
-        location_id: offer.locationId,
-        template_key: templateKey,
-        source: "owner_objective",
-        source_finding_keys: [],
-        title: template.title,
-        summary: template.summary,
-        evidence: {
-          factType: "Recommended",
-          source: "Owner offer",
-          value: "",
-          detail: localized(offer.title, offer.title),
-          observedAt: now.toISOString(),
-          freshness: freshnessText(now.toISOString(), now),
-        },
-        priority: "medium",
-        priority_score: 50,
-        priority_factors: [],
-        effort_minutes: template.effortMinutes,
-        // The offer_id column answers offer_id on the server; the owner is never asked for it (R3).
-        required_inputs: template.requiredInputs.filter((key) => key !== "offer_id"),
-        provided_inputs: {},
-        action_state: "recommended",
-        measurement_state: "not_eligible",
-        capability: template.capability,
-        dedupe_key: `offer:${offerId}:${templateKey}`,
-        offer_id: offerId,
-      });
-      actions.push({ channel, actionId: created.id, created: created.created });
-      if (created.created) {
+    const actions = await withLockedOffer(scope, auth.membership, "promote", async locked => {
+      const { offer, client } = locked;
+      const repo = actionMutationRepository(client);
+      const now = new Date();
+      const actions: Array<{ channel: Channel; actionId: string; created: boolean }> = [];
+      for (const channel of channels) {
+        const templateKey = TEMPLATE_BY_CHANNEL[channel];
+        const template = templateByKey(templateKey);
+        const created = await repo.createObjective({
+          workspace_id: scope.workspaceId,
+          // The run gate requires the action's location to equal the offer's exactly, null included.
+          location_id: offer.locationId,
+          template_key: templateKey,
+          source: "owner_objective",
+          source_finding_keys: [],
+          title: template.title,
+          summary: template.summary,
+          evidence: {
+            factType: "Recommended",
+            source: "Owner offer",
+            value: "",
+            detail: localized(offer.title, offer.title),
+            observedAt: now.toISOString(),
+            freshness: freshnessText(now.toISOString(), now),
+          },
+          priority: "medium",
+          priority_score: 50,
+          priority_factors: [],
+          effort_minutes: template.effortMinutes,
+          // The offer_id column answers offer_id on the server; the owner is never asked for it (R3).
+          required_inputs: template.requiredInputs.filter((key) => key !== "offer_id"),
+          provided_inputs: {},
+          action_state: "recommended",
+          measurement_state: "not_eligible",
+          capability: template.capability,
+          dedupe_key: `offer:${offer.id}:${templateKey}`,
+          offer_id: offer.id,
+        }, locked);
+        actions.push({ channel, actionId: created.id, created: created.created });
+      }
+      return actions;
+    });
+    // Only committed actions are eligible for the best-effort audit.
+    for (const action of actions) {
+      if (action.created) {
         await recordNeonEvent({
           workspaceId: scope.workspaceId,
-          locationId: offer.locationId,
+          locationId: scope.locationId,
           actorType: "user",
           actorId: auth.user.id,
           event: "action.updated",
           entityType: "action",
-          entityId: created.id,
+          entityId: action.actionId,
           locale,
           ipHash,
-          payload: { change: "created", source: "owner_objective", template_key: templateKey, offer_id: offerId },
+          payload: { change: "created", source: "owner_objective", template_key: TEMPLATE_BY_CHANNEL[action.channel], offer_id: scope.offerId },
         });
       }
     }
     return json({ actions }, 201);
-  } catch {
+  } catch (error) {
+    if (error instanceof OfferError) return offerErrorResponse(error);
     return json({ error: "unavailable" }, 503);
   }
 }

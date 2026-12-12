@@ -1,11 +1,11 @@
 import { json, localeFrom, readJson, UUID_RE } from "@/app/api/actions/_shared/mutation";
-import { checkOfferRefs, expectedRevision, offersDisabledResponse, workspaceMarket } from "@/app/api/offers/_shared";
+import { checkOfferRefs, expectedRevision, offerErrorResponse, offersDisabledResponse, workspaceMarket } from "@/app/api/offers/_shared";
 import { authorizeWorkspaceRequest } from "@/lib/auth";
 import { offerRepository } from "@/lib/repositories/offers";
 import { enforceRateLimit, rateLimitedResponse } from "@/lib/security/rate-limit";
 import { ipHashFor, recordNeonEvent } from "@/lib/workspace/audit";
-import { loadOfferScope } from "@/lib/workspace/offer-scope";
-import { canManageOffer, parseOfferBody } from "@/lib/workspace/offers";
+import { loadOfferScope, withLockedOffer } from "@/lib/workspace/offer-scope";
+import { canManageOffer, OfferError, parseOfferBody } from "@/lib/workspace/offers";
 
 /**
  * PATCH /api/offers/[offerId] { expected_revision, ...offer fields } -> 200 { offer }
@@ -49,7 +49,10 @@ export async function PATCH(req: Request, { params }: Ctx) {
     const limit = await enforceRateLimit({ req, scope: "action_mutation", identifiers: [auth.user.id], failClosed: true });
     if (!limit.allowed) return rateLimitedResponse(limit.retryAfterSeconds);
 
-    const result = await offerRepository().update(scope.workspaceId, offerId, revision, input);
+    const result = await withLockedOffer(scope, auth.membership, "manage", async ({ client, member }) => {
+      if (!canManageOffer(member, input.location_id)) throw new OfferError("forbidden");
+      return offerRepository(client).update(scope.workspaceId, scope.offerId, revision, input);
+    });
     if (result.kind !== "updated") {
       if (result.kind === "not_found") return json({ error: "not_found" }, 404);
       return json({ error: result.kind === "archived" ? "offer_archived" : "offer_revision_changed" }, 409);
@@ -69,7 +72,8 @@ export async function PATCH(req: Request, { params }: Ctx) {
       payload: { changed: result.changed, revision: result.offer.revision, cancelled_actions: result.cancelledActions },
     });
     return json({ offer: result.offer });
-  } catch {
+  } catch (error) {
+    if (error instanceof OfferError) return offerErrorResponse(error);
     return json({ error: "unavailable" }, 503);
   }
 }
