@@ -25,6 +25,7 @@ export const AUDIT_EVENTS = [
   "pack.started",
   "insights.pulled",
   "report.recovery_requested", "report.recovery_redeemed",
+  "ai_connection.created", "ai_connection.revoked", "ai_tool.read",
 ] as const;
 
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
