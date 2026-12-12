@@ -52,6 +52,7 @@ export function brandBlock(ctx: AgentContext): string {
     list(ctx.brand.prohibitedTerms),
     "Other confirmed facts:",
     list(facts),
+    ...(ctx.location.businessName && ctx.location.businessName !== ctx.location.name ? [`Business name: ${ctx.location.businessName}`] : []),
     `Location: ${ctx.location.name}${ctx.location.district ? `, ${ctx.location.district}` : ""}${ctx.location.address ? ` (${ctx.location.address})` : ""}`,
   ].join("\n");
 }

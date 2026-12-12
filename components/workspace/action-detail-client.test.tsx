@@ -1973,6 +1973,20 @@ describe("saved answers beyond the scan's FAQ questions (QA F-09 re-test, 2026-1
     expect(panel.textContent).toContain("Book by WhatsApp");
   });
 
+  it("keeps typed answers visible beside Kinnso's follow-up questions, without Edit answers (website-basics run, 2026-12-12)", () => {
+    const value = detail("website-basics");
+    value.faqQuestions = [];
+    value.ownerAnswers = [{ key: "approved_claim", saved: "Handmade noodles since 1998", profileFactKey: null }];
+    value.profile = { ready: true, facts: {} };
+    value.action = { ...value.action, actionState: "needs_input", missingInputs: ["What the business does"] };
+    renderLive(<ActionDetailClient locale="en" workspaceSlug="kam-man-house" workspaceId="ws-1"
+      timezone="Asia/Hong_Kong" role="owner" inScope location="yik-yam" detail={value}
+      auditRows={[]} locations={[]} approvedAssets={[]} />);
+    expect(screen.getByLabelText("What the business does")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Your answers" }).textContent).toContain("Handmade noodles since 1998");
+    expect(screen.queryByRole("button", { name: "Edit answers" })).toBeNull();
+  });
+
   it("reopens the form with the typed answers", () => {
     typed("ig-bio", [{ key: "cta_link", saved: "https://example.test/book", profileFactKey: "booking_contact" }]);
     fireEvent.click(screen.getByRole("button", { name: "Edit answers" }));

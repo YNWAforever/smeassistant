@@ -276,6 +276,12 @@ function mergeLists(...lists: string[][]): string[] {
   return [...new Set(lists.flat())];
 }
 
+/** The task's approved_claim answer, trimmed, as a one-item list (empty when blank or absent). */
+export function typedApprovedClaim(provided: Readonly<Record<string, unknown>>): string[] {
+  const value = provided.approved_claim;
+  return typeof value === "string" && value.trim() ? [value.trim()] : [];
+}
+
 /**
  * Inputs the scan or the workspace already answers, so the owner is not asked
  * for them. The live assistant applies the same rule down its own path.
@@ -442,14 +448,21 @@ export async function runAgentForAction(
       // An offer's claims and prohibited terms count for this run only (spec
       // §2.3), so the shared unconfirmed_claim / unexpected_link checks accept
       // the offer's own claims and the prohibited-term checks see its terms.
-      approvedClaims: mergeLists(asStrings(brand?.approved_claims), offer?.claims ?? []),
+      // A claim the owner typed into this task's "Approved claim" field is
+      // approved for this run, so the draft doesn't ask them to confirm what
+      // they just confirmed (website-basics run, 2026-12-12). Only an editor
+      // can save inputs, and the draft still needs confirming before use.
+      // Review replies are left out: scopeReviewReplyFacts rebuilds their
+      // claims from the current brand only, and a saved claim from an older
+      // revision must not come back as approved (Codex review on #219).
+      approvedClaims: mergeLists(asStrings(brand?.approved_claims), offer?.claims ?? [], agentKey === "review_reply" ? [] : typedApprovedClaim(provided)),
       prohibitedTerms: mergeLists(asStrings(brand?.prohibited_terms), offer?.prohibitedTerms ?? []),
       languages: asStrings(brand?.languages),
       facts: asRecord(brand?.facts),
     },
     location: {
       name: agentKey === "review_reply" ? workspace?.business_name ?? "Workspace" : location?.name ?? workspace?.business_name ?? "Workspace",
-      ...(agentKey === "review_reply" ? {} : { address: location?.address ?? null, district: location?.district ?? null }),
+      ...(agentKey === "review_reply" ? {} : { businessName: workspace?.business_name ?? null, address: location?.address ?? null, district: location?.district ?? null }),
     },
     action: buildActionOverview(
       { ...row, provided_inputs: provided },

@@ -21,6 +21,7 @@ export function DraftInputs({ ed }: { ed: ActionEditor }) {
     faqQuestionByKey, hydrated, inputs, inputValues, locale, neededKeys, reviewEvidence, scanInputCopy, selectedReviews,
     setInputValues, showInputForm, submitInputs, timezone, toggleReview
   } = ed
+  const visibleAnswers = showInputForm ? savedAnswers.filter((answer) => !neededKeys.includes(answer.key)) : savedAnswers
   return (
     <>
       {/* The scan already collected these; showing them is what replaces
@@ -112,8 +113,10 @@ export function DraftInputs({ ed }: { ed: ActionEditor }) {
           <div className="draft-editor-actions"><Button type="submit" disabled={!canEdit || (!checklistSteps && dirty)}>{busy === "inputs" || busy === "run" ? <LoaderCircle className="animate-spin" /> : checklistSteps ? <Save /> : <WandSparkles />} {checklistSteps ? checklistCopy.saveInputs : ac.editor.saveAndGenerate}</Button></div>
         </form>
       )}
-      {/* QA F-09: saved answers stay visible; F-04: and can join the shop profile. */}
-      {!showInputForm && savedAnswers.length > 0 && (
+      {/* QA F-09: saved answers stay visible; F-04: and can join the shop profile.
+          While Kinnso asks follow-up questions they stay visible too, minus any
+          answer being asked again (website-basics run, 2026-12-12). */}
+      {visibleAnswers.length > 0 && (
         <section className="brand-check-panel saved-answers" aria-label={ac.editor.savedAnswersTitle}>
           <div className="brand-check-head">
             <FactType type="Observed" />
@@ -123,7 +126,7 @@ export function DraftInputs({ ed }: { ed: ActionEditor }) {
             </div>
           </div>
           <dl className="saved-answers-list">
-            {savedAnswers.map((answer) => (
+            {visibleAnswers.map((answer) => (
               <div key={answer.key}>
                 <dt>{answer.question}</dt>
                 <dd dir="auto">{answer.value}</dd>
@@ -133,7 +136,8 @@ export function DraftInputs({ ed }: { ed: ActionEditor }) {
           </dl>
           {canEdit && (
             <div className="draft-editor-actions">
-              <Button variant="outline" onClick={editAnswers}><Pencil /> {ac.editor.editAnswers}</Button>
+              {/* Editing swaps the open follow-up questions for these answers, so it waits until they're answered. */}
+              {!showInputForm && <Button variant="outline" onClick={editAnswers}><Pencil /> {ac.editor.editAnswers}</Button>}
               {role === "owner" && answersNotInProfile.length > 0 && profile.ready && (
                 <Button variant="outline" onClick={() => void saveAnswersToProfile()}>
                   {busy === "profile" ? <LoaderCircle className="animate-spin" /> : <BookmarkPlus />} {ac.editor.saveToProfile}
