@@ -1904,3 +1904,60 @@ describe("saved task answers (QA F-09, F-04)", () => {
     expect(screen.queryByRole("button", { name: "Edit answers" })).toBeNull();
   });
 });
+
+describe("saved answers beyond the scan's FAQ questions (QA F-09 re-test, 2026-12-12)", () => {
+  afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+  function typed(templateKey: string, ownerAnswers: NonNullable<ActionDetail["ownerAnswers"]>, profile: ActionDetail["profile"] = { ready: true, facts: {} }) {
+    const value = detail(templateKey);
+    value.faqQuestions = [];
+    value.ownerAnswers = ownerAnswers;
+    value.profile = profile;
+    return renderLive(<ActionDetailClient locale="en" workspaceSlug="kam-man-house" workspaceId="ws-1"
+      timezone="Asia/Hong_Kong" role="owner" inScope location="yik-yam" detail={value}
+      auditRows={[]} locations={[]} approvedAssets={[]} />);
+  }
+
+  it("keeps an approved claim and booking link visible after the draft used them", () => {
+    typed("ig-bio", [
+      { key: "approved_claim", saved: "Handmade noodles since 1998", profileFactKey: null },
+      { key: "cta_link", saved: "https://example.test/book", profileFactKey: "booking_contact" },
+    ]);
+    const panel = screen.getByRole("region", { name: "Your answers" });
+    expect(panel.textContent).toContain("Approved claim");
+    expect(panel.textContent).toContain("Handmade noodles since 1998");
+    expect(panel.textContent).toContain("https://example.test/book");
+  });
+
+  it("sends only answers with a profile field to the shop profile", async () => {
+    clientMocks.saveBrandFacts.mockResolvedValue({ ok: true, data: { brand: {} } });
+    typed("ig-bio", [
+      { key: "approved_claim", saved: "Handmade noodles since 1998", profileFactKey: null },
+      { key: "cta_link", saved: "https://example.test/book", profileFactKey: "booking_contact" },
+    ]);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Also save to shop profile" })); });
+    expect(clientMocks.saveBrandFacts).toHaveBeenCalledWith("ws-1", { booking_contact: "https://example.test/book" });
+  });
+
+  it("offers no profile save when no answer has a profile field", () => {
+    typed("ig-bio", [{ key: "approved_claim", saved: "Handmade noodles since 1998", profileFactKey: null }]);
+    expect(screen.getByRole("region", { name: "Your answers" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Also save to shop profile" })).toBeNull();
+  });
+
+  it("keeps FAQ answers visible when the scan supplied no questions", () => {
+    typed("visibility-content", [
+      { key: "owner_fact_1", saved: "We seat 40 people", profileFactKey: null },
+      { key: "owner_fact_2", saved: "Book by WhatsApp", profileFactKey: null },
+    ]);
+    const panel = screen.getByRole("region", { name: "Your answers" });
+    expect(panel.textContent).toContain("We seat 40 people");
+    expect(panel.textContent).toContain("Book by WhatsApp");
+  });
+
+  it("reopens the form with the typed answers", () => {
+    typed("ig-bio", [{ key: "cta_link", saved: "https://example.test/book", profileFactKey: "booking_contact" }]);
+    fireEvent.click(screen.getByRole("button", { name: "Edit answers" }));
+    expect((screen.getByLabelText("CTA link") as HTMLInputElement).value).toBe("https://example.test/book");
+  });
+});

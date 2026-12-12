@@ -28,6 +28,7 @@ import { monthWindow } from "@/lib/workspace/month-window";
 import type { HomeCopyFollowUp } from "@/lib/workspace/copy-follow-up";
 import { selectHomeReviewFollowUp, type HomeReviewFollowUp } from "@/lib/workspace/home-review-follow-up";
 import { actionListFilters, type DueFilter } from "@/lib/workspace/action-list-filters";
+import { ownerTypedAnswers, type OwnerAnswerField } from "@/lib/workspace/owner-answers";
 import { reapStrandedRuns } from "@/lib/workspace/run-reaper";
 import { rowToSnapshot, type ScanDiffRow, type SnapshotRecord } from "@/lib/workspace/snapshots";
 import { TEMPLATES, type TemplateKey } from "@/lib/workspace/templates";
@@ -277,6 +278,12 @@ export interface ActionDetail {
    * pick a voice for the owner), and its confirmed facts (QA F-04).
    */
   profile?: { ready: boolean; facts: Record<string, string> };
+  /**
+   * Answers the owner typed on this task other than the scan FAQ questions
+   * (approved claim, booking link, FAQ answers without scan questions, ...),
+   * shown back under "Your answers" (QA F-09 re-test, 2026-12-12).
+   */
+  ownerAnswers?: OwnerAnswerField[];
 }
 
 export interface InsightsSeriesPoint {
@@ -955,6 +962,12 @@ export async function getAction(ctx: WorkspaceContext, actionId: string): Promis
   return {
     action, offerId: row.offer_id ?? null, versions, runs, measurements, scanInputs, businessContext, faqQuestions,
     profile: { ready: brand.voiceConfigured === true, facts: brand.facts },
+    ownerAnswers: ownerTypedAnswers({
+      requiredInputs: Array.isArray(row.required_inputs) ? (row.required_inputs as string[]) : [],
+      provided: row.provided_inputs && typeof row.provided_inputs === "object" ? (row.provided_inputs as Record<string, unknown>) : {},
+      faqKeys: new Set(faqQuestions.map((q) => q.key)),
+      brand: { voice: brand.voice, languages: brand.languages, approvedClaims: brand.approvedClaims },
+    }),
   };
 }
 
