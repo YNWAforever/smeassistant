@@ -2,7 +2,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 
 import { authorizeMcpRequest, chargeToolCall } from "@/lib/mcp/authorize";
 import { mcpServerEnabled } from "@/lib/mcp/flag";
-import { json, noStore, notFound } from "@/lib/mcp/http";
+import { json, mcpPreflight, noStore, notFound, withMcpCors } from "@/lib/mcp/http";
 import { mcpAppOrigin } from "@/lib/mcp/origin";
 import { buildMcpServer } from "@/lib/mcp/server";
 
@@ -25,7 +25,15 @@ const rpcError = (status: number, code: number, message: string): Response =>
 /** Stateless Streamable HTTP MCP endpoint (spec §5): authorise, then a fresh server and transport per request. */
 export async function POST(req: Request): Promise<Response> {
   if (!mcpServerEnabled()) return notFound();
+  return withMcpCors(await handle(req));
+}
 
+/** Browser-based MCP clients send a preflight before the authenticated JSON POST. */
+export async function OPTIONS(): Promise<Response> {
+  return mcpServerEnabled() ? mcpPreflight() : notFound();
+}
+
+async function handle(req: Request): Promise<Response> {
   const auth = await authorizeMcpRequest(req);
   if (!auth.ok) {
     if (auth.status === 404) return notFound();
@@ -62,7 +70,7 @@ export async function POST(req: Request): Promise<Response> {
   }
 }
 
-const methodNotAllowed = () => (mcpServerEnabled() ? json({ error: "method_not_allowed" }, 405, { ...noStore, allow: "POST" }) : notFound());
+const methodNotAllowed = () => (mcpServerEnabled() ? withMcpCors(json({ error: "method_not_allowed" }, 405, { ...noStore, allow: "POST, OPTIONS" })) : notFound());
 
 // Stateless: no SSE stream to open (GET) and no session to end (DELETE).
 export const GET = methodNotAllowed;

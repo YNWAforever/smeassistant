@@ -29,6 +29,13 @@ describe("assertNoPrivateFields", () => {
     expect(() => assertNoPrivateFields(fact("1234 567"))).not.toThrow();
   });
 
+  it("throws on phone numbers written with brackets", () => {
+    for (const phone of ["+852 (2345) 6789", "(415) 555-1234", "(02) 2345-6789", "+1 (415) 555 1234"]) {
+      expect(() => assertNoPrivateFields(fact(`call ${phone}`))).toThrow(/phone/);
+    }
+    expect(() => assertNoPrivateFields(fact("open (10) to (22)"))).not.toThrow();
+  });
+
   it("throws on any deny-list string, case-insensitively", () => {
     expect(() => assertNoPrivateFields(fact("chan tai man said hi"), ["Chan Tai Man"])).toThrow(/deny_list/);
     expect(() => assertNoPrivateFields(fact("ok", { label: "Slow service" }), ["Slow service"])).toThrow(/deny_list/);

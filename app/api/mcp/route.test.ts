@@ -25,7 +25,7 @@ vi.mock("@/lib/mcp/tools/shop-facts", () => ({ shopFacts: (...a: unknown[]) => m
 
 import { withDemo } from "@/lib/mcp/tools/shared";
 
-import { DELETE, GET, POST } from "./route";
+import { DELETE, GET, OPTIONS, POST } from "./route";
 
 const connection = { id: "conn-1", workspaceId: "ws-1", userId: "u-1", clientId: "c-1", locale: "en", state: "active" };
 const okAuth = { ok: true, connection, membership: { role: "owner" }, locale: "en" };
@@ -200,6 +200,27 @@ describe("/api/mcp", () => {
     expect(body.result.content[0].text).toContain("untrusted_text:");
     expect(log).toHaveBeenCalledWith("[mcp] read without location", { category: "mcp_read_location_missing", tool: "open_tasks" });
     expect(mocks.recordToolRead).toHaveBeenCalledWith(connection, "open_tasks", null);
+  });
+
+  it("answers a CORS preflight with the MCP request headers, 404 when the flag is off", async () => {
+    const res = await OPTIONS();
+    expect(res.status).toBe(204);
+    expect(res.headers.get("access-control-allow-origin")).toBe("*");
+    expect(res.headers.get("access-control-allow-methods")).toContain("POST");
+    const allowed = res.headers.get("access-control-allow-headers") ?? "";
+    for (const header of ["authorization", "content-type", "mcp-protocol-version", "mcp-session-id", "last-event-id"]) expect(allowed).toContain(header);
+    vi.stubEnv("MCP_SERVER_ENABLED", "false");
+    expect((await OPTIONS()).status).toBe(404);
+  });
+
+  it("transport responses and the 401 challenge carry CORS headers a browser can read", async () => {
+    const ok = await POST(rpc("tools/list"));
+    expect(ok.headers.get("access-control-allow-origin")).toBe("*");
+    expect(ok.headers.get("access-control-expose-headers")).toContain("mcp-session-id");
+    mocks.authorize.mockResolvedValue({ ok: false, status: 401, code: "invalid_token" });
+    const denied = await POST(rpc("tools/list"));
+    expect(denied.headers.get("access-control-allow-origin")).toBe("*");
+    expect(denied.headers.get("access-control-expose-headers")).toContain("www-authenticate");
   });
 
   it("405 responses are not cacheable", async () => {

@@ -29,7 +29,8 @@ const EMAIL = /[^\s@/]+@[^\s@/]+\.[a-z]{2,}/i;
 // ISO dates/times and UUIDs (task ids in links).
 const ISO_DATE_TIME = /\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?/g;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-const PHONE_CANDIDATE = /\+?\d[\d\s+-]*\d/g;
+// Digits joined by spaces, +, - or brackets: "+852 (2345) 6789", "(415) 555-1234".
+const PHONE_CANDIDATE = /\+?\(?\d[\d\s+()-]*\d/g;
 
 function looksLikePhone(text: string): boolean {
   const cleaned = text.replace(ISO_DATE_TIME, " ").replace(UUID, " ");
@@ -49,7 +50,7 @@ function strings(result: McpToolResult): string[] {
 
 /**
  * Throws when any string of a tool result holds an email address, something phone-like (8+ digits,
- * allowing spaces, + and -), or any deny-list string (case-insensitive). The spec's "never returned"
+ * allowing spaces, +, - and brackets), or any deny-list string (case-insensitive). The spec's "never returned"
  * list (reviewer names, review text, contact identifiers) is enforced by tests through this.
  */
 export function assertNoPrivateFields(result: McpToolResult, denyList: readonly string[] = []): void {
