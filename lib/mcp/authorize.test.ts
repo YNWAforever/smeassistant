@@ -62,6 +62,16 @@ describe("authorizeMcpRequest", () => {
     expect(await authorizeMcpRequest(req("bEaReR good"), deps)).toEqual({ ok: true, connection, membership: viewer, locale: "zh-HK" });
   });
 
+  it("rejects a token whose connection is missing or already ended", async () => {
+    const missing = setup();
+    missing.repo.getConnection.mockResolvedValue(null as never);
+    expect(await authorizeMcpRequest(req("Bearer good"), missing.deps)).toEqual({ ok: false, status: 401, code: "invalid_token" });
+    const ended = setup();
+    ended.repo.getConnection.mockResolvedValue({ ...connection, state: "ended" } as never);
+    expect(await authorizeMcpRequest(req("Bearer good"), ended.deps)).toEqual({ ok: false, status: 401, code: "invalid_token" });
+    expect(ended.deps.membershipForUser).not.toHaveBeenCalled();
+  });
+
   it("ends the connection once and records one revoked event when membership is gone", async () => {
     const { deps, repo, record } = setup({ membershipForUser: vi.fn(async () => null) });
     expect(await authorizeMcpRequest(req("Bearer good"), deps)).toEqual({ ok: false, status: 403, code: "membership_ended" });
@@ -105,6 +115,15 @@ describe("recordToolRead", () => {
       connectionId: "conn-1", workspaceId: "w1", userId: "u1", clientName: "Claude", tool: "open_tasks", locationId: "loc-1",
     });
     expect(repo.touchConnection).toHaveBeenCalledWith("conn-1");
+  });
+
+  it("still touches the connection when the audit write fails", async () => {
+    const { repo } = setup();
+    repo.upsertHourlyRead.mockRejectedValue(new Error("db down"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await recordToolRead(connection, "shop_facts", null, repo);
+    expect(repo.touchConnection).toHaveBeenCalledWith("conn-1");
+    log.mockRestore();
   });
 
   it("swallows a recording failure", async () => {

@@ -111,8 +111,13 @@ export async function recordToolRead(
       tool,
       locationId,
     });
-    await repo.touchConnection(connection.id);
   } catch {
     console.error("[mcp] read not recorded", { category: "mcp_read_record_failed" });
+  }
+  // Independent of the audit write: last_used_at must still advance if recording fails.
+  try {
+    await repo.touchConnection(connection.id);
+  } catch {
+    console.error("[mcp] connection not touched", { category: "mcp_touch_failed" });
   }
 }

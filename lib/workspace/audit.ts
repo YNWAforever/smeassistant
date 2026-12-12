@@ -44,6 +44,8 @@ export const SCAN_AUTO_CLOSED_EVENT = "scan.auto_closed" satisfies AuditEvent;
 export const SCAN_RELEASED_EVENT = "ops.scan.released" satisfies AuditEvent;
 /** Written from raw SQL inside startPack's transaction (lib/repositories/packs.ts). */
 export const PACK_STARTED_EVENT = "pack.started" satisfies AuditEvent;
+/** Written from raw SQL in lib/repositories/mcp.ts (hourly grouped AI reads). */
+export const AI_TOOL_READ_EVENT = "ai_tool.read" satisfies AuditEvent;
 export type AuditActorType = "user" | "agent" | "system" | "scanner";
 
 export interface AuditEventInput {

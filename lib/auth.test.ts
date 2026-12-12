@@ -75,6 +75,7 @@ import {
   authorizeWorkspaceRequest,
   getUser,
   inLocationScope,
+  membershipForUser,
   reportMembershipResolver,
   requireMembership,
   requireUser,
@@ -330,6 +331,50 @@ describe("authorizeWorkspaceRequest", () => {
         locationScope: [LOCATION_A],
       },
     });
+  });
+});
+
+describe("membershipForUser", () => {
+  const USER = "a8098c1a-f86e-41da-bd1a-00112444be1e";
+
+  it("is null when there is no accepted row, and for a pending (unaccepted) row", async () => {
+    state.membership = null;
+    await expect(membershipForUser(USER, "ws-1")).resolves.toBeNull();
+    state.membership = { ...accepted("owner"), accepted_at: null };
+    await expect(membershipForUser(USER, "ws-1")).resolves.toBeNull();
+  });
+
+  it("is null when the workspace is gone", async () => {
+    state.workspace = null;
+    await expect(membershipForUser(USER, "ws-1")).resolves.toBeNull();
+    expect(state.workspaceFilters).toEqual([["id", "ws-1"]]);
+  });
+
+  it("stays member-only: a staff-allowlisted user without a membership gets null", async () => {
+    vi.stubEnv("FIMMICK_STAFF_EMAILS", "owner@example.com");
+    try {
+      state.membership = null;
+      await expect(membershipForUser(USER, "ws-1")).resolves.toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("throws membership_dependency_unavailable on a database failure instead of returning null", async () => {
+    state.membershipError = { message: "down" };
+    await expect(membershipForUser(USER, "ws-1")).rejects.toThrow("membership_dependency_unavailable");
+    state.membershipError = null;
+    state.workspaceError = { message: "down" };
+    await expect(membershipForUser(USER, "ws-1")).rejects.toThrow("membership_dependency_unavailable");
+  });
+
+  it("builds the Membership for a viewer and carries a manager's location scope", async () => {
+    state.membership = accepted("viewer");
+    await expect(membershipForUser(USER, "ws-1")).resolves.toEqual({
+      workspaceId: "ws-1", workspaceSlug: "kam-man-house", userId: USER, email: "owner@example.com", role: "viewer", locationScope: null,
+    });
+    state.membership = accepted("manager", [LOCATION_A]);
+    await expect(membershipForUser(USER, "ws-1")).resolves.toMatchObject({ role: "manager", locationScope: [LOCATION_A] });
   });
 });
 

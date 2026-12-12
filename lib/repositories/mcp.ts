@@ -2,6 +2,7 @@ import "server-only";
 import type { Pool } from "pg";
 
 import { getPool } from "@/lib/db/client";
+import { AI_TOOL_READ_EVENT } from "@/lib/workspace/audit";
 
 /**
  * Storage for the Kinnso read-only MCP server (spec §8): dynamically
@@ -191,13 +192,13 @@ export function mcpRepository(pool?: Executor) {
                (SELECT coalesce(jsonb_agg(DISTINCT l), '[]'::jsonb)
                   FROM jsonb_array_elements_text(coalesce(payload->'locations', '[]'::jsonb)
                        || CASE WHEN $6::text IS NULL THEN '[]'::jsonb ELSE to_jsonb($6::text) END) AS l))
-            WHERE event = 'ai_tool.read' AND workspace_id = $2::uuid
+            WHERE event = '${AI_TOOL_READ_EVENT}' AND workspace_id = $2::uuid
               AND payload->>'connection_id' = $1::uuid::text
               AND created_at >= date_trunc('hour', now())
             RETURNING id
          )
          INSERT INTO public.audit_events (workspace_id, actor_type, actor_id, event, entity_type, entity_id, payload)
-         SELECT $2::uuid, 'agent', $3::uuid, 'ai_tool.read', 'mcp_connection', $1::uuid,
+         SELECT $2::uuid, 'agent', $3::uuid, '${AI_TOOL_READ_EVENT}', 'mcp_connection', $1::uuid,
                 jsonb_build_object('connection_id', $1::uuid::text, 'client_name', $4::text,
                                    'tools', jsonb_build_array($5::text),
                                    'locations', CASE WHEN $6::text IS NULL THEN '[]'::jsonb ELSE jsonb_build_array($6::text) END)
