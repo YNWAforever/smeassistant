@@ -48,8 +48,9 @@ export function withLockedOffer<T>(
     if (intent === "promote") {
       if (offer.status !== "confirmed" || !offer.confirmedAt || (access.market !== "hk" && access.market !== "tw") ||
           (offer.currency !== null && offer.currency !== marketCurrency(access.market))) throw new OfferError("offer_inactive");
-      // Advance promotion is allowed. Never promote past the market's last valid day.
-      if (offer.expired || offer.validUntil < access.today) throw new OfferError("offer_expired");
+      // Confirmation, creation and approval share the workspace-local expiry check.
+      // The Kinnso sender separately checks current validity in the destination market.
+      if (offer.expired) throw new OfferError("offer_expired");
     }
     return run({ client, offer, member, intent });
   }, pool);

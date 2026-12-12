@@ -133,9 +133,8 @@ export function offerRepository(client?: Pick<Pool, "query">) {
     },
 
     async lockAccess(workspaceId: string, userId: string, locationId: string | null) {
-      const { rows } = await db().query<Pick<Membership, "role" | "locationScope"> & { market: string | null; today: string }>(
-        `SELECT m.role, m.location_scope AS "locationScope", w.market,
-                (clock_timestamp() AT TIME ZONE CASE w.market WHEN 'tw' THEN 'Asia/Taipei' ELSE 'Asia/Hong_Kong' END)::date::text AS today
+      const { rows } = await db().query<Pick<Membership, "role" | "locationScope"> & { market: string | null }>(
+        `SELECT m.role, m.location_scope AS "locationScope", w.market
            FROM workspace_members m JOIN workspaces w ON w.id=m.workspace_id
           WHERE m.workspace_id=$1 AND m.user_id=$2 AND m.accepted_at IS NOT NULL
             AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM locations l WHERE l.workspace_id=w.id AND l.id=$3))

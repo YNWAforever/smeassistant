@@ -160,7 +160,7 @@ describe("POST /api/offers/[offerId]/promotions", () => {
     [{ revision: 4 }, "offer_changed"],
     [{ locationId: null }, "offer_changed"],
     [{ confirmedAt: null }, "offer_inactive"],
-    [{ validUntil: "2026-10-09" }, "offer_expired"],
+    [{ validUntil: "2026-10-09", expired: true }, "offer_expired"],
     [{ currency: "TWD" as const }, "offer_inactive"],
   ] as const)("blocks stale or ineligible locked offers %o", async (change, code) => {
     mocks.offers.get.mockResolvedValue(offer(change));
@@ -169,6 +169,12 @@ describe("POST /api/offers/[offerId]/promotions", () => {
     expect(await res.json()).toEqual({ error: code });
     expect(mocks.actions.createObjective).not.toHaveBeenCalled();
     expect(mocks.recordNeonEvent).not.toHaveBeenCalled();
+  });
+
+  it("respects the workspace's final local day when the market is already a day ahead", async () => {
+    mocks.offers.get.mockResolvedValue(offer({ validUntil: "2026-10-09", expired: false }));
+    mocks.offers.lockAccess.mockResolvedValue({ role: "owner", locationScope: null, market: "hk", today: "2026-10-10" });
+    expect((await post({ channels: ["google"] })).status).toBe(201);
   });
 
   it("denies a manager whose scope changed while waiting for the lock", async () => {

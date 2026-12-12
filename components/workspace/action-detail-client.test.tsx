@@ -1654,6 +1654,7 @@ describe("offer promotion actions (P4.1)", () => {
   });
 
   it.each([
+    ["unavailable", { offer: null }],
     ["changed", { latestVersionOfferRevision: 1 }],
     ["ended", { offer: { ...offer, expired: true }, latestVersionOfferRevision: 2, versions: [versionRow({ id: "ver-1", version_no: 1, approval_state: "draft", offerRevision: 2 })] }],
     ["inactive", { offer: { ...offer, status: "archived" as const }, latestVersionOfferRevision: 2, versions: [versionRow({ id: "ver-1", version_no: 1, approval_state: "draft", offerRevision: 2 })] }],
@@ -1663,6 +1664,14 @@ describe("offer promotion actions (P4.1)", () => {
     const approves = screen.getAllByRole("button", { name: /^Confirm this version/ });
     expect(approves.length).toBeGreaterThan(0);
     for (const button of approves) expect(button).toBeDisabled();
+  });
+
+  it("keeps the historical action without exposing an inaccessible current offer", () => {
+    mountOffer({ offer: null, versions: [versionRow({ id: "ver-1", version_no: 1, approval_state: "approved", offerRevision: 1 })] });
+    expect(screen.getByTestId("offer-stale-banner")).toHaveTextContent(offerCopy.stale.offer_unavailable);
+    expect(screen.queryByText(offer.title)).not.toBeInTheDocument();
+    openWhy();
+    for (const button of screen.queryAllByRole("button", { name: /^Download text file|^Copy/ })) expect(button).toBeDisabled();
   });
 
   it("disables Export and Copy for an approved version once its offer has ended", () => {

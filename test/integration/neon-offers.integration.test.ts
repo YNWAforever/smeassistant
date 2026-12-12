@@ -702,6 +702,48 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon offers schema and fun
       expect((await runtime.query("SELECT id FROM actions WHERE offer_id=$1", [id])).rows).toHaveLength(0);
     });
 
+    it("rolls back the first promotion if the second channel fails", async () => {
+      const ws = await workspace();
+      const actor = await member(ws, await user());
+      const id = await insertOffer(ws);
+      await confirm(id, actor.userId);
+      const scope = (await offerRepository(runtime).scope(id))!;
+      await expect(withLockedOffer(scope, actor, "promote", async locked => {
+        const first = await create(locked);
+        expect(first.created).toBe(true);
+        const row = promotionRow(ws, id);
+        // Second channel references a different location. Reject the entire batch.
+        await actionMutationRepository(locked.client).createObjective({
+          ...row, location_id: randomUUID(), template_key: "offer-google-post", dedupe_key: `offer:${id}:offer-google-post`,
+        }, locked);
+      }, runtime)).rejects.toMatchObject({ code: "offer_changed" });
+      expect((await runtime.query("SELECT id FROM actions WHERE offer_id=$1", [id])).rows).toHaveLength(0);
+    });
+
+    it("rechecks accepted membership after the promotion waits for a concurrent revocation", async () => {
+      const ws = await workspace();
+      const ownerMember = await member(ws, await user());
+      const location = (await runtime.query("INSERT INTO locations(workspace_id,slug,name) VALUES ($1,'shop','Shop') RETURNING id", [ws])).rows[0].id;
+      const actor = await member(ws, await user(), [location]);
+      const id = await insertOffer(ws);
+      await runtime.query("UPDATE offers SET location_id=$2 WHERE id=$1", [id, location]);
+      await confirm(id, ownerMember.userId);
+      const scope = (await offerRepository(runtime).scope(id))!;
+      const blocker = await runtime.connect();
+      try {
+        await blocker.query("BEGIN");
+        await blocker.query("DELETE FROM workspace_members WHERE user_id=$1 AND workspace_id=$2", [actor.userId, ws]);
+        const pending = expect(promote(scope, actor)).rejects.toMatchObject({ code: "forbidden" });
+        await waitForWaiter(blocker);
+        await blocker.query("COMMIT");
+        await pending;
+      } finally {
+        await blocker.query("ROLLBACK");
+        blocker.release();
+      }
+      expect((await runtime.query("SELECT id FROM actions WHERE offer_id=$1", [id])).rows).toHaveLength(0);
+    });
+
     it("a relocation queued behind promotion sees and cancels the new action", async () => {
       const ws = await workspace();
       const actor = await member(ws, await user());
