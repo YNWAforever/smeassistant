@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   authorize: vi.fn(),
+  charge: vi.fn(),
   recordToolRead: vi.fn(),
   shopSummary: vi.fn(),
   openTasks: vi.fn(),
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/mcp/authorize", () => ({
   authorizeMcpRequest: (...a: unknown[]) => mocks.authorize(...a),
+  chargeToolCall: (...a: unknown[]) => mocks.charge(...a),
   recordToolRead: (...a: unknown[]) => mocks.recordToolRead(...a),
 }));
 vi.mock("@/lib/mcp/tools/shop-summary", () => ({ shopSummary: (...a: unknown[]) => mocks.shopSummary(...a) }));
@@ -41,6 +43,7 @@ beforeEach(() => {
   vi.stubEnv("MCP_SERVER_ENABLED", "true");
   vi.stubEnv("APP_ORIGIN", "https://kinnso.test");
   mocks.authorize.mockResolvedValue(okAuth);
+  mocks.charge.mockResolvedValue({ allowed: true });
   mocks.recordToolRead.mockResolvedValue(undefined);
 });
 afterEach(() => {
@@ -71,16 +74,31 @@ describe("/api/mcp", () => {
     );
   });
 
-  it("403 membership_ended and 429 with Retry-After", async () => {
+  it("403 membership_ended", async () => {
     mocks.authorize.mockResolvedValueOnce({ ok: false, status: 403, code: "membership_ended" });
     const forbidden = await POST(rpc("initialize"));
     expect(forbidden.status).toBe(403);
     expect(await forbidden.json()).toEqual({ error: "membership_ended" });
+    expect(mocks.charge).not.toHaveBeenCalled();
+  });
 
-    mocks.authorize.mockResolvedValueOnce({ ok: false, status: 429, code: "rate_limited", retryAfterSeconds: 42 });
-    const limited = await POST(rpc("initialize"));
+  it("spends a read unit only for tools/call, and answers 429 with Retry-After over the limit", async () => {
+    await POST(rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } }));
+    await POST(rpc("tools/list"));
+    expect(mocks.charge).not.toHaveBeenCalled();
+
+    mocks.shopSummary.mockResolvedValue(withDemo({ workspace: { isDemo: false } } as never, "loc-1", { facts: [], links: [] }));
+    await POST(call("shop_summary"));
+    expect(mocks.charge).toHaveBeenCalledTimes(1);
+    expect(mocks.charge).toHaveBeenCalledWith("conn-1");
+
+    mocks.charge.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 42 });
+    mocks.shopSummary.mockClear();
+    const limited = await POST(call("shop_summary"));
     expect(limited.status).toBe(429);
     expect(limited.headers.get("retry-after")).toBe("42");
+    expect(await limited.json()).toEqual({ error: "rate_limited" });
+    expect(mocks.shopSummary).not.toHaveBeenCalled();
   });
 
   it("initialize returns the server name Kinnso", async () => {
@@ -156,6 +174,7 @@ describe("/api/mcp", () => {
     expect(await res.json()).toEqual({ jsonrpc: "2.0", error: { code: -32600, message: "Batch requests are not supported" }, id: null });
     expect(mocks.shopSummary).not.toHaveBeenCalled();
     expect(mocks.openTasks).not.toHaveBeenCalled();
+    expect(mocks.charge).not.toHaveBeenCalled();
 
     const bad = await POST(new Request("https://kinnso.test/api/mcp", { method: "POST", headers: { authorization: "Bearer t" }, body: "{nope" }));
     expect(bad.status).toBe(400);

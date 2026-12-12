@@ -1,4 +1,4 @@
-// Kinnso MCP server state (neon/migrations/0025_mcp_server.sql).
+// Kinnso MCP server state (neon/migrations/0025_mcp_server.sql, 0026_mcp_connection_replaced.sql).
 // The migration is authoritative for defaults, checks, grants and RLS; this
 // schema mirrors its columns, constraints, indexes and policy so db:types and
 // the missing-columns report stay byte-consistent with the SQL.
@@ -47,7 +47,7 @@ export const mcpConnections = pgTable("mcp_connections", {
 }, t => [
   check("mcp_connections_locale_check", sql.raw("(locale = ANY (ARRAY['en'::text, 'zh-HK'::text, 'zh-TW'::text]))")),
   check("mcp_connections_state_check", sql.raw("(state = ANY (ARRAY['active'::text, 'ended'::text]))")),
-  check("mcp_connections_ended_reason_check", sql.raw("(ended_reason = ANY (ARRAY['disconnected'::text, 'membership_lost'::text, 'refresh_reuse'::text]))")),
+  check("mcp_connections_ended_reason_check", sql.raw("(ended_reason = ANY (ARRAY['disconnected'::text, 'membership_lost'::text, 'refresh_reuse'::text, 'replaced'::text]))")),
   check("mcp_connections_ended_by_check", sql.raw("(ended_by = ANY (ARRAY['owner'::text, 'member'::text, 'system'::text]))")),
   check("mcp_connections_check", sql.raw("(((state = 'active'::text) AND (ended_reason IS NULL) AND (ended_by IS NULL)) OR ((state = 'ended'::text) AND (ended_reason IS NOT NULL) AND (ended_by IS NOT NULL)))")),
   foreignKey({ name: "mcp_connections_client_id_fkey", columns: [t.clientId], foreignColumns: [((): AnyPgColumn => mcpClients.id)()] }).onDelete("cascade"),

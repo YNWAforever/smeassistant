@@ -4,6 +4,9 @@ const mocks = vi.hoisted(() => ({
   createClient: vi.fn(),
   findActiveToken: vi.fn(),
   endConnection: vi.fn(),
+  getConnection: vi.fn(),
+  getClient: vi.fn(),
+  record: vi.fn(),
   repository: vi.fn(),
   enforceRateLimit: vi.fn(),
   exchangeCode: vi.fn(),
@@ -11,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/repositories/mcp", () => ({ mcpRepository: (...a: unknown[]) => mocks.repository(...a) }));
+vi.mock("@/lib/workspace/audit", () => ({ recordNeonEvent: (...a: unknown[]) => mocks.record(...a) }));
 vi.mock("@/lib/security/rate-limit", async () => {
   const actual = await vi.importActual<typeof import("@/lib/security/rate-limit")>("@/lib/security/rate-limit");
   return { ...actual, enforceRateLimit: (...a: unknown[]) => mocks.enforceRateLimit(...a) };
@@ -44,7 +48,12 @@ beforeEach(() => {
     createClient: mocks.createClient,
     findActiveToken: mocks.findActiveToken,
     endConnection: mocks.endConnection,
+    getConnection: mocks.getConnection,
+    getClient: mocks.getClient,
   });
+  mocks.getConnection.mockResolvedValue({ id: "conn", clientId: "cid", userId: "u1", workspaceId: "w1", locale: "zh-HK", state: "ended" });
+  mocks.getClient.mockResolvedValue({ id: "cid", clientName: "Claude" });
+  mocks.endConnection.mockResolvedValue(true);
   mocks.enforceRateLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 3600 });
 });
 afterEach(() => {
@@ -129,7 +138,19 @@ describe("token", () => {
     mocks.refresh.mockResolvedValue(tokens);
     const res = await token(form({ grant_type: "refresh_token", refresh_token: "r0", client_id: "cid" }));
     expect(res.status).toBe(200);
-    expect(mocks.refresh).toHaveBeenCalledWith(expect.anything(), { refreshToken: "r0", clientId: "cid" });
+    expect(mocks.refresh).toHaveBeenCalledWith(expect.anything(), { refreshToken: "r0", clientId: "cid" }, expect.any(Function));
+  });
+
+  it("is rate limited per client and IP, fail-closed: 429 over the limit, 503 when the limiter is down", async () => {
+    mocks.refresh.mockResolvedValue(tokens);
+    await token(form({ grant_type: "refresh_token", refresh_token: "r0", client_id: "cid" }));
+    expect(mocks.enforceRateLimit).toHaveBeenCalledWith(expect.objectContaining({ scope: "mcp_token", identifiers: ["cid"], failClosed: true }));
+    mocks.refresh.mockClear();
+    mocks.enforceRateLimit.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 30 });
+    expect((await token(form({ grant_type: "refresh_token", refresh_token: "r0", client_id: "cid" }))).status).toBe(429);
+    mocks.enforceRateLimit.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 3600, unavailable: true });
+    expect((await token(form({ grant_type: "refresh_token", refresh_token: "r0", client_id: "cid" }))).status).toBe(503);
+    expect(mocks.refresh).not.toHaveBeenCalled();
   });
 
   it("returns the OAuthError body with 400 on a bad grant", async () => {
@@ -162,6 +183,28 @@ describe("revoke", () => {
     expect(res.status).toBe(200);
     expect(await res.text()).toBe("");
     expect(mocks.endConnection).toHaveBeenCalledWith("conn", "disconnected", "member");
+    expect(mocks.record).toHaveBeenCalledTimes(1);
+    expect(mocks.record).toHaveBeenCalledWith(expect.objectContaining({
+      workspaceId: "w1", actorType: "user", actorId: "u1", event: "ai_connection.revoked", entityId: "conn",
+      payload: { by: "member", reason: "disconnected", client_name: "Claude" },
+    }));
+  });
+
+  it("records nothing when the connection was already ended", async () => {
+    mocks.findActiveToken.mockResolvedValue({ connectionId: "conn", clientId: "cid" });
+    mocks.endConnection.mockResolvedValue(false);
+    expect((await revoke(form({ token: "tok", client_id: "cid" }))).status).toBe(200);
+    expect(mocks.record).not.toHaveBeenCalled();
+  });
+
+  it("is rate limited per IP, fail-closed", async () => {
+    await revoke(form({ token: "tok", client_id: "cid" }));
+    expect(mocks.enforceRateLimit).toHaveBeenCalledWith(expect.objectContaining({ scope: "mcp_revoke", failClosed: true }));
+    mocks.enforceRateLimit.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 30 });
+    expect((await revoke(form({ token: "tok", client_id: "cid" }))).status).toBe(429);
+    mocks.enforceRateLimit.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 3600, unavailable: true });
+    expect((await revoke(form({ token: "tok", client_id: "cid" }))).status).toBe(503);
+    expect(mocks.findActiveToken).toHaveBeenCalledTimes(2);
   });
 
   it("does nothing for another client's token or an unknown token, yet still returns 200", async () => {
@@ -171,5 +214,6 @@ describe("revoke", () => {
     expect((await revoke(form({ token: "unknown", client_id: "cid" }))).status).toBe(200);
     expect((await revoke(form({}))).status).toBe(200);
     expect(mocks.endConnection).not.toHaveBeenCalled();
+    expect(mocks.record).not.toHaveBeenCalled();
   });
 });

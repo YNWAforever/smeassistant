@@ -4,6 +4,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { applyMigrations } from "../../scripts/neon/migrations";
 import { startNeonDatabaseFixture, type NeonDatabaseFixture } from "./neon-database";
 import { mcpRepository, type McpRepository } from "../../lib/repositories/mcp";
+import { endConnectionAudited } from "../../lib/mcp/oauth";
+import { recordNeonEvent } from "../../lib/workspace/audit";
 
 describe.runIf(process.env.NEON_INTEGRATION === "1")("MCP repository", () => {
   let fixture: NeonDatabaseFixture;
@@ -125,9 +127,12 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("MCP repository", () => {
     const alice = await user("alice@example.test");
     const bob = await user("bob@example.test");
     const a = await connect(ws, alice);
-    await connect(ws, bob);
-    await connect(other, alice);
+    const b = await connect(ws, bob);
+    const elsewhere = await connect(other, alice);
     const ended = await connect(ws, alice);
+    for (const c of [a, b, elsewhere, ended]) {
+      await repo.insertToken({ tokenHash: `list-${c.id}`, connectionId: c.id, kind: "access", expiresAt: inAnHour() });
+    }
     await repo.endConnection(ended.id, "disconnected", "owner");
     const all = await repo.listConnections(ws, null);
     expect(all).toHaveLength(2);
@@ -207,6 +212,70 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("MCP repository", () => {
     const client = await repo.createClient({ clientName: "x", redirectUris: ["https://example.test/cb"], registrationIpHash: null });
     await expect(
       runtime.query("INSERT INTO mcp_connections(client_id,user_id,workspace_id,locale) VALUES($1,$2,$3,'fr')", [client.id, await user("k@example.test"), await workspace("mcp-locale")]),
+    ).rejects.toThrow();
+  });
+
+  it("listConnections lists only connections that can still read, or are mid-sign-in", async () => {
+    const ws = await workspace("mcp-ghosts");
+    const uid = await user("ghost@example.test");
+    const past = new Date(Date.now() - 1000);
+    const withAccess = await connect(ws, uid);
+    await repo.insertToken({ tokenHash: "g-access", connectionId: withAccess.id, kind: "access", expiresAt: inAnHour() });
+    const withRefresh = await connect(ws, uid);
+    await repo.insertToken({ tokenHash: "g-refresh", connectionId: withRefresh.id, kind: "refresh", expiresAt: inAnHour() });
+    const signingIn = await connect(ws, uid);
+    await code(signingIn.id, "g-pending", inAnHour());
+    const noTokens = await connect(ws, uid);
+    const expired = await connect(ws, uid);
+    await repo.insertToken({ tokenHash: "g-expired", connectionId: expired.id, kind: "access", expiresAt: past });
+    await code(expired.id, "g-code-expired", past);
+    const revoked = await connect(ws, uid);
+    await repo.insertToken({ tokenHash: "g-revoked", connectionId: revoked.id, kind: "refresh", expiresAt: inAnHour() });
+    await repo.revokeToken("g-revoked");
+    const usedCode = await connect(ws, uid);
+    await code(usedCode.id, "g-used", inAnHour());
+    await repo.consumeCode("g-used");
+
+    const listed = (await repo.listConnections(ws, null)).map(row => row.id).sort();
+    expect(listed).toEqual([withAccess.id, withRefresh.id, signingIn.id].sort());
+    expect(listed).not.toContain(noTokens.id);
+    expect(listed).not.toContain(expired.id);
+    expect(listed).not.toContain(revoked.id);
+    expect(listed).not.toContain(usedCode.id);
+  });
+
+  it("a repeated approval replaces the earlier connection with reason replaced and one revoked event", async () => {
+    const ws = await workspace("mcp-replace");
+    const uid = await user("replace@example.test");
+    const client = await repo.createClient({ clientName: "Test AI", redirectUris: ["https://example.test/cb"], registrationIpHash: null });
+    const otherClient = await repo.createClient({ clientName: "Other AI", redirectUris: ["https://example.test/cb"], registrationIpHash: null });
+    const first = await repo.createConnection({ clientId: client.id, userId: uid, workspaceId: ws, locale: "en" });
+    await repo.insertToken({ tokenHash: "rep-old", connectionId: first.id, kind: "refresh", expiresAt: inAnHour() });
+    const unrelated = await repo.createConnection({ clientId: otherClient.id, userId: uid, workspaceId: ws, locale: "en" });
+    const second = await repo.createConnection({ clientId: client.id, userId: uid, workspaceId: ws, locale: "en" });
+    await code(second.id, "rep-new", inAnHour());
+
+    const ids = await repo.activeConnectionIds({ clientId: client.id, userId: uid, workspaceId: ws });
+    expect(ids.sort()).toEqual([first.id, second.id].sort());
+    const record = (input: Parameters<typeof recordNeonEvent>[0]) => recordNeonEvent(input, runtime);
+    for (const id of ids) if (id !== second.id) expect(await endConnectionAudited(repo, record, id, "replaced", "member")).toBe(true);
+    expect(await endConnectionAudited(repo, record, first.id, "replaced", "member")).toBe(false);
+
+    expect(await repo.getConnection(first.id)).toMatchObject({ state: "ended", endedReason: "replaced", endedBy: "member" });
+    expect(await repo.getConnection(unrelated.id)).toMatchObject({ state: "active" });
+    expect((await repo.listConnections(ws, uid)).map(row => row.id)).toEqual([second.id]);
+    const events = (await runtime.query(
+      "SELECT actor_type, actor_id, entity_id, payload FROM audit_events WHERE event='ai_connection.revoked' AND workspace_id=$1", [ws],
+    )).rows;
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ actor_type: "user", actor_id: uid, entity_id: first.id });
+    expect(events[0].payload).toMatchObject({ by: "member", reason: "replaced", client_name: "Test AI" });
+  });
+
+  it("rejects an unknown ended_reason at the database", async () => {
+    const connection = await connect(await workspace("mcp-reason"), await user("reason@example.test"));
+    await expect(
+      runtime.query("UPDATE mcp_connections SET state='ended', ended_reason='bogus', ended_by='member' WHERE id=$1", [connection.id]),
     ).rejects.toThrow();
   });
 });

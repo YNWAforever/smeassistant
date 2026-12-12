@@ -7,17 +7,31 @@ const mocks = vi.hoisted(() => ({
   createConnection: vi.fn(),
   issueCode: vi.fn(),
   recordNeonEvent: vi.fn(),
+  recordStrict: vi.fn(),
+  activeConnectionIds: vi.fn(),
+  endConnection: vi.fn(),
+  getConnection: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => ({ getUser: () => mocks.getUser(), listMemberships: (...a: unknown[]) => mocks.listMemberships(...a) }));
 vi.mock("@/lib/repositories/mcp", () => ({
-  mcpRepository: () => ({ getClient: mocks.getClient, createConnection: mocks.createConnection }),
+  mcpRepository: () => ({
+    getClient: mocks.getClient,
+    createConnection: mocks.createConnection,
+    activeConnectionIds: mocks.activeConnectionIds,
+    endConnection: mocks.endConnection,
+    getConnection: mocks.getConnection,
+  }),
 }));
 vi.mock("@/lib/mcp/oauth", async () => {
   const actual = await vi.importActual<typeof import("@/lib/mcp/oauth")>("@/lib/mcp/oauth");
   return { ...actual, issueCode: (...a: unknown[]) => mocks.issueCode(...a) };
 });
-vi.mock("@/lib/workspace/audit", () => ({ recordNeonEvent: (...a: unknown[]) => mocks.recordNeonEvent(...a), ipHashFor: () => "iphash" }));
+vi.mock("@/lib/workspace/audit", () => ({
+  recordNeonEvent: (...a: unknown[]) => mocks.recordNeonEvent(...a),
+  recordNeonEventOrThrow: (...a: unknown[]) => mocks.recordStrict(...a),
+  ipHashFor: () => "iphash",
+}));
 
 import { POST } from "./route";
 
@@ -52,6 +66,10 @@ beforeEach(() => {
   mocks.getClient.mockResolvedValue(client);
   mocks.createConnection.mockResolvedValue({ id: "conn-1" });
   mocks.issueCode.mockResolvedValue("the-code");
+  mocks.recordStrict.mockResolvedValue(undefined);
+  mocks.activeConnectionIds.mockResolvedValue(["conn-1"]);
+  mocks.endConnection.mockResolvedValue(true);
+  mocks.getConnection.mockImplementation(async (id: string) => ({ id, clientId: "client-1", userId: "user-1", workspaceId: "ws-1", locale: "en" }));
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -136,13 +154,16 @@ describe("POST /api/mcp/oauth/authorize", () => {
       codeChallenge: "chal",
       resource: `${ORIGIN}/api/mcp`,
     });
-    expect(mocks.recordNeonEvent).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.recordStrict).toHaveBeenCalledWith(expect.objectContaining({
       event: "ai_connection.created",
       workspaceId: "ws-1",
       actorType: "user",
       actorId: "user-1",
       payload: { client_name: "Claude" },
     }));
+    // The created event is written before the code is issued.
+    expect(mocks.recordStrict.mock.invocationCallOrder[0]).toBeLessThan(mocks.issueCode.mock.invocationCallOrder[0]);
+    expect(mocks.endConnection).not.toHaveBeenCalled();
     const url = new URL(res.headers.get("location")!);
     expect(url.searchParams.get("code")).toBe("the-code");
     expect(url.searchParams.get("state")).toBe("st8");
@@ -155,5 +176,28 @@ describe("POST /api/mcp/oauth/authorize", () => {
     await post({ ...rest, locale: "fr" });
     expect(mocks.createConnection).toHaveBeenCalledWith(expect.objectContaining({ locale: "en" }));
     expect(mocks.issueCode).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ resource: `${ORIGIN}/api/mcp` }));
+  });
+
+  it("issues no code when the created event cannot be recorded", async () => {
+    mocks.recordStrict.mockRejectedValue(new Error("db down"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const res = await post(valid);
+    expect(res.status).toBe(503);
+    expect(res.headers.get("location")).toBeNull();
+    expect(mocks.issueCode).not.toHaveBeenCalled();
+    log.mockRestore();
+  });
+
+  it("replaces the member's earlier connection to the same app and workspace, recording one revoked event", async () => {
+    mocks.activeConnectionIds.mockResolvedValue(["conn-old", "conn-1"]);
+    const res = await post(valid);
+    expect(res.status).toBe(303);
+    expect(mocks.activeConnectionIds).toHaveBeenCalledWith({ clientId: "client-1", userId: "user-1", workspaceId: "ws-1" });
+    expect(mocks.endConnection).toHaveBeenCalledTimes(1);
+    expect(mocks.endConnection).toHaveBeenCalledWith("conn-old", "replaced", "member");
+    expect(mocks.recordNeonEvent).toHaveBeenCalledWith(expect.objectContaining({
+      event: "ai_connection.revoked", entityId: "conn-old", actorId: "user-1",
+      payload: { by: "member", reason: "replaced", client_name: "Claude" },
+    }));
   });
 });

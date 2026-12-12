@@ -1,6 +1,6 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 
-import { authorizeMcpRequest } from "@/lib/mcp/authorize";
+import { authorizeMcpRequest, chargeToolCall } from "@/lib/mcp/authorize";
 import { mcpServerEnabled } from "@/lib/mcp/flag";
 import { json, noStore, notFound } from "@/lib/mcp/http";
 import { mcpAppOrigin } from "@/lib/mcp/origin";
@@ -30,13 +30,10 @@ export async function POST(req: Request): Promise<Response> {
   if (!auth.ok) {
     if (auth.status === 404) return notFound();
     if (auth.status === 401) return unauthorized(req);
-    if (auth.status === 429) {
-      return json({ error: auth.code }, 429, { ...noStore, "retry-after": String(auth.retryAfterSeconds ?? 60) });
-    }
     return json({ error: auth.code }, auth.status, noStore);
   }
 
-  // Read the body here so a JSON-RPC batch cannot spend one rate-limit unit on many tool calls.
+  // Read the body here: batches are refused, and only a tools/call message spends a rate-limit unit.
   let parsedBody: unknown;
   try {
     parsedBody = JSON.parse(await req.text());
@@ -44,6 +41,15 @@ export async function POST(req: Request): Promise<Response> {
     return rpcError(400, -32700, "Parse error");
   }
   if (Array.isArray(parsedBody)) return rpcError(400, -32600, "Batch requests are not supported");
+
+  // Only a tool call spends a read unit; initialize, tools/list and notifications are free.
+  const method = parsedBody && typeof parsedBody === "object" ? (parsedBody as { method?: unknown }).method : undefined;
+  if (method === "tools/call") {
+    const charge = await chargeToolCall(auth.connection.id);
+    if (!charge.allowed) {
+      return json({ error: "rate_limited" }, 429, { ...noStore, "retry-after": String(charge.retryAfterSeconds) });
+    }
+  }
 
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   const server = buildMcpServer(auth);

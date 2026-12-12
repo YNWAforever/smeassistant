@@ -14,7 +14,7 @@ import { AI_TOOL_READ_EVENT } from "@/lib/workspace/audit";
  * ending a connection) is one SQL statement.
  */
 export type McpLocale = "en" | "zh-HK" | "zh-TW";
-export type McpEndedReason = "disconnected" | "membership_lost" | "refresh_reuse";
+export type McpEndedReason = "disconnected" | "membership_lost" | "refresh_reuse" | "replaced";
 export type McpEndedBy = "owner" | "member" | "system";
 export type McpTokenKind = "access" | "refresh";
 
@@ -128,7 +128,11 @@ export function mcpRepository(pool?: Executor) {
       return rows[0] ? connectionFrom(rows[0]) : null;
     },
 
-    /** Active connections only, newest first. `userId` null lists every member's (for owners). */
+    /**
+     * Active connections that can still read, newest first: each holds an unrevoked, unexpired access or
+     * refresh token, or an unused, unexpired authorisation code (a sign-in still in progress). An active row
+     * whose tokens have all lapsed is not listed. `userId` null lists every member's (for owners).
+     */
     async listConnections(workspaceId: string, userId: string | null): Promise<McpConnectionView[]> {
       const { rows } = await db().query(
         `SELECT c.id, c.client_id, c.user_id, c.workspace_id, c.scope, c.locale, c.state, c.ended_reason, c.ended_by,
@@ -137,10 +141,24 @@ export function mcpRepository(pool?: Executor) {
            JOIN public.mcp_clients k ON k.id = c.client_id
            JOIN public.app_users u ON u.id = c.user_id
           WHERE c.workspace_id = $1 AND c.state = 'active' AND ($2::uuid IS NULL OR c.user_id = $2::uuid)
+            AND (EXISTS (SELECT 1 FROM public.mcp_tokens t
+                          WHERE t.connection_id = c.id AND t.revoked_at IS NULL AND t.expires_at > now())
+                 OR EXISTS (SELECT 1 FROM public.mcp_auth_codes a
+                             WHERE a.connection_id = c.id AND a.used_at IS NULL AND a.expires_at > now()))
           ORDER BY c.created_at DESC, c.id`,
         [workspaceId, userId],
       );
       return rows.map(r => ({ ...connectionFrom(r), clientName: r.client_name as string, userEmail: r.user_email as string }));
+    },
+
+    /** Ids of the active connections one member approved for one client and workspace. */
+    async activeConnectionIds(input: { clientId: string; userId: string; workspaceId: string }): Promise<string[]> {
+      const { rows } = await db().query(
+        `SELECT id FROM public.mcp_connections
+          WHERE client_id = $1 AND user_id = $2 AND workspace_id = $3 AND state = 'active'`,
+        [input.clientId, input.userId, input.workspaceId],
+      );
+      return rows.map(r => r.id as string);
     },
 
     /** Ends an active connection and deletes its codes and tokens. False when it was already ended or is unknown. */

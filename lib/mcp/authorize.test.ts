@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { Membership } from "@/lib/auth";
-import type { McpConnection, McpTokenRow } from "@/lib/repositories/mcp";
+import type { McpClient, McpConnection, McpTokenRow } from "@/lib/repositories/mcp";
 
-import { authorizeMcpRequest, recordToolRead, type McpAuthorizeDeps } from "./authorize";
+import { authorizeMcpRequest, chargeToolCall, recordToolRead, type McpAuthorizeDeps } from "./authorize";
 import { hashSecret } from "./oauth";
 
 vi.mock("@/lib/auth", () => ({ membershipForUser: vi.fn() }));
@@ -23,7 +23,7 @@ function setup(over: Partial<McpAuthorizeDeps> = {}) {
     getConnection: vi.fn(async () => connection),
     endConnection: vi.fn(async () => true),
     touchConnection: vi.fn(async () => undefined),
-    getClient: vi.fn(async () => null),
+    getClient: vi.fn(async (): Promise<McpClient | null> => ({ clientName: "Claude" }) as McpClient),
     upsertHourlyRead: vi.fn(async () => undefined),
   };
   const record = vi.fn(async () => undefined);
@@ -31,7 +31,6 @@ function setup(over: Partial<McpAuthorizeDeps> = {}) {
     enabled: () => true,
     repo,
     membershipForUser: vi.fn(async () => viewer),
-    consume: vi.fn(async () => ({ allowed: true, retryAfterSeconds: 0 })),
     record,
     ...over,
   };
@@ -78,7 +77,8 @@ describe("authorizeMcpRequest", () => {
     expect(repo.endConnection).toHaveBeenCalledWith("conn-1", "membership_lost", "system");
     expect(record).toHaveBeenCalledTimes(1);
     expect(record).toHaveBeenCalledWith(expect.objectContaining({
-      workspaceId: "w1", event: "ai_connection.revoked", payload: { by: "system", reason: "membership_lost" },
+      workspaceId: "w1", actorType: "system", actorId: "u1", event: "ai_connection.revoked", entityId: "conn-1",
+      payload: { by: "system", reason: "membership_lost", client_name: "Claude" },
     }));
     // A second request racing in finds the connection already ended: no second event.
     repo.endConnection.mockResolvedValueOnce(false);
@@ -92,17 +92,18 @@ describe("authorizeMcpRequest", () => {
     expect(repo.endConnection).not.toHaveBeenCalled();
   });
 
-  it("returns 429 with retryAfterSeconds over the limit, after the membership check", async () => {
-    const { deps } = setup({ consume: vi.fn(async () => ({ allowed: false, retryAfterSeconds: 42 })) });
-    expect(await authorizeMcpRequest(req("Bearer good"), deps)).toEqual({ ok: false, status: 429, code: "rate_limited", retryAfterSeconds: 42 });
-    const gone = setup({ membershipForUser: vi.fn(async () => null), consume: vi.fn() });
-    await authorizeMcpRequest(req("Bearer good"), gone.deps);
-    expect(gone.deps.consume).not.toHaveBeenCalled();
+});
+
+describe("chargeToolCall", () => {
+  it("spends one unit for the connection and passes the decision through", async () => {
+    const consume = vi.fn(async () => ({ allowed: true, retryAfterSeconds: 0 }));
+    expect(await chargeToolCall("conn-1", consume)).toEqual({ allowed: true });
+    expect(consume).toHaveBeenCalledWith("conn-1");
+    expect(await chargeToolCall("conn-1", async () => ({ allowed: false, retryAfterSeconds: 42 }))).toEqual({ allowed: false, retryAfterSeconds: 42 });
   });
 
   it("fails closed with the policy window when the limiter is unavailable", async () => {
-    const { deps } = setup({ consume: vi.fn(async () => { throw new Error("down"); }) });
-    expect(await authorizeMcpRequest(req("Bearer good"), deps)).toEqual({ ok: false, status: 429, code: "rate_limited", retryAfterSeconds: 3600 });
+    expect(await chargeToolCall("conn-1", async () => { throw new Error("down"); })).toEqual({ allowed: false, retryAfterSeconds: 3600 });
   });
 });
 

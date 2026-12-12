@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { McpCodeRow, McpConnection, McpTokenKind, McpTokenRow } from "@/lib/repositories/mcp";
 
 import {
   MCP_RESOURCE_PATH,
+  endConnectionAudited,
   exchangeCode,
   hashSecret,
   issueCode,
@@ -77,6 +78,11 @@ function fakeRepo(clock: { now: Date }) {
       for (const [h, k] of codes) if (k.connectionId === id) codes.delete(h);
       return true;
     },
+    async getClient(id) {
+      return id === "client-1"
+        ? { id, clientName: "Claude", redirectUris: [REDIRECT], registrationIpHash: null, createdAt: T0, lastUsedAt: null }
+        : null;
+    },
     async deleteExpired() {},
   };
   return { repo, tokens, codes, ended, connections };
@@ -84,7 +90,7 @@ function fakeRepo(clock: { now: Date }) {
 
 async function setup() {
   const clock = { now: T0 };
-  const fake = fakeRepo(clock);
+  const fake = { ...fakeRepo(clock), record: vi.fn(async () => undefined) };
   const code = await issueCode(fake.repo, { connectionId: "conn-1", redirectUri: REDIRECT, codeChallenge: CHALLENGE, resource: RESOURCE, now: T0 });
   const base = { code, clientId: "client-1", redirectUri: REDIRECT, codeVerifier: VERIFIER, now: T0 };
   return { clock, fake, code, base };
@@ -190,41 +196,78 @@ describe("refresh", () => {
 
   it("rotates, and the old token is then refused and ends the connection", async () => {
     const { fake, res } = await tokens();
-    const next = await refresh(fake.repo, { refreshToken: res.refresh_token, clientId: "client-1", now: T0 });
+    const next = await refresh(fake.repo, { refreshToken: res.refresh_token, clientId: "client-1", now: T0 }, fake.record);
     expect(next).toHaveProperty("refresh_token");
     if (!("refresh_token" in next)) throw new Error("expected tokens");
     expect(next.refresh_token).not.toBe(res.refresh_token);
     expect(fake.tokens.has(hashSecret(next.access_token))).toBe(true);
 
-    const replay = await refresh(fake.repo, { refreshToken: res.refresh_token, clientId: "client-1", now: T0 });
+    const replay = await refresh(fake.repo, { refreshToken: res.refresh_token, clientId: "client-1", now: T0 }, fake.record);
     expect(replay).toMatchObject({ error: "invalid_grant" });
     expect(fake.ended).toEqual([{ id: "conn-1", reason: "refresh_reuse", by: "system" }]);
+    expect(fake.record).toHaveBeenCalledTimes(1);
+    expect(fake.record).toHaveBeenCalledWith({
+      workspaceId: "w1", actorType: "system", actorId: "u1", event: "ai_connection.revoked", entityType: "mcp_connection",
+      entityId: "conn-1", locale: "en", payload: { by: "system", reason: "refresh_reuse", client_name: "Claude" },
+    });
+    // The connection is already ended: a second replay ends nothing and records nothing.
+    await refresh(fake.repo, { refreshToken: res.refresh_token, clientId: "client-1", now: T0 }, fake.record);
+    expect(fake.record).toHaveBeenCalledTimes(1);
   });
 
   it("two concurrent refreshes of one token give one success, one invalid_grant, and end the connection", async () => {
     const { fake, res } = await tokens();
     const input = { refreshToken: res.refresh_token, clientId: "client-1", now: T0 };
-    const results = await Promise.all([refresh(fake.repo, input), refresh(fake.repo, input)]);
+    const results = await Promise.all([refresh(fake.repo, input, fake.record), refresh(fake.repo, input, fake.record)]);
     expect(results.filter(r => "access_token" in r)).toHaveLength(1);
     expect(results.filter(r => "error" in r && r.error === "invalid_grant")).toHaveLength(1);
     expect(fake.ended).toEqual([{ id: "conn-1", reason: "refresh_reuse", by: "system" }]);
+    expect(fake.record).toHaveBeenCalledTimes(1);
   });
 
   it("refuses an unknown token, an expired token, an access token and a different client", async () => {
     const { clock, fake, res } = await tokens();
-    expect(await refresh(fake.repo, { refreshToken: "nope", clientId: "client-1", now: T0 })).toMatchObject({ error: "invalid_grant" });
-    expect(await refresh(fake.repo, { refreshToken: res.access_token, clientId: "client-1", now: T0 })).toMatchObject({ error: "invalid_grant" });
-    expect(await refresh(fake.repo, { refreshToken: res.refresh_token, clientId: "client-2", now: T0 })).toMatchObject({ error: "invalid_grant" });
+    expect(await refresh(fake.repo, { refreshToken: "nope", clientId: "client-1", now: T0 }, fake.record)).toMatchObject({ error: "invalid_grant" });
+    expect(await refresh(fake.repo, { refreshToken: res.access_token, clientId: "client-1", now: T0 }, fake.record)).toMatchObject({ error: "invalid_grant" });
+    expect(await refresh(fake.repo, { refreshToken: res.refresh_token, clientId: "client-2", now: T0 }, fake.record)).toMatchObject({ error: "invalid_grant" });
     expect(fake.ended).toHaveLength(0);
     clock.now = new Date(T0.getTime() + 31 * 86400_000);
-    expect(await refresh(fake.repo, { refreshToken: res.refresh_token, clientId: "client-1", now: clock.now })).toMatchObject({ error: "invalid_grant" });
+    expect(await refresh(fake.repo, { refreshToken: res.refresh_token, clientId: "client-1", now: clock.now }, fake.record)).toMatchObject({ error: "invalid_grant" });
     expect(fake.ended).toHaveLength(0);
   });
 
   it("does not let another client end a connection by replaying its token", async () => {
     const { fake, res } = await tokens();
-    await refresh(fake.repo, { refreshToken: res.refresh_token, clientId: "client-1", now: T0 });
-    expect(await refresh(fake.repo, { refreshToken: res.refresh_token, clientId: "client-2", now: T0 })).toMatchObject({ error: "invalid_grant" });
+    await refresh(fake.repo, { refreshToken: res.refresh_token, clientId: "client-1", now: T0 }, fake.record);
+    expect(await refresh(fake.repo, { refreshToken: res.refresh_token, clientId: "client-2", now: T0 }, fake.record)).toMatchObject({ error: "invalid_grant" });
     expect(fake.ended).toHaveLength(0);
+    expect(fake.record).not.toHaveBeenCalled();
+  });
+});
+
+describe("endConnectionAudited", () => {
+  it("records one revoked event with the member as actor when this call ended the connection", async () => {
+    const { fake } = await setup();
+    expect(await endConnectionAudited(fake.repo, fake.record, "conn-1", "disconnected", "member")).toBe(true);
+    expect(fake.record).toHaveBeenCalledWith(expect.objectContaining({
+      workspaceId: "w1", actorType: "user", actorId: "u1", payload: { by: "member", reason: "disconnected", client_name: "Claude" },
+    }));
+  });
+
+  it("records nothing when the connection was already ended", async () => {
+    const { fake } = await setup();
+    await endConnectionAudited(fake.repo, fake.record, "conn-1", "disconnected", "member");
+    expect(await endConnectionAudited(fake.repo, fake.record, "conn-1", "disconnected", "member")).toBe(false);
+    expect(fake.record).toHaveBeenCalledTimes(1);
+  });
+
+  it("still reports the end when the audit lookup fails", async () => {
+    const { fake } = await setup();
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const repo = { ...fake.repo, getClient: async () => { throw new Error("db down"); } };
+    expect(await endConnectionAudited(repo, fake.record, "conn-1", "replaced", "member")).toBe(true);
+    expect(fake.record).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith("[mcp] revoked event not recorded", { category: "mcp_revoked_audit_failed" });
+    log.mockRestore();
   });
 });

@@ -4,10 +4,10 @@ import { getUser, listMemberships } from "@/lib/auth";
 import { redirectWith, validateAuthorizeRequest } from "@/lib/mcp/authorize-request";
 import { mcpServerEnabled } from "@/lib/mcp/flag";
 import { notFound, noStore } from "@/lib/mcp/http";
-import { issueCode } from "@/lib/mcp/oauth";
+import { endConnectionAudited, issueCode } from "@/lib/mcp/oauth";
 import { mcpAppOrigin } from "@/lib/mcp/origin";
 import { mcpRepository, type McpLocale } from "@/lib/repositories/mcp";
-import { ipHashFor, recordNeonEvent } from "@/lib/workspace/audit";
+import { ipHashFor, recordNeonEvent, recordNeonEventOrThrow } from "@/lib/workspace/audit";
 
 export const runtime = "nodejs";
 
@@ -56,23 +56,35 @@ export async function POST(req: Request): Promise<Response> {
 
   const requested = form.get("locale") ?? "";
   const locale = LOCALES.find((l) => l === requested) ?? "en";
-  const connection = await repo.createConnection({ clientId: params.clientId, userId: user.id, workspaceId, locale });
-  const code = await issueCode(repo, {
-    connectionId: connection.id,
-    redirectUri: params.redirectUri,
-    codeChallenge: params.codeChallenge,
-    resource: params.resource,
-  });
-  await recordNeonEvent({
-    workspaceId,
-    actorType: "user",
-    actorId: user.id,
-    event: "ai_connection.created",
-    entityType: "mcp_connection",
-    entityId: connection.id,
-    locale,
-    ipHash: ipHashFor(req),
-    payload: { client_name: client?.clientName },
-  });
+  let code: string;
+  try {
+    const connection = await repo.createConnection({ clientId: params.clientId, userId: user.id, workspaceId, locale });
+    // Recorded before any code exists: if this write fails, nothing is issued.
+    await recordNeonEventOrThrow({
+      workspaceId,
+      actorType: "user",
+      actorId: user.id,
+      event: "ai_connection.created",
+      entityType: "mcp_connection",
+      entityId: connection.id,
+      locale,
+      ipHash: ipHashFor(req),
+      payload: { client_name: client?.clientName },
+    });
+    // Approving the same app for the same workspace again replaces the earlier connection.
+    const previous = await repo.activeConnectionIds({ clientId: params.clientId, userId: user.id, workspaceId });
+    for (const id of previous) {
+      if (id !== connection.id) await endConnectionAudited(repo, recordNeonEvent, id, "replaced", "member");
+    }
+    code = await issueCode(repo, {
+      connectionId: connection.id,
+      redirectUri: params.redirectUri,
+      codeChallenge: params.codeChallenge,
+      resource: params.resource,
+    });
+  } catch {
+    console.error("[mcp] authorization not completed", { category: "mcp_authorize_failed" });
+    return reply(503, "temporarily_unavailable");
+  }
   return seeOther(redirectWith(params.redirectUri, { code, state: params.state }));
 }

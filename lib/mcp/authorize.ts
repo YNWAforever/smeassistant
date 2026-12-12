@@ -10,25 +10,19 @@ import {
 import { recordNeonEvent } from "@/lib/workspace/audit";
 
 import { mcpServerEnabled } from "./flag";
-import { hashSecret } from "./oauth";
+import { endConnectionAudited, hashSecret } from "./oauth";
 
-/** Per-request check for MCP calls (spec §5.2): bearer token, active connection, fresh membership, rate limit. */
+/** Per-request check for MCP calls (spec §5.2): bearer token, active connection, fresh membership. Rate limiting is chargeToolCall. */
 export type McpToolName = "shop_summary" | "open_tasks" | "what_changed" | "weekly_brief" | "shop_facts";
 
 export type McpAuth =
   | { ok: true; connection: McpConnection; membership: Membership; locale: McpLocale }
-  | {
-      ok: false;
-      status: 401 | 403 | 404 | 429;
-      code: "invalid_token" | "membership_ended" | "not_found" | "rate_limited";
-      retryAfterSeconds?: number;
-    };
+  | { ok: false; status: 401 | 403 | 404; code: "invalid_token" | "membership_ended" | "not_found" };
 
 export type McpAuthorizeDeps = {
   enabled: () => boolean;
   repo: Pick<McpRepository, "findActiveToken" | "getConnection" | "endConnection" | "touchConnection" | "getClient" | "upsertHourlyRead">;
   membershipForUser: (userId: string, workspaceId: string) => Promise<Membership | null>;
-  consume: (connectionId: string) => Promise<RateLimitDecision>;
   record: typeof recordNeonEvent;
 };
 
@@ -36,14 +30,32 @@ const defaults = (): McpAuthorizeDeps => ({
   enabled: () => mcpServerEnabled(),
   repo: mcpRepository(),
   membershipForUser,
-  consume: connectionId =>
-    consumeRateLimit({
-      client: defaultRateLimitClient(),
-      bucketKey: rateLimitBucketKey("mcp_read", connectionId),
-      ...RATE_LIMITS.mcp_read,
-    }),
   record: recordNeonEvent,
 });
+
+const consumeRead = (connectionId: string): Promise<RateLimitDecision> =>
+  consumeRateLimit({
+    client: defaultRateLimitClient(),
+    bucketKey: rateLimitBucketKey("mcp_read", connectionId),
+    ...RATE_LIMITS.mcp_read,
+  });
+
+/**
+ * Spends one mcp_read unit for one tools/call message. Fails closed: an unavailable limiter is treated as
+ * over the limit, with the policy window as the wait.
+ */
+export async function chargeToolCall(
+  connectionId: string,
+  consume: (connectionId: string) => Promise<RateLimitDecision> = consumeRead,
+): Promise<{ allowed: true } | { allowed: false; retryAfterSeconds: number }> {
+  let decision: RateLimitDecision;
+  try {
+    decision = await consume(connectionId);
+  } catch {
+    return { allowed: false, retryAfterSeconds: RATE_LIMITS.mcp_read.windowSeconds };
+  }
+  return decision.allowed ? { allowed: true } : { allowed: false, retryAfterSeconds: decision.retryAfterSeconds };
+}
 
 const invalid = { ok: false, status: 401, code: "invalid_token" } as const;
 
@@ -66,27 +78,9 @@ export async function authorizeMcpRequest(req: Request, deps: McpAuthorizeDeps =
   // A database failure throws here on purpose: it must never read as "membership lost".
   const membership = await deps.membershipForUser(connection.userId, connection.workspaceId);
   if (!membership) {
-    if (await deps.repo.endConnection(connection.id, "membership_lost", "system")) {
-      await deps.record({
-        workspaceId: connection.workspaceId,
-        actorType: "system",
-        event: "ai_connection.revoked",
-        entityType: "mcp_connection",
-        entityId: connection.id,
-        payload: { by: "system", reason: "membership_lost" },
-      });
-    }
+    await endConnectionAudited(deps.repo, deps.record, connection.id, "membership_lost", "system");
     return { ok: false, status: 403, code: "membership_ended" };
   }
-
-  let decision: RateLimitDecision;
-  try {
-    decision = await deps.consume(connection.id);
-  } catch {
-    // Fail closed: an unavailable limiter is treated as over the limit.
-    decision = { allowed: false, retryAfterSeconds: RATE_LIMITS.mcp_read.windowSeconds };
-  }
-  if (!decision.allowed) return { ok: false, status: 429, code: "rate_limited", retryAfterSeconds: decision.retryAfterSeconds };
 
   return { ok: true, connection, membership, locale: connection.locale };
 }

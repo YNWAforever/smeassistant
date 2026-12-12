@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
-import type { McpRepository } from "@/lib/repositories/mcp";
+import type { McpEndedBy, McpEndedReason, McpRepository } from "@/lib/repositories/mcp";
+import type { AuditEventInput } from "@/lib/workspace/audit";
 
 /** OAuth core for the Kinnso MCP server: secrets, redirect checks, PKCE, code exchange and refresh rotation. No HTTP here. */
 export const MCP_RESOURCE_PATH = "/api/mcp";
@@ -20,8 +21,12 @@ export type OAuthRepository = Pick<
   | "findRevokedRefresh"
   | "rotateRefresh"
   | "endConnection"
+  | "getClient"
   | "deleteExpired"
 >;
+
+/** Audit writer (recordNeonEvent in production), injected so tests can assert what is recorded. */
+export type AuditRecorder = (input: AuditEventInput) => Promise<void>;
 
 export type TokenResult = {
   access_token: string;
@@ -90,6 +95,39 @@ export async function issueCode(
   return code;
 }
 
+/**
+ * Ends an active connection and, only when this call ended it, records one `ai_connection.revoked` event
+ * against the connection's workspace and member. A lookup or audit failure after the end is logged, never
+ * thrown: the connection is already ended and the caller's answer must not change.
+ */
+export async function endConnectionAudited(
+  repo: Pick<McpRepository, "endConnection" | "getConnection" | "getClient">,
+  record: AuditRecorder,
+  connectionId: string,
+  reason: McpEndedReason,
+  by: McpEndedBy,
+): Promise<boolean> {
+  if (!(await repo.endConnection(connectionId, reason, by))) return false;
+  try {
+    const connection = await repo.getConnection(connectionId);
+    if (!connection) return true;
+    const client = await repo.getClient(connection.clientId);
+    await record({
+      workspaceId: connection.workspaceId,
+      actorType: by === "system" ? "system" : "user",
+      actorId: connection.userId,
+      event: "ai_connection.revoked",
+      entityType: "mcp_connection",
+      entityId: connection.id,
+      locale: connection.locale,
+      payload: { by, reason, client_name: client?.clientName ?? "" },
+    });
+  } catch {
+    console.error("[mcp] revoked event not recorded", { category: "mcp_revoked_audit_failed" });
+  }
+  return true;
+}
+
 const grantError = (description: string): OAuthError => ({ error: "invalid_grant", error_description: description });
 
 async function mintTokens(repo: OAuthRepository, connectionId: string, now: Date): Promise<TokenResult> {
@@ -132,6 +170,7 @@ export async function exchangeCode(
 export async function refresh(
   repo: OAuthRepository,
   input: { refreshToken: string; clientId: string; now?: Date },
+  record: AuditRecorder,
 ): Promise<TokenResult | OAuthError> {
   const now = input.now ?? new Date();
   const oldHash = hashSecret(input.refreshToken);
@@ -141,7 +180,9 @@ export async function refresh(
   if (!active) {
     // An already-rotated token presented again is a replay: end that connection (only for the client it belongs to).
     const replayed = await repo.findRevokedRefresh(oldHash);
-    if (replayed && replayed.clientId === input.clientId) await repo.endConnection(replayed.connectionId, "refresh_reuse", "system");
+    if (replayed && replayed.clientId === input.clientId) {
+      await endConnectionAudited(repo, record, replayed.connectionId, "refresh_reuse", "system");
+    }
     return invalid;
   }
   if (active.clientId !== input.clientId) return invalid;
@@ -150,7 +191,7 @@ export async function refresh(
   const outcome = await repo.rotateRefresh(oldHash, hashSecret(next));
   if (outcome === "reused") {
     // Lost a race against another use of the same token: treat as replay.
-    await repo.endConnection(active.connectionId, "refresh_reuse", "system");
+    await endConnectionAudited(repo, record, active.connectionId, "refresh_reuse", "system");
     return invalid;
   }
   if (outcome === "missing") return invalid;

@@ -2,6 +2,8 @@ import { json, noStore, notFound, preflight } from "@/lib/mcp/http";
 import { mcpServerEnabled } from "@/lib/mcp/flag";
 import { exchangeCode, refresh } from "@/lib/mcp/oauth";
 import { mcpRepository } from "@/lib/repositories/mcp";
+import { enforceRateLimit, rateLimitedResponse, rateLimitUnavailableResponse } from "@/lib/security/rate-limit";
+import { recordNeonEvent } from "@/lib/workspace/audit";
 
 export const runtime = "nodejs";
 
@@ -12,6 +14,12 @@ export async function POST(req: Request): Promise<Response> {
   if (!mcpServerEnabled()) return notFound();
 
   const form = new URLSearchParams(await req.text());
+  const clientKey = form.get("client_id") ?? "";
+  // Keyed on client and source IP: several AI apps can share one egress address.
+  const decision = await enforceRateLimit({ req, scope: "mcp_token", identifiers: [clientKey], failClosed: true });
+  if (decision.unavailable) return rateLimitUnavailableResponse();
+  if (!decision.allowed) return rateLimitedResponse(decision.retryAfterSeconds);
+
   const get = (key: string) => form.get(key) ?? "";
   const grant = get("grant_type");
   const clientId = get("client_id");
@@ -29,7 +37,7 @@ export async function POST(req: Request): Promise<Response> {
   } else if (grant === "refresh_token") {
     const refreshToken = get("refresh_token");
     if (!refreshToken || !clientId) return bad("invalid_request", "refresh_token and client_id are required.");
-    result = await refresh(repo, { refreshToken, clientId });
+    result = await refresh(repo, { refreshToken, clientId }, recordNeonEvent);
   } else {
     return bad("unsupported_grant_type", "grant_type must be authorization_code or refresh_token.");
   }
