@@ -2,7 +2,7 @@ import type { PrototypeLocale } from "@/lib/copy";
 
 /**
  * Copy for the Kinnso MCP server: the consent page an AI app opens to connect
- * (later tasks add the Connected AIs section and the tool texts). en, zh-HK
+ * (later tasks add the Connected AIs section), and the read-only tools' labels. en, zh-HK
  * (Hong Kong workspace register) and zh-TW (Taiwan usage). Approval is 確認.
  */
 export interface McpCopy {
@@ -22,6 +22,45 @@ export interface McpCopy {
     noWorkspace: string;
     errorTitle: string;
     errorBody: string;
+  };
+  /** Labels and notes in the read-only tools' answers. "{x}" placeholders are filled by the tool. */
+  tools: {
+    sources: { scan: string; comparison: string; tasks: string; connections: string; settings: string };
+    noScan: string;
+    startScan: string;
+    links: { results: string; connections: string; tasks: string };
+    summary: {
+      lastScan: string;
+      scanAge: string;
+      stale: string;
+      coverage: string;
+      coverageLimitation: string;
+      score: string;
+      scoreWithheld: string;
+      scoreWithheldReason: string;
+      gap: string;
+      gapLimitation: string;
+      google: string;
+      instagram: string;
+      connected: string;
+      notConnected: string;
+      added: string;
+      notAdded: string;
+    };
+    tasks: { value: string; reasons: string; missing: string; none: string };
+    changed: {
+      comparison: string;
+      notComparableLimitation: string;
+      resolved: string;
+      regressed: string;
+      decayed: string;
+      decayedLimitation: string;
+      score: string;
+      scoreValue: string;
+      metricValue: string;
+      measurement: string;
+      attributedLimitation: string;
+    };
   };
 }
 
@@ -55,6 +94,49 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
       errorTitle: "This connection link can't be used",
       errorBody: "The link is incomplete or doesn't match the AI app. Go back to the AI app and start the connection again.",
     },
+    tools: {
+      sources: { scan: "Kinnso scan", comparison: "Kinnso scan comparison", tasks: "Kinnso tasks", connections: "Kinnso connections", settings: "Kinnso settings" },
+      noScan: "No scan yet for this location, so there is nothing to report. Start a scan to collect the shop's public evidence.",
+      startScan: "Start a scan",
+      links: { results: "Open Results in Kinnso", connections: "Open connections in Kinnso", tasks: "Open Tasks in Kinnso" },
+      summary: {
+        lastScan: "Last scan",
+        scanAge: "Days since the last scan",
+        stale: "This scan may be out of date. A new scan shows where the shop stands now.",
+        coverage: "Coverage",
+        coverageLimitation: "Sources that could not be checked lower coverage, not the score.",
+        score: "Visibility score",
+        scoreWithheld: "Withheld",
+        scoreWithheldReason: "Fewer than two of Google, Instagram and Search were measured, so no score is given.",
+        gap: "Not checked: {source}",
+        gapLimitation: "This lowers coverage, not the score.",
+        google: "Google Business Profile connection",
+        instagram: "Instagram account",
+        connected: "Connected",
+        notConnected: "Not connected",
+        added: "Added",
+        notAdded: "Not added",
+      },
+      tasks: {
+        value: "Priority: {priority} · Status: {state} · Effort: about {minutes} min",
+        reasons: "Why: {reasons}",
+        missing: "Still needed: {inputs}",
+        none: "No open tasks for this location.",
+      },
+      changed: {
+        comparison: "Comparison with the previous scan",
+        notComparableLimitation: "No change is reported when two scans cannot be compared fairly.",
+        resolved: "Findings resolved",
+        regressed: "Findings that got worse",
+        decayed: "Findings that aged",
+        decayedLimitation: "These change with time alone (for example, the newest review gets older); they are not a step back.",
+        score: "Visibility score change",
+        scoreValue: "{base} → {head} ({delta})",
+        metricValue: "{before} → {after} ({delta})",
+        measurement: "After a finished task: {metric}",
+        attributedLimitation: "Seen after the task was done. Other things may also have played a part.",
+      },
+    },
   },
   "zh-HK": {
     consent: {
@@ -85,6 +167,49 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
       errorTitle: "呢條連接連結用唔到",
       errorBody: "連結唔齊全，或者同 AI 應用程式對唔上。請返去 AI 應用程式，重新開始連接。",
     },
+    tools: {
+      sources: { scan: "Kinnso 掃描", comparison: "Kinnso 掃描比較", tasks: "Kinnso 待辦", connections: "Kinnso 連接", settings: "Kinnso 設定" },
+      noScan: "呢個地點未掃描過，所以未有嘢報告。開始掃描，收集間店嘅公開資料。",
+      startScan: "開始掃描",
+      links: { results: "喺 Kinnso 打開成效", connections: "喺 Kinnso 打開連接設定", tasks: "喺 Kinnso 打開待辦" },
+      summary: {
+        lastScan: "上次掃描",
+        scanAge: "距離上次掃描嘅日數",
+        stale: "呢次掃描可能已經過時。再掃一次就知舖頭而家嘅情況。",
+        coverage: "覆蓋率",
+        coverageLimitation: "檢查唔到嘅來源只會降低覆蓋率，唔會拉低分數。",
+        score: "能見度分數",
+        scoreWithheld: "暫不評分",
+        scoreWithheldReason: "Google、Instagram 同搜尋之中，查到嘅少過兩個，所以唔俾分。",
+        gap: "未能檢查：{source}",
+        gapLimitation: "呢個只會降低覆蓋率，唔會拉低分數。",
+        google: "Google 商家檔案連接",
+        instagram: "Instagram 帳戶",
+        connected: "已連接",
+        notConnected: "未連接",
+        added: "已加入",
+        notAdded: "未加入",
+      },
+      tasks: {
+        value: "優先次序：{priority} · 狀態：{state} · 需時：約 {minutes} 分鐘",
+        reasons: "原因：{reasons}",
+        missing: "仲欠：{inputs}",
+        none: "呢個地點暫時冇待辦事項。",
+      },
+      changed: {
+        comparison: "同上次掃描比較",
+        notComparableLimitation: "兩次掃描唔可以公平比較嘅時候，唔會報告任何變化。",
+        resolved: "已解決嘅問題",
+        regressed: "變差咗嘅問題",
+        decayed: "隨時間變舊嘅問題",
+        decayedLimitation: "呢啲單係因為時間過咗而變（例如最新嘅評論舊咗），唔算退步。",
+        score: "能見度分數變化",
+        scoreValue: "{base} → {head}（{delta}）",
+        metricValue: "{before} → {after}（{delta}）",
+        measurement: "完成待辦之後：{metric}",
+        attributedLimitation: "係完成待辦之後見到嘅，其他因素都可能有份。",
+      },
+    },
   },
   "zh-TW": {
     consent: {
@@ -114,6 +239,49 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
       noWorkspace: "你的帳號目前沒有可連接的店家。請先在 Kinnso OS 建立店家，再試一次。",
       errorTitle: "這個連接連結無法使用",
       errorBody: "連結不完整，或與 AI 應用程式不符。請回到 AI 應用程式，重新開始連接。",
+    },
+    tools: {
+      sources: { scan: "Kinnso 掃描", comparison: "Kinnso 掃描比較", tasks: "Kinnso 待辦", connections: "Kinnso 連結", settings: "Kinnso 設定" },
+      noScan: "這個據點還沒掃描過，所以還沒有資料可以報告。開始掃描，收集店家的公開資料。",
+      startScan: "開始掃描",
+      links: { results: "在 Kinnso 打開成效", connections: "在 Kinnso 打開連結設定", tasks: "在 Kinnso 打開待辦" },
+      summary: {
+        lastScan: "上次掃描",
+        scanAge: "距離上次掃描的天數",
+        stale: "這次掃描可能已經過時。再掃描一次就能知道店裡現在的狀況。",
+        coverage: "涵蓋率",
+        coverageLimitation: "無法檢查的來源只會降低涵蓋率，不會拉低分數。",
+        score: "能見度分數",
+        scoreWithheld: "暫不評分",
+        scoreWithheldReason: "Google、Instagram 與搜尋之中，測到的少於兩個，所以不給分數。",
+        gap: "沒能檢查：{source}",
+        gapLimitation: "這只會降低涵蓋率，不會拉低分數。",
+        google: "Google 商家檔案連結",
+        instagram: "Instagram 帳號",
+        connected: "已連結",
+        notConnected: "未連結",
+        added: "已加入",
+        notAdded: "未加入",
+      },
+      tasks: {
+        value: "優先順序：{priority} · 狀態：{state} · 所需時間：約 {minutes} 分鐘",
+        reasons: "原因：{reasons}",
+        missing: "還缺：{inputs}",
+        none: "這個據點目前沒有待辦事項。",
+      },
+      changed: {
+        comparison: "與上次掃描比較",
+        notComparableLimitation: "兩次掃描無法公平比較時，不會報告任何變化。",
+        resolved: "已解決的問題",
+        regressed: "變差的問題",
+        decayed: "隨時間變舊的問題",
+        decayedLimitation: "這些只是因為時間過去而改變（例如最新的評論變舊了），不算退步。",
+        score: "能見度分數變化",
+        scoreValue: "{base} → {head}（{delta}）",
+        metricValue: "{before} → {after}（{delta}）",
+        measurement: "完成待辦之後：{metric}",
+        attributedLimitation: "是在完成待辦之後看到的，其他因素也可能有影響。",
+      },
     },
   },
 };

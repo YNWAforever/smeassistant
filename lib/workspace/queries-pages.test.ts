@@ -400,6 +400,14 @@ describe("getInsights", () => {
     expect(comparable.ledger.resolved).toEqual(["gbp.rating_low"]);
   });
 
+  it("exposes the head diff's intersection modules only when the pair is comparable (§3.5.3)", async () => {
+    state.snapshots = [snapshotRow({ diff_id: "d1" })];
+    state.diffs.d1 = { id: "d1", comparable: false, incomparable_reason: "NO_SHARED_MEASURED_MODULE", composite_withheld_reason: null, intersection_modules: ["gbp"], composite_base: null, composite_head: null, composite_delta: null, resolved_findings: [], regressed_findings: [], decayed_findings: [] };
+    expect((await getInsights(ctx, "yik-yam")).headIntersectionModules).toEqual([]);
+    state.diffs.d1 = { ...state.diffs.d1, comparable: true, incomparable_reason: null };
+    expect((await getInsights(ctx, "yik-yam")).headIntersectionModules).toEqual(["gbp"]);
+  });
+
   it("shows the approved/exported work itself, not only scores and checks (P2.1 item 7)", async () => {
     state.deliveries = [
       { action_id: "a1", template_key: "review-response", title: { en: "Reply to reviews", "zh-HK": "回覆評論", "zh-TW": "回覆評論" }, version_no: 2, mode: "export", channel: null, delivered_at: "2026-09-05T00:00:00Z" },
