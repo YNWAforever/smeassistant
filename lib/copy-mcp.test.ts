@@ -26,4 +26,10 @@ describe("mcpCopy parity", () => {
     for (const word of ["post", "confirm", "copy", "settings", "scans"]) expect(never).toContain(word);
     for (const l of ["zh-HK", "zh-TW"] as const) expect(mcpCopy[l].consent.canRead).toHaveLength(5);
   });
+
+  it("tool titles are short labels in every locale, not descriptions", () => {
+    for (const l of ["en", "zh-HK", "zh-TW"] as const) {
+      for (const title of Object.values(mcpCopy[l].server.titles)) expect(title.length).toBeLessThanOrEqual(20);
+    }
+  });
 });
