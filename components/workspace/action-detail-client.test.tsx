@@ -810,8 +810,8 @@ describe("all generation paths preserve unsaved edits", () => {
     clientMocks.runAction.mockResolvedValue({ ok: false, status: 0, error: "network" });
     const generate = pageButton("Write a new draft");
     await act(async () => { fireEvent.click(generate); });
-    expect(generate).toBeDisabled();
-    expect(pageButton("Reload draft and run status")).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Write a new draft" })).toBeNull();
+    expect(pageButton("Check for a saved draft")).toBeEnabled();
     fireEvent.click(generate);
     expect(clientMocks.runAction).toHaveBeenCalledTimes(1);
   });
@@ -821,9 +821,27 @@ describe("all generation paths preserve unsaved edits", () => {
     clientMocks.runAction.mockResolvedValue({ ok: true, data: { runId: "pending-usage", state: "failed", error: "timeout", usagePending: true } });
     const generate = pageButton("Write a new draft");
     await act(async () => { fireEvent.click(generate); });
-    expect(generate).toBeDisabled();
-    expect(pageButton("Reload draft and run status")).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Write a new draft" })).toBeNull();
+    expect(pageButton("Check for a saved draft")).toBeEnabled();
     expect(String(toastMocks.error.mock.calls.at(-1)?.[0])).not.toContain("nothing was counted");
+  });
+  it("keeps a refused draft's reason on the page, not only in a toast (QA re-test, 2026-12-12)", async () => {
+    renderLive(element(draft()));
+    editSavedDraft();
+    clientMocks.runAction.mockResolvedValue({ ok: false, status: 409, error: "agent_unavailable" });
+    await act(async () => { fireEvent.click(pageButton("Write a new draft")); });
+    const alert = screen.getAllByRole("alert").find((node) => node.textContent?.includes("The last draft didn't finish."));
+    expect(alert?.textContent).toContain(String(toastMocks.error.mock.calls.at(-1)?.[0]));
+    expect(pageButton("Write a new draft")).toBeEnabled();
+  });
+  it("offers one way forward while a draft is unconfirmed: the check, without a second failure line", async () => {
+    renderLive(element(draft()));
+    editSavedDraft();
+    clientMocks.runAction.mockResolvedValue({ ok: true, data: { runId: "pending-usage", state: "failed", error: "timeout", usagePending: true } });
+    await act(async () => { fireEvent.click(pageButton("Write a new draft")); });
+    expect(screen.getByText("We couldn't confirm the last draft")).toBeInTheDocument();
+    expect(screen.queryByText(/The last draft didn't finish/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Write a new draft" })).toBeNull();
   });
   it("keeps an unsettled provider run blocked after a server reload", () => {
     const value = draft();
@@ -831,8 +849,8 @@ describe("all generation paths preserve unsaved edits", () => {
       created_at: "2026-10-17T08:00:00Z", finished_at: "2026-10-17T08:00:45Z", usage_pending: true }];
     renderLive(element(value));
     editSavedDraft();
-    expect(pageButton("Write a new draft")).toBeDisabled();
-    expect(pageButton("Reload draft and run status")).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Write a new draft" })).toBeNull();
+    expect(pageButton("Check for a saved draft")).toBeEnabled();
   });
 
   it("clears a fulfilled facts request after a definitive generation failure so retry does not ask again", async () => {
@@ -1134,7 +1152,7 @@ describe("the owner's applied assertion", () => {
     });
     // appliedOn is a pinned UTC ISO string from the repository; the component
     // formats it with the same helper every other date on this page uses.
-    expect(screen.getByText(/You marked this done on 13 Sept 2026 · not independently verified/)).toBeInTheDocument();
+    expect(screen.getByText(/You marked this done on 13 Sept 2026 · the next scan checks it/)).toBeInTheDocument();
     expect(screen.getByText(appliedCopy.retractHint)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: new RegExp(appliedCopy.markButton, "i") })).toBeNull();
     fireEvent.click(pageButton(new RegExp(appliedCopy.retract, "i")));
@@ -1764,7 +1782,7 @@ describe("export step and button read first_exported_at, not delivery_state (P4.
   it("exported then published: the export stays recorded and the button offers a repeat export", () => {
     const text = renderVersion({ delivery_state: "published", first_exported_at: "2026-10-04T02:00:00Z" });
     expect(text).toContain("Export recorded");
-    expect(text).toContain("Export again (not counted twice)");
+    expect(text).toContain("Download again (already counted)");
   });
 
   it("exporting a published version reads as exported", () => {
@@ -1776,13 +1794,13 @@ describe("export step and button read first_exported_at, not delivery_state (P4.
   it("published but never exported: the export step is still pending", () => {
     const text = renderVersion({ delivery_state: "published", first_exported_at: null });
     expect(text).not.toContain("Export recorded");
-    expect(text).not.toContain("Export again (not counted twice)");
+    expect(text).not.toContain("Download again (already counted)");
   });
 
   it("a deleted Google reply on an exported version still shows the export", () => {
     const text = renderVersion({ delivery_state: "exported", first_exported_at: "2026-10-04T02:00:00Z" });
     expect(text).toContain("Export recorded");
-    expect(text).toContain("Export again (not counted twice)");
+    expect(text).toContain("Download again (already counted)");
   });
 });
 

@@ -203,7 +203,7 @@ test("S2 incomplete facts: required review is asked for, invented operations are
   const rejected = await (await attempt).json();
   expect(rejected.versionId).toBeUndefined();
   expect(versionCount(environment, merchant)).toBe("0");
-  await expect(page.getByRole("alert").filter({ hasText: /Last generation failed/ })).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: /The last draft didn't finish/ })).toBeVisible();
   await expect(page.locator(".draft-editor-card").getByRole("button", { name: "Write a draft", exact: true })).toBeEnabled();
   const safe = "Thank you for your kind review. We appreciate you sharing your feedback.";
   const saved = await generate(page, merchant, safe, environment);
@@ -384,12 +384,13 @@ test("a lost generation response is reconciled by reading the saved draft instea
   });
   const button = page.locator(".draft-editor-card").getByRole("button", { name: "Write a draft", exact: true });
   await button.click();
-  await expect(page.getByText("The generation outcome is not confirmed", { exact: true })).toBeVisible();
-  await expect(button).toBeDisabled();
+  await expect(page.getByText("We couldn't confirm the last draft", { exact: true })).toBeVisible();
+  // One way forward while the outcome is unknown: the check, not another draft.
+  await expect(button).toHaveCount(0);
   await page.screenshot({ path: `${evidenceDir}/generation-readback-required.png`, fullPage: true });
   expect(versionCount(environment, merchant)).toBe("1");
   expect((await prompts(environment)).length).toBe(before + 1);
-  await page.getByRole("button", { name: "Reload draft and run status", exact: true }).click();
+  await page.getByRole("button", { name: "Check for a saved draft", exact: true }).click();
   await waitForHydration(page);
   await expect(page.locator("#draft-content")).toHaveValue("Thank you for your review. We appreciate your feedback.");
   expect((await prompts(environment)).length).toBe(before + 1);
