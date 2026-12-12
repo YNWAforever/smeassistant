@@ -47,8 +47,8 @@ const artifacts = vi.hoisted(() => ({
   assistantAeoQueries: vi.fn(async () => [] as string[]),
 }));
 vi.mock("@/lib/repositories/artifacts", () => ({ artifactRepository: () => artifacts }));
-const brandMock = vi.hoisted(() => ({ getBrand: vi.fn(async () => state.brand) }));
-vi.mock("@/lib/workspace/brand", () => ({ getBrand: brandMock.getBrand }));
+const brandMock = vi.hoisted(() => ({ getBrand: vi.fn(async () => state.brand), brandPrimaryClaim: vi.fn(async () => state.brand.approvedClaims[0] ?? null) }));
+vi.mock("@/lib/workspace/brand", () => ({ getBrand: brandMock.getBrand, brandPrimaryClaim: brandMock.brandPrimaryClaim }));
 const assetsMock = vi.hoisted(() => ({ get: vi.fn(async () => state.asset) }));
 vi.mock("@/lib/repositories/assets", () => ({ assetRepository: () => assetsMock }));
 const mailOutboxMock = vi.hoisted(() => ({ memberSwitches: vi.fn() }));
@@ -148,6 +148,7 @@ beforeEach(() => {
   repository.homeReviewCandidates.mockImplementation(async () => state.reviewCandidates);
   state.reviewCandidates = [];
   brandMock.getBrand.mockImplementation(async () => state.brand);
+  brandMock.brandPrimaryClaim.mockReset().mockImplementation(async () => state.brand.approvedClaims[0] ?? null);
   assetsMock.get.mockImplementation(async () => state.asset);
   mailOutboxMock.memberSwitches.mockResolvedValue(null);
   mailAvailabilityMock.mailAvailability.mockReturnValue({ open: true });
@@ -267,6 +268,26 @@ describe("listActions", () => {
     expect(result.counts.all).toBe(1);
     expect(repository.versions).not.toHaveBeenCalled();
     expect(repository.runs).not.toHaveBeenCalled();
+  });
+  it("reads the profile claim only when a task holds a claim, and counts a typed one as saved answers", async () => {
+    state.actions = [actionRow({ action_state: "recommended" })];
+    await listActions(ctx, {});
+    expect(brandMock.brandPrimaryClaim).not.toHaveBeenCalled();
+    state.brand.approvedClaims = ["Family-run since 1998"];
+    state.actions = [
+      actionRow({ id: "a1", template_key: "ig-bio", action_state: "ready", required_inputs: ["brand_voice", "approved_claim", "cta_link"], provided_inputs: { approved_claim: "Handmade noodles since 1998" } }),
+      actionRow({ id: "a2", template_key: "ig-bio", action_state: "ready", required_inputs: ["brand_voice", "approved_claim", "cta_link"], provided_inputs: { approved_claim: "Family-run since 1998" } }),
+    ];
+    const result = await listActions(ctx, {});
+    expect(brandMock.brandPrimaryClaim).toHaveBeenCalledTimes(1);
+    expect(result.actions.find(action => action.id === "a1")?.displayPhaseKey).toBe("answers_saved");
+    expect(result.actions.find(action => action.id === "a2")?.displayPhaseKey).not.toBe("answers_saved");
+  });
+  it("keeps the task list when the profile claim cannot be read, leaving the claim uncounted", async () => {
+    brandMock.brandPrimaryClaim.mockRejectedValue(new Error("db down"));
+    state.actions = [actionRow({ template_key: "ig-bio", action_state: "ready", required_inputs: ["approved_claim"], provided_inputs: { approved_claim: "Handmade noodles" } })];
+    const result = await listActions(ctx, {});
+    expect(result.actions[0]?.displayPhaseKey).not.toBe("answers_saved");
   });
   it("distinguishes an unavailable assigned member from an unassigned action (T-13)", async () => {
     const assigneeId = "00000000-0000-4000-8000-000000000002";

@@ -264,6 +264,16 @@ describe("buildActionOverview", () => {
       provided_inputs: { brand_voice: "warm", approved_claim: "Family-run since 1998", cta_link: "  " } }, EMPTY_CTX_FOR_ANSWERS);
     expect(claimOnly.displayPhaseKey).toBe("recommended");
   });
+
+  it("counts a typed approved claim only when it differs from the profile's claim", () => {
+    const bio = (approved_claim: string, brandApprovedClaim: string | null | undefined) => buildActionOverview(
+      { ...row, template_key: "ig-bio", action_state: "ready", required_inputs: ["brand_voice", "approved_claim", "cta_link"], provided_inputs: { brand_voice: "warm", approved_claim } },
+      { ...EMPTY_CTX_FOR_ANSWERS, brandApprovedClaim }).displayPhaseKey;
+    expect(bio("Handmade noodles since 1998", "Family-run since 1998")).toBe("answers_saved");
+    expect(bio("Handmade noodles since 1998", null)).toBe("answers_saved");
+    expect(bio("Family-run since 1998", " Family-run since 1998 ")).not.toBe("answers_saved");
+    expect(bio("Handmade noodles since 1998", undefined)).not.toBe("answers_saved");
+  });
 });
 
 const EMPTY_CTX_FOR_ANSWERS = { location: null, latestRun: null, latestVersion: null };
