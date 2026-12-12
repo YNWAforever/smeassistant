@@ -42,11 +42,14 @@ export async function weeklyBrief(auth: McpAuthOk, input: McpToolInput): Promise
     const seen = lastByTask.get(event.entity_id);
     if (!seen || at >= seen.at) lastByTask.set(event.entity_id, { at, done: event.event === DONE });
   }
+  // getActivity is newest-first and capped: a full page whose oldest row is still inside the window may have cut off more.
+  const oldest = events.length ? Date.parse(isoTimestamp(events[events.length - 1].created_at) ?? "") : NaN;
+  const truncated = events.length >= ACTIVITY_LIMIT && Number.isFinite(oldest) && oldest >= since;
   const completed = [...lastByTask.values()].filter((entry) => entry.done).length;
 
   const nowIso = now.toISOString();
   const facts: McpFact[] = [
-    { label: t.weekly.completed, value: String(completed), source: t.sources.activity, observed_at: nowIso, fact_type: "Observed" },
+    { label: t.weekly.completed, value: String(completed), source: t.sources.activity, observed_at: nowIso, fact_type: "Observed", ...(truncated ? { limitation: t.weekly.completedMayBeLow } : {}) },
     { label: t.weekly.drafts, value: String(brief.drafts), source: t.sources.tasks, observed_at: nowIso, fact_type: "Observed", limitation: t.weekly.draftsLimitation },
     brief.rescanCadenceDay === null
       ? { label: t.weekly.nextScan, value: t.weekly.notScheduled, source: t.sources.schedule, observed_at: nowIso, fact_type: "Unknown", limitation: t.weekly.notScheduledLimitation }

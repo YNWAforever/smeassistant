@@ -117,6 +117,14 @@ describe("weekly_brief", () => {
     expect(result.facts.find((f) => f.label === "Tasks marked done in the last 7 days")).toMatchObject({ value: "3", fact_type: "Observed", observed_at: NOW.toISOString() });
   });
 
+  it("flags the count as possibly low when 500 events came back and the oldest is still in the window", async () => {
+    const full = Array.from({ length: 500 }, (_, i) => event({ id: i, event: "version.approved", entity_id: `v${i}`, created_at: "2026-12-12 04:00:00+00" }));
+    pages.getActivity.mockResolvedValue(full);
+    expect(ok(await weeklyBrief(auth(), {})).facts.find((f) => f.label.startsWith("Tasks marked done"))!.limitation).toMatch(/may be low/);
+    pages.getActivity.mockResolvedValue([...full.slice(1), event({ id: 999, event: "version.approved", entity_id: "old", created_at: "2026-11-01 00:00:00+00" })]);
+    expect(ok(await weeklyBrief(auth(), {})).facts.find((f) => f.label.startsWith("Tasks marked done"))!.limitation).toBeUndefined();
+  });
+
   it("reports drafts waiting for confirmation from the Today brief", async () => {
     const fact = ok(await weeklyBrief(auth(), {})).facts.find((f) => f.label === "Drafts waiting for your confirmation")!;
     expect(fact).toMatchObject({ value: "2", fact_type: "Observed" });
@@ -178,11 +186,35 @@ describe("shop_facts", () => {
     const by = (label: string) => result.facts.find((f) => f.label === label)!;
     for (const [label, value] of [
       ["Brand voice", "Concise and professional"], ["Approved claims", "Family run since 1998"], ["Terms to avoid", "cheapest"],
-      ["Languages", "Hong Kong Chinese, English"], ["Opening hours", "11:00-22:00"], ["Booking link", "https://example.com/book"], ["seats", "40"],
+      ["Languages", "Hong Kong Chinese, English"], ["Opening hours", "11:00-22:00"], ["Booking link", "https://example.com/book"],
     ]) {
       expect(by(label)).toMatchObject({ value, source: "Shop profile · confirmed by the owner", observed_at: SAVED_ISO, fact_type: "Observed" });
       expect(by(label).untrusted_text).toBeUndefined();
     }
+  });
+
+  it("emits only owner-facing keys with copy labels: location_id and unknown internal keys never appear", async () => {
+    brandMod.getBrand.mockResolvedValue(brand({ facts: { opening_hours: "11:00-22:00", address: "2 Side St", location_id: "loc-1", seats: "40", internal_flag: "xyz" } }));
+    const result = ok(await shopFacts(auth(), {}));
+    const text = JSON.stringify(result);
+    for (const hidden of ["location_id", "internal_flag", "xyz", "seats", "40"]) expect(text).not.toContain(hidden);
+    expect(result.facts.find((f) => f.label === "Address in the shop profile")).toMatchObject({ value: "2 Side St", fact_type: "Observed" });
+  });
+
+  it("a workspace with several locations says the profile covers the whole business, on every brand fact only", async () => {
+    const result = ok(await shopFacts(auth(), {})); // context() has two locations
+    const profileFacts = result.facts.filter((f) => f.source === "Shop profile · confirmed by the owner");
+    expect(profileFacts.length).toBeGreaterThan(5);
+    for (const fact of profileFacts) expect(fact.limitation).toMatch(/whole business/);
+    expect(result.facts.find((f) => f.label === "Business name")!.limitation).toBeUndefined();
+  });
+
+  it("opening hours and booking tagged to another location are Unknown for this one", async () => {
+    brandMod.getBrand.mockResolvedValue(brand({ facts: { opening_hours: "11:00-22:00", booking_contact: "https://example.com/book", location_id: "loc-2" } }));
+    const result = ok(await shopFacts(auth(), {}));
+    for (const label of ["Opening hours", "Booking link"]) expect(result.facts.find((f) => f.label === label)).toMatchObject({ value: "Not in the shop profile", fact_type: "Unknown" });
+    brandMod.getBrand.mockResolvedValue(brand({ facts: { opening_hours: "11:00-22:00", location_id: "loc-1" } }));
+    expect(ok(await shopFacts(auth(), {})).facts.find((f) => f.label === "Opening hours")).toMatchObject({ value: "11:00-22:00", fact_type: "Observed" });
   });
 
   it("a missing booking link or opening hours is an Unknown fact", async () => {

@@ -50,6 +50,7 @@ export interface McpCopy {
     tasks: { value: string; reasons: string; missing: string; none: string };
     weekly: {
       completed: string;
+      completedMayBeLow: string;
       drafts: string;
       draftsLimitation: string;
       nextScan: string;
@@ -64,6 +65,8 @@ export interface McpCopy {
       location: string;
       district: string;
       address: string;
+      profileAddress: string;
+      wholeBusiness: string;
       voice: string;
       voices: { warm: string; professional: string; playful: string; direct: string };
       claims: string;
@@ -153,6 +156,7 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
       },
       weekly: {
         completed: "Tasks marked done in the last 7 days",
+        completedMayBeLow: "Only the latest 500 activity entries were read, so this count may be low.",
         drafts: "Drafts waiting for your confirmation",
         draftsLimitation: "Nothing is posted or copied until you confirm a draft in Kinnso.",
         nextScan: "Next scan",
@@ -167,6 +171,8 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
         location: "Location",
         district: "District",
         address: "Address",
+        profileAddress: "Address in the shop profile",
+        wholeBusiness: "The shop profile applies to the whole business, not just this location.",
         voice: "Brand voice",
         voices: { warm: "Warm, local and sincere", professional: "Concise and professional", playful: "Playful and energetic", direct: "Direct and matter-of-fact" },
         claims: "Approved claims",
@@ -254,6 +260,7 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
       },
       weekly: {
         completed: "過去 7 日標記為完成嘅待辦",
+        completedMayBeLow: "只讀取咗最新 500 項活動紀錄，所以呢個數字可能偏低。",
         drafts: "等緊你確認嘅草稿",
         draftsLimitation: "你喺 Kinnso 確認草稿之前，唔會發佈或者複製任何嘢。",
         nextScan: "下次掃描",
@@ -268,6 +275,8 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
         location: "地點",
         district: "地區",
         address: "地址",
+        profileAddress: "店舖資料入面嘅地址",
+        wholeBusiness: "店舖資料適用於成個業務，唔止呢個地點。",
         voice: "品牌語氣",
         voices: { warm: "親切、本地、真誠", professional: "簡潔、專業", playful: "活潑、有活力", direct: "直接、務實" },
         claims: "已確認嘅說法",
@@ -355,6 +364,7 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
       },
       weekly: {
         completed: "過去 7 天標記為完成的待辦",
+        completedMayBeLow: "只讀取了最新 500 筆活動紀錄，所以這個數字可能偏低。",
         drafts: "等待你確認的草稿",
         draftsLimitation: "你在 Kinnso 確認草稿之前，不會發布或複製任何內容。",
         nextScan: "下次掃描",
@@ -369,6 +379,8 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
         location: "據點",
         district: "地區",
         address: "地址",
+        profileAddress: "店家資料中的地址",
+        wholeBusiness: "店家資料適用於整個事業，不只這個據點。",
         voice: "品牌語氣",
         voices: { warm: "親切、在地、真誠", professional: "簡潔、專業", playful: "活潑、有活力", direct: "直接、務實" },
         claims: "已確認的說法",

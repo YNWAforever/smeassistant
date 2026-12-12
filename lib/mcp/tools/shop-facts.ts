@@ -7,6 +7,7 @@ import { dated, withDemo } from "./shared";
 
 const OPENING_HOURS_KEY = "opening_hours";
 const BOOKING_KEY = "booking_contact";
+const ADDRESS_KEY = "address";
 
 /** Spec: contact identifiers are never returned. Reuses the result guard's email/phone rules on one value. */
 function isContactIdentifier(value: string): boolean {
@@ -58,22 +59,27 @@ export async function shopFacts(auth: McpAuthOk, input: McpToolInput): Promise<M
     return value && isContactIdentifier(value) ? withheld(label) : profile(label, value ?? null);
   };
 
-  const labelled: Record<string, string> = { [OPENING_HOURS_KEY]: s.openingHours, [BOOKING_KEY]: s.bookingContact };
-  const savedFacts: McpFact[] = saved
-    ? Object.entries(brand.facts)
-      .filter(([key, value]) => key !== OPENING_HOURS_KEY && key !== BOOKING_KEY && value.trim())
-      .map(([key, value]) => (isContactIdentifier(value) ? withheld(labelled[key] ?? key) : profile(labelled[key] ?? key, value)))
-    : [];
+  // The profile is workspace-wide. An operating fact tagged to another location (facts.location_id,
+  // an internal key that is itself never output) does not describe this one.
+  const taggedElsewhere = saved && typeof brand.facts.location_id === "string" && brand.facts.location_id !== location.id;
+  const operating = (label: string, key: string): McpFact => (taggedElsewhere ? profile(label, null) : requiredFact(label, key));
 
-  const facts: McpFact[] = [
-    ...identity,
+  // Only owner-facing fact keys are emitted, each with a copy label; every other key (location_id,
+  // phone, saved FAQ answers, anything internal) is left out. A phone/email value is withheld, never shown.
+  const brandFacts: McpFact[] = [
     profile(s.voice, saved && brand.voiceConfigured ? s.voices[brand.voice] : null),
     profile(s.claims, list(brand.approvedClaims)),
     profile(s.terms, list(brand.prohibitedTerms)),
     profile(s.languages, saved && brand.languages.length ? brand.languages.map((language) => s.languageNames[language]).join(", ") : null),
-    requiredFact(s.openingHours, OPENING_HOURS_KEY),
-    requiredFact(s.bookingContact, BOOKING_KEY),
-    ...savedFacts,
+    operating(s.openingHours, OPENING_HOURS_KEY),
+    operating(s.bookingContact, BOOKING_KEY),
+    operating(s.profileAddress, ADDRESS_KEY),
   ];
+  const wholeBusiness = ctx.locations.length > 1;
+  const scoped = wholeBusiness
+    ? brandFacts.map((fact) => ({ ...fact, limitation: fact.limitation ? `${fact.limitation} ${s.wholeBusiness}` : s.wholeBusiness }))
+    : brandFacts;
+
+  const facts: McpFact[] = [...identity, ...scoped];
   return withDemo(ctx, { facts, links: [{ label: t.links.business, href: links.owner("business/profile") }] });
 }
