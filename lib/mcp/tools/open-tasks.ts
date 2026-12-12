@@ -6,7 +6,7 @@ import { listActions, loadSnapshotsForLocation } from "@/lib/workspace/queries-p
 
 import type { McpFact, McpToolResult } from "../facts";
 import { toolPrologue, type McpAuthOk, type McpToolInput } from "../scope";
-import { noScanResult, withDemo } from "./shared";
+import { dated, noScanResult, withDemo } from "./shared";
 
 export const OPEN_TASKS_LIMIT = 10;
 
@@ -35,13 +35,12 @@ export async function openTasks(auth: McpAuthOk, input: McpToolInput): Promise<M
     const reasons = task.priorityFactors.filter((factor) => factor.points > 0).map((factor) => resolveText(factor.label, locale)).filter(Boolean);
     if (reasons.length) parts.push(fill(t.tasks.reasons, { reasons: reasons.join(", ") }));
     if (task.missingInputs.length) parts.push(fill(t.tasks.missing, { inputs: task.missingInputs.map((key) => ws.inputs[key] ?? key).join(", ") }));
-    const observedAt = task.evidence.observedAt || task.createdAt || null;
     return {
       label: resolveText(task.title, locale),
       value: parts.join(" · "),
       source: t.sources.tasks,
-      observed_at: observedAt,
-      fact_type: observedAt ? "Recommended" : "Unknown",
+      // Postgres text or ISO in, ISO out; no usable date makes the fact Unknown.
+      ...dated(task.evidence.observedAt || task.createdAt, "Recommended"),
     };
   });
   return withDemo(ctx, {

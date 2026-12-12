@@ -1,4 +1,5 @@
 import { mcpCopy } from "@/lib/copy-mcp";
+import type { FactType } from "@/lib/domain";
 import type { McpLocale } from "@/lib/repositories/mcp";
 import type { WorkspaceContext } from "@/lib/workspace/queries";
 
@@ -32,4 +33,34 @@ export function scanDate(iso: string, timezone: string): string {
 
 export function signed(value: number): string {
   return value > 0 ? `+${value}` : String(value);
+}
+
+// Postgres `timestamptz::text`: "2026-12-01 04:00:00.123456+00" (space separator, microseconds,
+// an hour-only offset). Rewritten to ISO before parsing so the result never depends on how
+// lenient the runtime's Date parser is.
+const PG_TIMESTAMP = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)?$/;
+
+/**
+ * Any stored timestamp (Postgres text or ISO) as `Date#toISOString()`; null for null, empty or
+ * unparseable input. Every fact's `observed_at` goes through this (McpFact contract).
+ */
+export function isoTimestamp(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const text = value.trim();
+  const match = PG_TIMESTAMP.exec(text);
+  let candidate = text;
+  if (match) {
+    const [, date, time, fraction, offset] = match;
+    const ms = fraction ? `.${fraction.slice(0, 3).padEnd(3, "0")}` : "";
+    const zone = !offset || offset === "Z" ? "Z" : offset.length === 3 ? `${offset}:00` : offset.includes(":") ? offset : `${offset.slice(0, 3)}:${offset.slice(3)}`;
+    candidate = `${date}T${time.length === 5 ? `${time}:00` : time}${ms}${zone}`;
+  }
+  const parsed = Date.parse(candidate);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+}
+
+/** `observed_at` plus fact type: a fact with no usable date is Unknown, whatever it would otherwise be. */
+export function dated(value: string | null | undefined, factType: FactType): { observed_at: string | null; fact_type: FactType } {
+  const observed_at = isoTimestamp(value);
+  return { observed_at, fact_type: observed_at ? factType : "Unknown" };
 }

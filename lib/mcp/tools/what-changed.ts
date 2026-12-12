@@ -8,7 +8,7 @@ import { getInsights } from "@/lib/workspace/queries-pages";
 
 import type { McpFact, McpToolResult } from "../facts";
 import { toolPrologue, type McpAuthOk, type McpToolInput } from "../scope";
-import { noScanResult, signed, withDemo } from "./shared";
+import { dated, noScanResult, signed, withDemo } from "./shared";
 
 /** Recent task outcomes shown beside a comparable change. */
 export const MEASUREMENT_LIMIT = 5;
@@ -41,15 +41,15 @@ export async function whatChanged(auth: McpAuthOk, input: McpToolInput): Promise
   const head = model.series.at(-1) ?? null;
   if (!head) return withDemo(ctx, noScanResult(locale, links));
   const resultLinks = [{ label: t.links.results, href: links.owner("insights") }];
-  const comparison = { source: t.sources.comparison, observed_at: head.observedAt };
+  // Stored timestamps arrive as Postgres text; every observed_at is normalised to ISO (null → Unknown).
+  const comparison = (factType: McpFact["fact_type"]) => ({ source: t.sources.comparison, ...dated(head.observedAt, factType) });
 
   if (!model.ledgerComparable) {
     return withDemo(ctx, {
       facts: [{
         label: t.changed.comparison,
         value: comparisonReasonText(model.trend.reasonCode ?? head.incomparableReason ?? "NO_DIFF", locale),
-        ...comparison,
-        fact_type: "Unknown",
+        ...comparison("Unknown"),
         limitation: t.changed.notComparableLimitation,
       }],
       links: resultLinks,
@@ -57,14 +57,14 @@ export async function whatChanged(auth: McpAuthOk, input: McpToolInput): Promise
   }
 
   const facts: McpFact[] = [
-    { label: t.changed.resolved, value: String(model.ledger.resolved.length), ...comparison, fact_type: "Observed" },
-    { label: t.changed.regressed, value: String(model.ledger.regressed.length), ...comparison, fact_type: "Observed" },
-    { label: t.changed.decayed, value: String(model.ledger.decayed.length), ...comparison, fact_type: "Observed", limitation: t.changed.decayedLimitation },
+    { label: t.changed.resolved, value: String(model.ledger.resolved.length), ...comparison("Observed") },
+    { label: t.changed.regressed, value: String(model.ledger.regressed.length), ...comparison("Observed") },
+    { label: t.changed.decayed, value: String(model.ledger.decayed.length), ...comparison("Observed"), limitation: t.changed.decayedLimitation },
   ];
   const trend = model.trend;
   facts.push(trend.showScores && trend.base !== null && trend.head !== null && trend.delta !== null
-    ? { label: t.changed.score, value: fill(t.changed.scoreValue, { base: Math.round(trend.base), head: Math.round(trend.head), delta: signed(Math.round(trend.delta)) }), ...comparison, fact_type: "Observed" }
-    : { label: t.changed.score, value: comparisonReasonText(trend.reasonCode, locale), ...comparison, fact_type: "Unknown" });
+    ? { label: t.changed.score, value: fill(t.changed.scoreValue, { base: Math.round(trend.base), head: Math.round(trend.head), delta: signed(Math.round(trend.delta)) }), ...comparison("Observed") }
+    : { label: t.changed.score, value: comparisonReasonText(trend.reasonCode, locale), ...comparison("Unknown") });
 
   const intersection = new Set(model.headIntersectionModules ?? []);
   for (const card of model.metricCards) {
@@ -72,13 +72,15 @@ export async function whatChanged(auth: McpAuthOk, input: McpToolInput): Promise
     facts.push({
       label: metricLabel(card.metricKey, locale),
       value: fill(t.changed.metricValue, { before: formatMetricValue(card.metricKey, card.before, locale), after: formatMetricValue(card.metricKey, card.after, locale), delta: signed(card.delta) }),
-      ...comparison,
-      observed_at: card.observedAt,
-      fact_type: "Observed",
+      source: t.sources.comparison,
+      ...dated(card.observedAt, "Observed"),
     });
   }
 
-  const measurements = await workspaceReadRepository().measurements(ctx.workspace.id, undefined, MEASUREMENT_LIMIT, location.id);
+  const rows = await workspaceReadRepository().measurements(ctx.workspace.id, undefined, MEASUREMENT_LIMIT, location.id);
+  // The repository also keeps rows whose after-snapshot has no location. For MCP that must not
+  // reach another location (a manager's scope): drop any row whose action belongs elsewhere.
+  const measurements = rows.filter((row) => !row.action_location_id || row.action_location_id === location.id);
   for (const row of measurements) {
     const before = toNumber(row.before_value);
     const after = toNumber(row.after_value);
@@ -88,8 +90,9 @@ export async function whatChanged(auth: McpAuthOk, input: McpToolInput): Promise
       label: fill(t.changed.measurement, { metric: metricLabel(row.metric_key, locale) }),
       value: fill(t.changed.metricValue, { before: show(before), after: show(after), delta: delta === null ? "—" : signed(delta) }),
       source: t.sources.comparison,
-      observed_at: row.created_at,
-      fact_type: row.fact_type,
+      // The after-scan's observed time; created_at (when the outcome was recorded) only when the
+      // after-snapshot is gone, so the row has no scan time.
+      ...dated(row.after_observed_at ?? row.created_at, row.fact_type),
       ...(row.fact_type === "Attributed" ? { limitation: t.changed.attributedLimitation } : {}),
     });
   }

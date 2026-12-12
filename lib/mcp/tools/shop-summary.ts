@@ -8,7 +8,7 @@ import { resultsNextStep } from "@/lib/workspace/results-next-step";
 
 import type { McpFact, McpToolResult } from "../facts";
 import { toolPrologue, type McpAuthOk, type McpToolInput } from "../scope";
-import { noScanResult, percent, scanDate, withDemo } from "./shared";
+import { dated, isoTimestamp, noScanResult, percent, scanDate, withDemo } from "./shared";
 
 /**
  * `shop_summary` (spec §5.1): the Results page's head scan and next-step card as facts — scan date
@@ -31,19 +31,20 @@ export async function shopSummary(auth: McpAuthOk, input: McpToolInput): Promise
   const canRescanHere = canRescan({ tier: ctx.workspace.tier, role: ctx.membership.role, locationId: location.id, inScope: inLocationScope(ctx.membership, location.id) });
   const step = resultsNextStep({ observedAt: head.observedAt, moduleStates: model.headModuleStates, now, canRescanHere, tier: ctx.workspace.tier, role: ctx.membership.role, googleConnected });
 
-  const scan = { source: t.sources.scan, observed_at: head.observedAt };
+  // Stored timestamps arrive as Postgres text; every observed_at is normalised to ISO (null → Unknown).
+  const observed = isoTimestamp(head.observedAt);
+  const scan = (factType: McpFact["fact_type"]) => ({ source: t.sources.scan, ...dated(head.observedAt, factType) });
   const facts: McpFact[] = [
-    { label: t.summary.lastScan, value: scanDate(head.observedAt, ctx.workspace.timezone), ...scan, fact_type: "Observed" },
-    { label: t.summary.scanAge, value: String(step.ageDays), ...scan, fact_type: "Observed", ...(step.stale ? { limitation: t.summary.stale } : {}) },
-    { label: t.summary.coverage, value: percent(head.coverage), ...scan, fact_type: "Observed", limitation: t.summary.coverageLimitation },
+    { label: t.summary.lastScan, value: observed ? scanDate(observed, ctx.workspace.timezone) : "—", ...scan("Observed") },
+    { label: t.summary.scanAge, value: String(step.ageDays), ...scan("Observed"), ...(step.stale ? { limitation: t.summary.stale } : {}) },
+    { label: t.summary.coverage, value: percent(head.coverage), ...scan("Observed"), limitation: t.summary.coverageLimitation },
     head.score === null
-      ? { label: t.summary.score, value: t.summary.scoreWithheld, ...scan, fact_type: "Unknown", limitation: t.summary.scoreWithheldReason }
-      : { label: t.summary.score, value: `${Math.round(head.score)}/100`, ...scan, fact_type: "Observed" },
+      ? { label: t.summary.score, value: t.summary.scoreWithheld, ...scan("Unknown"), limitation: t.summary.scoreWithheldReason }
+      : { label: t.summary.score, value: `${Math.round(head.score)}/100`, ...scan("Observed") },
     ...step.gaps.map((gap): McpFact => ({
       label: fill(t.summary.gap, { source: next.sources[gap.source] }),
       value: next.fixes[gap.fix],
-      ...scan,
-      fact_type: "Recommended",
+      ...scan("Recommended"),
       limitation: t.summary.gapLimitation,
     })),
     // Read now, not at scan time: Results uses the same live answer for its fixes.

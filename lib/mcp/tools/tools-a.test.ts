@@ -28,6 +28,7 @@ import type { McpAuthOk } from "../scope";
 import { openTasks } from "./open-tasks";
 import { shopSummary } from "./shop-summary";
 import { whatChanged } from "./what-changed";
+import { isoTimestamp } from "./shared";
 
 // --- fixtures (shaped like lib/workspace/queries-pages.test.ts) -------------------------------
 
@@ -35,6 +36,7 @@ const PRIVATE = ["Chan Tai Man", "Slow service", "+852 2345 6789", "owner@exampl
 const ORIGIN = "https://kinnso.test";
 const NOW = new Date("2026-12-13T00:00:00Z");
 const OBSERVED = "2026-12-01T04:00:00Z";
+const OBSERVED_ISO = "2026-12-01T04:00:00.000Z"; // observed_at is always Date#toISOString()
 
 const owner: Membership = { workspaceId: "ws-1", workspaceSlug: "kam-man-house", userId: "u1", email: "owner@example.com", role: "owner", locationScope: null };
 
@@ -138,7 +140,7 @@ describe("shop_summary", () => {
     const result = ok(await shopSummary(auth(), {}));
     expect(pages.getInsights).toHaveBeenCalledWith(expect.objectContaining({ workspace: expect.objectContaining({ id: "ws-1" }) }), "yik-yam");
     const date = result.facts.find((f) => f.label === "Last scan")!;
-    expect(date).toMatchObject({ value: "2026-12-01", source: "Kinnso scan", observed_at: OBSERVED, fact_type: "Observed" });
+    expect(date).toMatchObject({ value: "2026-12-01", source: "Kinnso scan", observed_at: OBSERVED_ISO, fact_type: "Observed" });
     const age = result.facts.find((f) => f.label === "Days since the last scan")!;
     expect(age).toMatchObject({ value: "11", fact_type: "Observed" });
     expect(age.limitation).toBeUndefined();
@@ -153,7 +155,7 @@ describe("shop_summary", () => {
 
   it("reports coverage as an Observed percentage from the Kinnso scan", async () => {
     const coverage = ok(await shopSummary(auth(), {})).facts.find((f) => f.label === "Coverage")!;
-    expect(coverage).toMatchObject({ value: "25%", fact_type: "Observed", source: "Kinnso scan", observed_at: OBSERVED });
+    expect(coverage).toMatchObject({ value: "25%", fact_type: "Observed", source: "Kinnso scan", observed_at: OBSERVED_ISO });
   });
 
   it("reports a withheld score as Unknown with the reason, and a measured score as Observed", async () => {
@@ -211,7 +213,7 @@ describe("open_tasks", () => {
     expect(fact.value).toContain("about 10 min");
     expect(fact.value).toContain("Still needed: Brand voice");
     expect(fact.value).toMatch(/Why: /);
-    expect(fact).toMatchObject({ source: "Kinnso tasks", observed_at: OBSERVED, fact_type: "Recommended" });
+    expect(fact).toMatchObject({ source: "Kinnso tasks", observed_at: OBSERVED_ISO, fact_type: "Recommended" });
     expect(result.links).toContainEqual({ label: "Reply to recent reviews", href: `${ORIGIN}/en/owner/kam-man-house/actions/a1?location=yik-yam` });
     expect(result.links[0]).toEqual({ label: "Open Tasks in Kinnso", href: `${ORIGIN}/en/owner/kam-man-house/actions?location=yik-yam` });
   });
@@ -229,7 +231,7 @@ describe("what_changed", () => {
   it("not comparable: exactly one Unknown fact with the reason", async () => {
     pages.getInsights.mockResolvedValue(insights({ trend: buildTrendModel({ ...comparableDiff, comparable: false, incomparable_reason: "SCORING_VERSION_MISMATCH" }) }));
     const result = ok(await whatChanged(auth(), {}));
-    expect(result.facts).toEqual([expect.objectContaining({ fact_type: "Unknown", value: "Scoring version changed", observed_at: OBSERVED })]);
+    expect(result.facts).toEqual([expect.objectContaining({ fact_type: "Unknown", value: "Scoring version changed", observed_at: OBSERVED_ISO })]);
     expect(readRepo.measurements).not.toHaveBeenCalled();
   });
 
@@ -269,7 +271,7 @@ describe("what_changed", () => {
     expect(readRepo.measurements).toHaveBeenCalledWith("ws-1", undefined, 5, "loc-1");
     const outcomes = result.facts.filter((f) => f.label.startsWith("After a finished task"));
     expect(outcomes.map((f) => f.fact_type)).toEqual(["Attributed", "Observed"]);
-    expect(outcomes[0]).toMatchObject({ value: "40% → 60% (+20)", observed_at: "2026-12-02T00:00:00Z" });
+    expect(outcomes[0]).toMatchObject({ value: "40% → 60% (+20)", observed_at: "2026-12-02T00:00:00.000Z" });
     expect(outcomes[0].limitation).toMatch(/Other things may also have played a part/);
     expect(outcomes[1].value).toBe("12 → 3 (-9)");
     for (const locale of ["en", "zh-HK", "zh-TW"] as const) {
@@ -277,6 +279,83 @@ describe("what_changed", () => {
       expect(JSON.stringify(localized).toLowerCase()).not.toContain("caused");
       expect(JSON.stringify(localized)).not.toMatch(/導致|造成/);
     }
+  });
+});
+
+// --- timestamps --------------------------------------------------------------------------------
+
+const PG = "2026-12-01 04:00:00.123456+00"; // what `timestamptz::text` returns from the repositories
+const PG_ISO = "2026-12-01T04:00:00.123Z";
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+describe("isoTimestamp", () => {
+  it("normalises Postgres text and ISO to toISOString(); null or unparseable is null", () => {
+    expect(isoTimestamp(PG)).toBe(PG_ISO);
+    expect(isoTimestamp("2026-12-01 12:00:00+08")).toBe("2026-12-01T04:00:00.000Z");
+    expect(isoTimestamp("2026-12-01 09:30:00.5+05:30")).toBe("2026-12-01T04:00:00.500Z");
+    expect(isoTimestamp("2026-12-01T04:00:00Z")).toBe("2026-12-01T04:00:00.000Z");
+    expect(isoTimestamp(null)).toBeNull();
+    expect(isoTimestamp("")).toBeNull();
+    expect(isoTimestamp("not a date")).toBeNull();
+  });
+});
+
+function pgComparableInsights(): InsightsModel {
+  return insights({
+    series: [{ snapshotId: "snap-1", observedAt: PG, score: 62, coverage: 0.25, comparable: true, incomparableReason: null }],
+    trend: buildTrendModel(comparableDiff),
+    ledgerComparable: true,
+    ledger: { resolved: ["gbp.rating_low"], regressed: [], decayed: [] },
+    headIntersectionModules: ["gbp"],
+    metricCards: [{ metricKey: "gbp.rating", before: 4.1, after: 4.3, delta: 0.2, factType: "Observed", observedAt: PG }],
+  });
+}
+
+describe.each(Object.entries({ shop_summary: shopSummary, open_tasks: openTasks, what_changed: whatChanged }))("%s with Postgres-text timestamps", (_name, tool) => {
+  it("returns every observed_at as ISO and passes the private-field guard (no phone false positive)", async () => {
+    pages.getInsights.mockResolvedValue(pgComparableInsights());
+    pages.listActions.mockResolvedValue({ actions: [overview({ evidence: { factType: "Observed", source: "google_business", value: "", detail: { en: "", "zh-HK": "", "zh-TW": "" }, observedAt: PG } })], counts: {}, nextCursor: null, hasMore: false });
+    readRepo.measurements.mockResolvedValue([measurement({ created_at: "2026-12-02 01:02:03.654321+00", after_observed_at: PG, action_location_id: "loc-1" })]);
+    const result = ok(await tool(auth(), {}));
+    expect(result.facts.length).toBeGreaterThan(0);
+    for (const fact of result.facts) expect(fact.observed_at).toMatch(ISO_RE);
+    expect(result.facts.some((f) => f.observed_at === PG_ISO)).toBe(true);
+    expect(JSON.stringify(result)).not.toContain(".123456+00");
+    expect(() => assertNoPrivateFields(result, PRIVATE)).not.toThrow();
+  });
+});
+
+describe("timestamps that cannot be parsed", () => {
+  it("make the fact Unknown with a null observed_at", async () => {
+    pages.listActions.mockResolvedValue({ actions: [{ ...overview(), evidence: { ...overview().evidence, observedAt: "not a date" }, createdAt: "" }], counts: {}, nextCursor: null, hasMore: false });
+    const fact = ok(await openTasks(auth(), {})).facts[0];
+    expect(fact).toMatchObject({ observed_at: null, fact_type: "Unknown" });
+  });
+});
+
+describe("what_changed measurements", () => {
+  const comparableOnly = () => insights({ trend: buildTrendModel(comparableDiff), ledgerComparable: true, ledger: { resolved: [], regressed: [], decayed: [] }, headIntersectionModules: ["gbp"] });
+
+  it("drop rows whose action belongs to another location (manager scope), keep this location's and workspace-wide ones", async () => {
+    const manager: Membership = { ...owner, role: "manager", locationScope: ["loc-1"] };
+    pages.getInsights.mockResolvedValue(comparableOnly());
+    readRepo.measurements.mockResolvedValue([
+      measurement({ id: "mine", action_location_id: "loc-1", metric_key: "gbp.rating", before_value: 4, after_value: 4.5, delta: 0.5 }),
+      measurement({ id: "other", action_location_id: "loc-2", location_id: null, metric_key: "ig.days_since_last_post", before_value: 30, after_value: 2, delta: -28 }),
+      measurement({ id: "wide", action_location_id: null, location_id: null, metric_key: "aeo.ai_citation_count", before_value: 0, after_value: 1, delta: 1 }),
+    ]);
+    const outcomes = ok(await whatChanged(auth(manager), {})).facts.filter((f) => f.label.startsWith("After a finished task"));
+    expect(outcomes.map((f) => f.value)).toEqual(["4.0 → 4.5 (+0.5)", "0 → 1 (+1)"]);
+  });
+
+  it("date an outcome by the after-scan's observed time, falling back to created_at only without one", async () => {
+    pages.getInsights.mockResolvedValue(comparableOnly());
+    readRepo.measurements.mockResolvedValue([
+      measurement({ id: "with-scan", after_observed_at: "2026-11-28 08:00:00+00", created_at: "2026-12-02 00:00:00+00" }),
+      measurement({ id: "no-scan", after_observed_at: null, created_at: "2026-12-02 00:00:00+00" }),
+    ]);
+    const outcomes = ok(await whatChanged(auth(), {})).facts.filter((f) => f.label.startsWith("After a finished task"));
+    expect(outcomes.map((f) => f.observed_at)).toEqual(["2026-11-28T08:00:00.000Z", "2026-12-02T00:00:00.000Z"]);
   });
 });
 

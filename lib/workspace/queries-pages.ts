@@ -189,6 +189,10 @@ export interface MeasurementRow {
   created_at: string;
   /** The after-snapshot's location; NULL for a workspace-wide action. */
   location_id: string | null;
+  /** The measured action's own location (NULL = all locations). Optional so existing fixtures keep compiling. */
+  action_location_id?: string | null;
+  /** When the after-scan was observed (Postgres text); null when the snapshot is gone. Optional, as above. */
+  after_observed_at?: string | null;
 }
 
 /**
