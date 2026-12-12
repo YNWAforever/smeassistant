@@ -171,6 +171,38 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("MCP repository", () => {
     expect((await runtime.query("SELECT count(*)::int AS n FROM mcp_auth_codes")).rows[0].n).toBe(0);
   });
 
+  it("upsertHourlyRead keeps one ai_tool.read row per connection per hour, de-duplicating tools and locations", async () => {
+    const ws = await workspace("mcp-reads");
+    const uid = await user("r@example.test");
+    const connection = await connect(ws, uid);
+    const other = await connect(ws, uid);
+    const read = (tool: string, locationId: string | null, c = connection) =>
+      repo.upsertHourlyRead({ connectionId: c.id, workspaceId: ws, userId: uid, clientName: "Test AI", tool, locationId });
+    const rows = async (c = connection) =>
+      (await runtime.query("SELECT actor_type, entity_type, entity_id, payload FROM audit_events WHERE event='ai_tool.read' AND payload->>'connection_id'=$1", [c.id])).rows;
+
+    await read("open_tasks", null);
+    await read("shop_summary", "00000000-0000-0000-0000-0000000000a1");
+    await read("open_tasks", "00000000-0000-0000-0000-0000000000a1");
+    await read("shop_facts", "00000000-0000-0000-0000-0000000000a2");
+    await read("shop_facts", "00000000-0000-0000-0000-0000000000a2", other);
+
+    const mine = await rows();
+    expect(mine).toHaveLength(1);
+    expect(mine[0]).toMatchObject({ actor_type: "agent", entity_type: "mcp_connection", entity_id: connection.id });
+    expect(mine[0].payload.client_name).toBe("Test AI");
+    expect([...mine[0].payload.tools].sort()).toEqual(["open_tasks", "shop_facts", "shop_summary"]);
+    expect([...mine[0].payload.locations].sort()).toEqual(["00000000-0000-0000-0000-0000000000a1", "00000000-0000-0000-0000-0000000000a2"]);
+    expect(await rows(other)).toHaveLength(1);
+
+    // A row from an earlier hour is left alone and a new one starts.
+    await runtime.query("UPDATE audit_events SET created_at = created_at - interval '2 hours' WHERE event='ai_tool.read' AND payload->>'connection_id'=$1", [connection.id]);
+    await read("weekly_brief", null);
+    const after = await rows();
+    expect(after).toHaveLength(2);
+    expect(after.filter(r => r.payload.tools.includes("weekly_brief"))).toHaveLength(1);
+  });
+
   it("rejects an invalid locale at the database", async () => {
     const client = await repo.createClient({ clientName: "x", redirectUris: ["https://example.test/cb"], registrationIpHash: null });
     await expect(
