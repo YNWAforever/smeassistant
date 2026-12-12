@@ -40,7 +40,7 @@ F-01 was re-tested on production after #208. The other fixes were re-tested loca
 - **Inputs that aren't FAQ questions.** On "Sharpen the Instagram bio", **Approved claim** and **CTA link** were saved and used for the draft, then shown nowhere.
 - **FAQ tasks without scan questions.** The three fields fall back to "Owner fact 1–3", and the answers disappear the same way.
 
-**Fixed in #212 (318432ab):** "Your answers" now lists every answer the owner typed on the task under its field name, and **Edit answers** reopens the form with them. Values copied from the brand profile are left out. **Also save to shop profile** is offered where a profile field fits (opening hours, booking link). Not re-checked in a browser; covered by unit and page tests.
+**Fixed in #212 (318432ab):** "Your answers" now lists every answer the owner typed on the task under its field name, and **Edit answers** reopens the form with them. Values copied from the brand profile are left out. **Also save to shop profile** is offered where a profile field fits (opening hours, booking link). Covered by unit and page tests; see the production re-check below.
 
 ### Smaller notes · all fixed in #213
 
@@ -49,7 +49,22 @@ F-01 was re-tested on production after #208. The other fixes were re-tested loca
 - When a draft was refused (409, the AI budget still holding an earlier failed run), the task page showed no message: the click seemed to do nothing. The local stack caused this refusal, but any 409 there would look the same to an owner.
 - A confirmed task offers **Export again (not counted twice)** next to **Download text file**: two names for one action.
 
-**Fixed in #213 (90d97ed3):** an unconfirmed draft offers only **Check for a saved draft**, and a failed one says "The last draft didn't finish."; a refused draft keeps its reason on the page; the posted mark says "the next scan checks it" and **Undo this mark**; the repeat download reads **Download again (already counted)**. Not re-checked in a browser; the updated acceptance tests passed in CI.
+**Fixed in #213 (90d97ed3):** an unconfirmed draft offers only **Check for a saved draft**, and a failed one says "The last draft didn't finish."; a refused draft keeps its reason on the page; the posted mark says "the next scan checks it" and **Undo this mark**; the repeat download reads **Download again (already counted)**. The updated acceptance tests passed in CI; see the production re-check below.
+
+## Production re-check, 2026-12-12
+
+On production (deploy e7bafb5a, which includes #212 and #213), in the English UAT test workspace. Pages were only opened and read: nothing was saved, confirmed, copied or posted.
+
+| Check | Task | Result |
+|---|---|---|
+| Done mark wording (#213) | "Reply to unanswered Google reviews", "Local search brief" | Pass. "You marked this done on … · the next scan checks it", **Undo this mark**, and the hint "If you haven't done it yet, undo the mark. Activity keeps a note that it was undone." None of the old wording remains. |
+| Repeat download label (#213) | "Local search brief" (confirmed, downloaded) | Pass. **Download again (already counted)**. |
+| Saved answers (F-09, F-04) | "Add clear FAQ answers for search and AI" | Pass. "Your answers" lists the three saved answers with **Edit answers** and **Also save to shop profile**. |
+
+Not checked on production:
+
+- **#212's new case**, answers outside the FAQ questions (for example the Instagram bio's approved claim and link). The workspace has no open task with those fields; page tests cover it.
+- **#213's failed and refused draft states.** Showing them would mean making a real draft fail on production; unit and acceptance tests cover them.
 
 ## Test cases
 
