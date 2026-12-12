@@ -25,10 +25,10 @@ export interface McpCopy {
   };
   /** Labels and notes in the read-only tools' answers. "{x}" placeholders are filled by the tool. */
   tools: {
-    sources: { scan: string; comparison: string; tasks: string; connections: string; settings: string };
+    sources: { scan: string; comparison: string; tasks: string; connections: string; settings: string; activity: string; schedule: string; shopRecord: string; shopProfile: string };
     noScan: string;
     startScan: string;
-    links: { results: string; connections: string; tasks: string };
+    links: { results: string; connections: string; tasks: string; business: string };
     summary: {
       lastScan: string;
       scanAge: string;
@@ -48,6 +48,34 @@ export interface McpCopy {
       notAdded: string;
     };
     tasks: { value: string; reasons: string; missing: string; none: string };
+    weekly: {
+      completed: string;
+      drafts: string;
+      draftsLimitation: string;
+      nextScan: string;
+      nextScanValue: string;
+      notScheduled: string;
+      notScheduledLimitation: string;
+      nextStep: string;
+      noNextStep: string;
+    };
+    shop: {
+      businessName: string;
+      location: string;
+      district: string;
+      address: string;
+      voice: string;
+      voices: { warm: string; professional: string; playful: string; direct: string };
+      claims: string;
+      terms: string;
+      languages: string;
+      languageNames: { "zh-HK": string; "zh-TW": string; en: string };
+      openingHours: string;
+      bookingContact: string;
+      notInProfile: string;
+      contactWithheld: string;
+      contactWithheldLimitation: string;
+    };
     changed: {
       comparison: string;
       notComparableLimitation: string;
@@ -95,10 +123,10 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
       errorBody: "The link is incomplete or doesn't match the AI app. Go back to the AI app and start the connection again.",
     },
     tools: {
-      sources: { scan: "Kinnso scan", comparison: "Kinnso scan comparison", tasks: "Kinnso tasks", connections: "Kinnso connections", settings: "Kinnso settings" },
+      sources: { scan: "Kinnso scan", comparison: "Kinnso scan comparison", tasks: "Kinnso tasks", connections: "Kinnso connections", settings: "Kinnso settings", activity: "Kinnso activity log", schedule: "Kinnso scan schedule", shopRecord: "Kinnso shop record", shopProfile: "Shop profile · confirmed by the owner" },
       noScan: "No scan yet for this location, so there is nothing to report. Start a scan to collect the shop's public evidence.",
       startScan: "Start a scan",
-      links: { results: "Open Results in Kinnso", connections: "Open connections in Kinnso", tasks: "Open Tasks in Kinnso" },
+      links: { results: "Open Results in Kinnso", connections: "Open connections in Kinnso", tasks: "Open Tasks in Kinnso", business: "Open the shop profile in Kinnso" },
       summary: {
         lastScan: "Last scan",
         scanAge: "Days since the last scan",
@@ -122,6 +150,34 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
         reasons: "Why: {reasons}",
         missing: "Still needed: {inputs}",
         none: "No open tasks for this location.",
+      },
+      weekly: {
+        completed: "Tasks marked done in the last 7 days",
+        drafts: "Drafts waiting for your confirmation",
+        draftsLimitation: "Nothing is posted or copied until you confirm a draft in Kinnso.",
+        nextScan: "Next scan",
+        nextScanValue: "Monthly, around day {day} of the month",
+        notScheduled: "Not scheduled",
+        notScheduledLimitation: "No monthly scan is set up for this location, so no date is promised.",
+        nextStep: "Next step",
+        noNextStep: "No open tasks. Review your tasks in Kinnso.",
+      },
+      shop: {
+        businessName: "Business name",
+        location: "Location",
+        district: "District",
+        address: "Address",
+        voice: "Brand voice",
+        voices: { warm: "Warm, local and sincere", professional: "Concise and professional", playful: "Playful and energetic", direct: "Direct and matter-of-fact" },
+        claims: "Approved claims",
+        terms: "Terms to avoid",
+        languages: "Languages",
+        languageNames: { "zh-HK": "Hong Kong Chinese", "zh-TW": "Taiwan Chinese", en: "English" },
+        openingHours: "Opening hours",
+        bookingContact: "Booking link",
+        notInProfile: "Not in the shop profile",
+        contactWithheld: "Kept private: this is a phone number or email address",
+        contactWithheldLimitation: "Kinnso never shares contact details with AI apps. Open the shop profile to see it.",
       },
       changed: {
         comparison: "Comparison with the previous scan",
@@ -168,10 +224,10 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
       errorBody: "連結唔齊全，或者同 AI 應用程式對唔上。請返去 AI 應用程式，重新開始連接。",
     },
     tools: {
-      sources: { scan: "Kinnso 掃描", comparison: "Kinnso 掃描比較", tasks: "Kinnso 待辦", connections: "Kinnso 連接", settings: "Kinnso 設定" },
+      sources: { scan: "Kinnso 掃描", comparison: "Kinnso 掃描比較", tasks: "Kinnso 待辦", connections: "Kinnso 連接", settings: "Kinnso 設定", activity: "Kinnso 活動紀錄", schedule: "Kinnso 掃描排程", shopRecord: "Kinnso 店舖紀錄", shopProfile: "店舖資料 · 店主已確認" },
       noScan: "呢個地點未掃描過，所以未有嘢報告。開始掃描，收集間店嘅公開資料。",
       startScan: "開始掃描",
-      links: { results: "喺 Kinnso 打開成效", connections: "喺 Kinnso 打開連接設定", tasks: "喺 Kinnso 打開待辦" },
+      links: { results: "喺 Kinnso 打開成效", connections: "喺 Kinnso 打開連接設定", tasks: "喺 Kinnso 打開待辦", business: "喺 Kinnso 打開店舖資料" },
       summary: {
         lastScan: "上次掃描",
         scanAge: "距離上次掃描嘅日數",
@@ -195,6 +251,34 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
         reasons: "原因：{reasons}",
         missing: "仲欠：{inputs}",
         none: "呢個地點暫時冇待辦事項。",
+      },
+      weekly: {
+        completed: "過去 7 日標記為完成嘅待辦",
+        drafts: "等緊你確認嘅草稿",
+        draftsLimitation: "你喺 Kinnso 確認草稿之前，唔會發佈或者複製任何嘢。",
+        nextScan: "下次掃描",
+        nextScanValue: "每月一次，約喺每月 {day} 號",
+        notScheduled: "未有排程",
+        notScheduledLimitation: "呢個地點未設定每月掃描，所以唔會俾日期。",
+        nextStep: "下一步",
+        noNextStep: "暫時冇待辦事項。去 Kinnso 睇吓你嘅待辦。",
+      },
+      shop: {
+        businessName: "商號名稱",
+        location: "地點",
+        district: "地區",
+        address: "地址",
+        voice: "品牌語氣",
+        voices: { warm: "親切、本地、真誠", professional: "簡潔、專業", playful: "活潑、有活力", direct: "直接、務實" },
+        claims: "已確認嘅說法",
+        terms: "要避免嘅字眼",
+        languages: "語言",
+        languageNames: { "zh-HK": "香港中文", "zh-TW": "台灣中文", en: "英文" },
+        openingHours: "營業時間",
+        bookingContact: "預約連結",
+        notInProfile: "店舖資料入面未有",
+        contactWithheld: "已保密：呢個係電話號碼或者電郵地址",
+        contactWithheldLimitation: "Kinnso 唔會同 AI 應用程式分享聯絡資料。打開店舖資料就睇到。",
       },
       changed: {
         comparison: "同上次掃描比較",
@@ -241,10 +325,10 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
       errorBody: "連結不完整，或與 AI 應用程式不符。請回到 AI 應用程式，重新開始連接。",
     },
     tools: {
-      sources: { scan: "Kinnso 掃描", comparison: "Kinnso 掃描比較", tasks: "Kinnso 待辦", connections: "Kinnso 連結", settings: "Kinnso 設定" },
+      sources: { scan: "Kinnso 掃描", comparison: "Kinnso 掃描比較", tasks: "Kinnso 待辦", connections: "Kinnso 連結", settings: "Kinnso 設定", activity: "Kinnso 活動紀錄", schedule: "Kinnso 掃描排程", shopRecord: "Kinnso 店家紀錄", shopProfile: "店家資料 · 店主已確認" },
       noScan: "這個據點還沒掃描過，所以還沒有資料可以報告。開始掃描，收集店家的公開資料。",
       startScan: "開始掃描",
-      links: { results: "在 Kinnso 打開成效", connections: "在 Kinnso 打開連結設定", tasks: "在 Kinnso 打開待辦" },
+      links: { results: "在 Kinnso 打開成效", connections: "在 Kinnso 打開連結設定", tasks: "在 Kinnso 打開待辦", business: "在 Kinnso 打開店家資料" },
       summary: {
         lastScan: "上次掃描",
         scanAge: "距離上次掃描的天數",
@@ -268,6 +352,34 @@ export const mcpCopy: Record<PrototypeLocale, McpCopy> = {
         reasons: "原因：{reasons}",
         missing: "還缺：{inputs}",
         none: "這個據點目前沒有待辦事項。",
+      },
+      weekly: {
+        completed: "過去 7 天標記為完成的待辦",
+        drafts: "等待你確認的草稿",
+        draftsLimitation: "你在 Kinnso 確認草稿之前，不會發布或複製任何內容。",
+        nextScan: "下次掃描",
+        nextScanValue: "每月一次，約在每月 {day} 號",
+        notScheduled: "尚未排程",
+        notScheduledLimitation: "這個據點尚未設定每月掃描，所以不提供日期。",
+        nextStep: "下一步",
+        noNextStep: "目前沒有待辦事項。到 Kinnso 看看你的待辦。",
+      },
+      shop: {
+        businessName: "店名",
+        location: "據點",
+        district: "地區",
+        address: "地址",
+        voice: "品牌語氣",
+        voices: { warm: "親切、在地、真誠", professional: "簡潔、專業", playful: "活潑、有活力", direct: "直接、務實" },
+        claims: "已確認的說法",
+        terms: "要避免的用語",
+        languages: "語言",
+        languageNames: { "zh-HK": "香港中文", "zh-TW": "台灣中文", en: "英文" },
+        openingHours: "營業時間",
+        bookingContact: "預約連結",
+        notInProfile: "店家資料中沒有",
+        contactWithheld: "已保密：這是電話號碼或電子郵件地址",
+        contactWithheldLimitation: "Kinnso 不會與 AI 應用程式分享聯絡資料。打開店家資料即可查看。",
       },
       changed: {
         comparison: "與上次掃描比較",
