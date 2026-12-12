@@ -64,7 +64,7 @@ export type OffersCopy = {
     /** Appended to the disclosure when the usage read failed: never imply the allowance is unlimited. */
     usageUnavailable: string;
   };
-  stale: { offer_changed: string; offer_expired: string; offer_inactive: string };
+  stale: { offer_unavailable: string; offer_changed: string; offer_expired: string; offer_inactive: string };
   card: { heading: string; viewOffers: string };
 };
 
@@ -421,6 +421,7 @@ export const workspaceEn: WorkspaceCopy = {
       usageUnavailable: " This month's usage could not be checked right now; each draft you export still counts.",
     },
     stale: {
+      offer_unavailable: "The current offer is unavailable. Check your access or reload before approving or exporting this draft.",
       offer_changed: "The offer changed after this draft was written. Generate a new draft from the current offer.",
       offer_expired: "This offer has ended. Extend its dates and confirm it again to use it.",
       offer_inactive: "This offer is not confirmed or has been archived.",
@@ -768,7 +769,7 @@ export const workspaceZhHK: WorkspaceCopy = {
       checkingUsage: "正在查看本月用量",
       usageUnavailable: "暫時未能查看本月用量；每份匯出的草稿仍會計算。",
     },
-    stale: { offer_changed: "優惠在這份草稿撰寫後已更改。請按目前的優惠重新生成草稿。", offer_expired: "此優惠已結束。請延長日期並重新確認後才可使用。", offer_inactive: "此優惠尚未確認或已封存。" },
+    stale: { offer_unavailable: "暫時無法查看目前的優惠。請先檢查權限或重新載入，再確認或匯出草稿。", offer_changed: "優惠在這份草稿撰寫後已更改。請按目前的優惠重新生成草稿。", offer_expired: "此優惠已結束。請延長日期並重新確認後才可使用。", offer_inactive: "此優惠尚未確認或已封存。" },
     card: { heading: "這份草稿所依據的優惠", viewOffers: "前往優惠" },
   },
   templates: {
@@ -1093,7 +1094,7 @@ export const workspaceZhTW: WorkspaceCopy = {
       checkingUsage: "正在查看本月用量",
       usageUnavailable: "目前無法查看本月用量；每份匯出的草稿仍會計算。",
     },
-    stale: { offer_changed: "優惠在這份草稿撰寫後已變更。請依目前的優惠重新產生草稿。", offer_expired: "此優惠已結束。請延長日期並重新確認後才能使用。", offer_inactive: "此優惠尚未確認或已封存。" },
+    stale: { offer_unavailable: "目前無法查看這項優惠。請先確認存取權限或重新載入，再核准或匯出草稿。", offer_changed: "優惠在這份草稿撰寫後已變更。請依目前的優惠重新產生草稿。", offer_expired: "此優惠已結束。請延長日期並重新確認後才能使用。", offer_inactive: "此優惠尚未確認或已封存。" },
     card: { heading: "這份草稿所依據的優惠", viewOffers: "前往優惠" },
   },
   templates: {

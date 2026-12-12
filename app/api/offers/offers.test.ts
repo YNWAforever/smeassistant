@@ -11,7 +11,9 @@ const mocks = vi.hoisted(() => ({
   authorizeWorkspaceRequest: vi.fn(),
   enforceRateLimit: vi.fn(),
   recordNeonEvent: vi.fn(),
+  client: {},
   offers: {
+    lock: vi.fn(), lockAccess: vi.fn(),
     scope: vi.fn(),
     update: vi.fn(),
     confirm: vi.fn(),
@@ -28,6 +30,7 @@ vi.mock("@/lib/auth", async (original) => ({
   ...(await original<typeof import("@/lib/auth")>()),
   authorizeWorkspaceRequest: (...args: unknown[]) => mocks.authorizeWorkspaceRequest(...args),
 }));
+vi.mock("@/lib/db/transaction", () => ({ withTransaction: (run: (client: object) => unknown) => run(mocks.client) }));
 vi.mock("@/lib/repositories/offers", () => ({ offerRepository: () => mocks.offers }));
 vi.mock("@/lib/repositories/artifacts", async (original) => ({
   ...(await original<typeof import("@/lib/repositories/artifacts")>()),
@@ -93,7 +96,9 @@ beforeEach(() => {
   vi.stubEnv("OFFER_PROMOTIONS_ENABLED", "true");
   mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("owner"));
   mocks.enforceRateLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 1 });
-  mocks.offers.scope.mockResolvedValue({ offerId: OFFER_ID, workspaceId: WORKSPACE_ID, locationId: L1 });
+  mocks.offers.scope.mockResolvedValue({ offerId: OFFER_ID, workspaceId: WORKSPACE_ID, locationId: L1, revision: 3 });
+  mocks.offers.lock.mockResolvedValue(offer());
+  mocks.offers.lockAccess.mockResolvedValue({ role: "owner", locationScope: null });
   mocks.offers.update.mockResolvedValue({ kind: "updated", offer: offer({ revision: 3 }), changed: ["title"], cancelledActions: 0 });
   mocks.offers.confirm.mockResolvedValue({ kind: "confirmed", revision: 3 });
   mocks.offers.archive.mockResolvedValue({ kind: "archived", cancelledActions: 2 });
@@ -165,13 +170,35 @@ describe("flag, ids and authorization (all three handlers)", () => {
   });
 
   it("refuses any manager a workspace-wide offer", async () => {
-    mocks.offers.scope.mockResolvedValue({ offerId: OFFER_ID, workspaceId: WORKSPACE_ID, locationId: null });
+    mocks.offers.scope.mockResolvedValue({ offerId: OFFER_ID, workspaceId: WORKSPACE_ID, locationId: null, revision: 3 });
+    mocks.offers.lock.mockResolvedValue(offer({ locationId: null }));
     mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", null));
     expect((await patch({ ...patchBody, location_id: null })).status).toBe(403);
     expect((await confirm({ expected_revision: 1 })).status).toBe(403);
     expect((await archive()).status).toBe(403);
     mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("owner"));
     expect((await archive()).status).toBe(200);
+  });
+
+  it.each([{ locationId: L2 }, { locationId: null }, { revision: 4 }])("rejects drift at lock time for all writes %o", async change => {
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", [L1]));
+    mocks.offers.lock.mockResolvedValue(offer(change));
+    for (const response of [await archive(), await patch(patchBody), await confirm({ expected_revision: 4 })]) {
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: "offer_revision_changed" });
+    }
+    expect(mocks.offers.archive).not.toHaveBeenCalled();
+    expect(mocks.offers.update).not.toHaveBeenCalled();
+    expect(mocks.offers.confirm).not.toHaveBeenCalled();
+  });
+
+  it("rechecks membership and both edit locations under lock", async () => {
+    mocks.offers.lockAccess.mockResolvedValue({ role: "manager", locationScope: [L1] });
+    expect((await patch({ ...patchBody, location_id: L2 })).status).toBe(403);
+    mocks.offers.lockAccess.mockResolvedValue(null);
+    expect((await archive()).status).toBe(403);
+    expect(mocks.offers.archive).not.toHaveBeenCalled();
+    expect(mocks.offers.update).not.toHaveBeenCalled();
   });
 
   it("answers 429 from the rate limiter before any write", async () => {

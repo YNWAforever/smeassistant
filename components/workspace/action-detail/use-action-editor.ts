@@ -175,7 +175,11 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
   const offersCopy = copy[locale].workspace.offers
   // Judged against the selected version's recorded revision: approve and export act on that row,
   // and the server checks that row's revision (an older approved version can be stale while the latest is not).
-  const offerStale: OfferStaleKind | null = offerRefusal ?? (offer ? offerStaleKind(offer, { hasVersion: versions.length > 0, recordedRevision: selectedVersion ? selectedVersion.offerRevision : latestVersionOfferRevision }) : null)
+  // The live offer can become inaccessible after a move. Keep the old action
+  // readable without offering approval or export of an unverified version.
+  const offerStale: OfferStaleKind | "offer_unavailable" | null = offerRefusal ?? (offer
+    ? offerStaleKind(offer, { hasVersion: versions.length > 0, recordedRevision: selectedVersion ? selectedVersion.offerRevision : latestVersionOfferRevision })
+    : detail.offerId && versions.length ? "offer_unavailable" : null)
   const approval = selectedVersion?.approval_state ?? null
   const delivery = selectedVersion?.delivery_state ?? "not_requested"
   // P4.6: delivery_state can read publishing/published/cancelled now, and an

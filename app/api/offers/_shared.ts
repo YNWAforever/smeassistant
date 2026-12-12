@@ -51,6 +51,7 @@ const UNPROCESSABLE: ReadonlySet<OfferErrorCode> = new Set(["offer_incomplete", 
  * row deleted mid-request is 404; the rest are state conflicts (409).
  */
 export function offerErrorResponse(error: OfferError): Response {
+  if (error.code === "forbidden") return json({ error: error.code }, 403);
   if (error.code === "offer_not_found") return json({ error: error.code }, 404);
   return json({ error: error.code }, UNPROCESSABLE.has(error.code) ? 422 : 409);
 }
