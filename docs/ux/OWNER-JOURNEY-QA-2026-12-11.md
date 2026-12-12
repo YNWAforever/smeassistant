@@ -66,6 +66,26 @@ Not checked on production:
 - **#212's new case**, answers outside the FAQ questions (for example the Instagram bio's approved claim and link). The workspace has no open task with those fields; page tests cover it.
 - **#213's failed and refused draft states.** Showing them would mean making a real draft fail on production; unit and acceptance tests cover them.
 
+## Production re-check of the open items, 2026-12-12
+
+On production (deploy 3a24d6b2, which includes #212 to #217), in the English UAT test workspace. One test task was created and answered ("Fix the website basics", approved claim "UAT test shop, open since 2020"); nothing was confirmed, copied or exported.
+
+| Check | Result | What was seen |
+|---|---|---|
+| F-03 Kinnso markdown | Pass | A Kinnso answer shows as a real list (four items) with seven bold phrases. No raw `**`, `#` or backticks. |
+| F-06 Results next step | **Partial** · fixed on `fix/results-google-connected` | The card shows the scan date and age, **See the Growth plan** (lite tier), what couldn't be checked and **Open connections**. But it said "Connect Google so the next scan can read your profile" while Google shows **Connected**: the scan (16 Oct) ran before Google was connected (20 Oct). |
+| F-07 Old evidence flagged | Pass | Results: "This scan may be out of date · Last scan: 16 Oct 2026 (8 weeks ago)". Today: "Based on the scan from 16 Oct 2026 (8 weeks ago). Check Results". |
+| Typed answer status (#212, #216, #217) | **Not reachable** | The draft run came back asking for more facts, so the task card correctly says **Needs details**. "Answers saved" only shows when answers are saved and no draft has started or finished, which this flow doesn't produce. Unit and page tests cover it. |
+| Failed or refused draft (#213) | **Not checked** | It would mean making a real draft fail on production. Unit and acceptance tests cover it. |
+
+**F-06 fix:** when Google is connected now, the gap reads "Google is connected now, so the next scan can read your profile." (en, zh-HK, zh-TW) and no longer asks the owner to connect it.
+
+### New findings from the website-basics run
+
+- **Kinnso asks to confirm a claim the owner just typed.** After the owner answers **Approved claim**, the follow-up questions include "Confirmation of whether 'UAT test shop, open since 2020' is an approved claim". The prompt lists the shop profile's approved claims (none here) apart from the typed one, so the model treats the typed claim as unconfirmed. Counting the typed claim as approved for that run would remove the question.
+- **Kinnso asks for the business name.** Non-review drafts are given the location's name, not the business name. In this workspace the location is called "UAT primary cb1419df", so the model asked. Real shops usually name the location after the business, so this may only show on test data.
+- **Typed answers are hidden while follow-up questions are open.** "Your answers" shows only when no question form is open, so the typed claim appears only inside the follow-up question's wording.
+
 ## Test cases
 
 | ID | Journey step | Steps | Expected | Result |

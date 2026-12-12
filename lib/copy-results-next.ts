@@ -39,6 +39,7 @@ export const resultsNextCopy: Record<PrototypeLocale, ResultsNextCopy> = {
     fixes: {
       add_instagram: "Add your Instagram account so the next scan can check it.",
       connect_google: "Connect Google so the next scan can read your profile.",
+      google_connected: "Google is connected now, so the next scan can read your profile.",
       add_website: "No website was given for this scan. Ask Fimmick to add it before the next scan.",
       next_scan: "We'll try again on the next scan.",
     },
@@ -62,6 +63,7 @@ export const resultsNextCopy: Record<PrototypeLocale, ResultsNextCopy> = {
     fixes: {
       add_instagram: "加入你嘅 Instagram 帳戶，下次掃描就可以檢查。",
       connect_google: "連接 Google，下次掃描就讀到你嘅商家檔案。",
+      google_connected: "Google 已經連接好，下次掃描就讀到你嘅商家檔案。",
       add_website: "今次掃描冇提供網站。請 Fimmick 喺下次掃描前加入。",
       next_scan: "下次掃描會再試。",
     },
@@ -85,6 +87,7 @@ export const resultsNextCopy: Record<PrototypeLocale, ResultsNextCopy> = {
     fixes: {
       add_instagram: "加入你的 Instagram 帳號，下次掃描就能檢查。",
       connect_google: "連結 Google，下次掃描就能讀取你的商家檔案。",
+      google_connected: "Google 已經連結，下次掃描就能讀取你的商家檔案。",
       add_website: "這次掃描沒有提供網站。請 Fimmick 在下次掃描前加入。",
       next_scan: "下次掃描會再試一次。",
     },
