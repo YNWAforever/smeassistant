@@ -233,11 +233,17 @@ const ALL_LOCATIONS = localized("All locations", "所有地點");
 
 /**
  * Inputs only the owner types. Starting a run also writes brand-derived keys
- * (brand_voice, language) into provided_inputs, so "any provided key" would
- * call an untouched task "answers saved".
+ * (brand_voice, language, approved_claim) into provided_inputs, so "any
+ * provided key" would call an untouched task "answers saved". approved_claim
+ * stays out for that reason: a run can copy it from the brand profile.
+ * Choice markers (asset_or_text_only, offer_id) and google_account_owner are
+ * not typed answers either. See SERVER_RESOLVABLE_INPUT_KEYS in
+ * evidence-inputs.ts for which keys are owner knowledge.
  */
+const OWNER_TYPED_INPUT_KEYS = new Set(["menu_items", "reviews_without_response", "cta_link", "channel", "alt_text"]);
+
 function isOwnerTypedInput(key: string): boolean {
-  return key.startsWith("owner_fact_") || key === "menu_items" || key === "reviews_without_response";
+  return key.startsWith("owner_fact_") || OWNER_TYPED_INPUT_KEYS.has(key);
 }
 
 export function buildActionOverview(row: ActionRow, ctx: ActionOverviewContext): ActionOverview {
@@ -273,7 +279,9 @@ export function buildActionOverview(row: ActionRow, ctx: ActionOverviewContext):
     applied: ctx.applied ?? false,
     verified: ctx.verified ?? false,
     exported: Boolean(ctx.latestVersion?.first_exported_at),
-    hasOwnerAnswers: required.some((key) => isOwnerTypedInput(key) && typeof provided[key] === "string" && (provided[key] as string).trim() !== ""),
+    // "Answers saved · ready to draft" only where there is a draft to write;
+    // checklist tasks (no agent) keep their own phase.
+    hasOwnerAnswers: Boolean(template?.agentKey) && required.some((key) => isOwnerTypedInput(key) && typeof provided[key] === "string" && (provided[key] as string).trim() !== ""),
   });
   return {
     id: row.id,

@@ -249,7 +249,24 @@ describe("buildActionOverview", () => {
     const answered = buildActionOverview({ ...row, action_state: "ready", required_inputs: ["owner_fact_1", "brand_voice"], provided_inputs: { owner_fact_1: "+852 2345 6789", brand_voice: "warm" } }, { location: null, latestRun: null, latestVersion: null });
     expect(answered.displayPhaseKey).toBe("answers_saved");
   });
+
+  it("counts a typed booking link as saved answers, but not on a checklist task with nothing to draft (QA follow-up, 2026-12-12)", () => {
+    const bio = buildActionOverview({ ...row, template_key: "ig-bio", action_state: "ready", required_inputs: ["brand_voice", "approved_claim", "cta_link"],
+      provided_inputs: { brand_voice: "warm", cta_link: "https://example.test/book" } }, EMPTY_CTX_FOR_ANSWERS);
+    expect(bio.displayPhaseKey).toBe("answers_saved");
+    const profile = buildActionOverview({ ...row, template_key: "gbp-profile-fix", action_state: "ready", required_inputs: ["opening_hours", "categories"],
+      provided_inputs: { opening_hours: "11:00-21:00 daily" } }, EMPTY_CTX_FOR_ANSWERS);
+    expect(profile.displayPhaseKey).not.toBe("answers_saved");
+  });
+
+  it("does not count an approved claim a run may have copied from the brand profile, or a blank link", () => {
+    const claimOnly = buildActionOverview({ ...row, template_key: "ig-bio", action_state: "recommended", required_inputs: ["brand_voice", "approved_claim", "cta_link"],
+      provided_inputs: { brand_voice: "warm", approved_claim: "Family-run since 1998", cta_link: "  " } }, EMPTY_CTX_FOR_ANSWERS);
+    expect(claimOnly.displayPhaseKey).toBe("recommended");
+  });
 });
+
+const EMPTY_CTX_FOR_ANSWERS = { location: null, latestRun: null, latestVersion: null };
 
 const EMPTY_CTX = { location: null, latestRun: null, latestVersion: null };
 
