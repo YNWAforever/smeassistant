@@ -28,6 +28,8 @@ export const additionalIndexes = [
   { tablename: "studio_conversation_members", indexname: "studio_conversation_members_user_idx", indexdef: "CREATE INDEX studio_conversation_members_user_idx ON public.studio_conversation_members USING btree (workspace_id, user_id, created_at DESC)" },
   { tablename: "studio_messages", indexname: "studio_messages_conversation_seq_idx", indexdef: "CREATE INDEX studio_messages_conversation_seq_idx ON public.studio_messages USING btree (conversation_id, seq)" },
   { tablename: "instagram_insights", indexname: "instagram_insights_latest_idx", indexdef: "CREATE INDEX instagram_insights_latest_idx ON public.instagram_insights USING btree (workspace_id, observed_at DESC, id DESC)" },
+  { tablename: "mcp_connections", indexname: "mcp_connections_workspace_state_idx", indexdef: "CREATE INDEX mcp_connections_workspace_state_idx ON public.mcp_connections USING btree (workspace_id, state)" },
+  { tablename: "mcp_tokens", indexname: "mcp_tokens_connection_idx", indexdef: "CREATE INDEX mcp_tokens_connection_idx ON public.mcp_tokens USING btree (connection_id)" },
 ];
 // Tables added by 0021/0022 (Conversation Studio). They have no independently
 // captured legacy counterpart, so verifyCatalog excludes them from the legacy
@@ -36,9 +38,9 @@ export const additionalIndexes = [
 export const additionalTables = ["studio_conversations", "studio_messages", "studio_conversation_members"] as const;
 // Tables added after the legacy capture that carry one server_application policy
 // but no exact column/constraint mirror here (0023 added a function only; 0024
-// added instagram_insights). They are excluded from the legacy deepEqual, their
+// added instagram_insights, 0025 the four mcp_* tables). They are excluded from the legacy deepEqual, their
 // RLS presence is asserted, and the policy count is offset by one per table.
-export const insightTables = ["instagram_insights"] as const;
+export const insightTables = ["instagram_insights", "mcp_clients", "mcp_connections", "mcp_auth_codes", "mcp_tokens"] as const;
 export type ExpectedColumn = { table_name: string; column_name: string; data_type: string; udt_name: string; is_nullable: string; column_default: string | null };
 export type ExpectedConstraint = { table_name: string; name: string; type: string; definition: string };
 export type ExpectedIndex = { tablename: string; indexname: string; indexdef: string };
@@ -174,7 +176,7 @@ export async function verifyCatalog(pool: Pool) {
   for (const [name, query] of Object.entries(catalogQueries)) actual[name] = (await pool.query(query)).rows;
   const identity = new Set(["app_users", "auth_identities"]);
   const business = (rows: Row[]) => rows.filter(row => !identity.has(String(row.table_name ?? row.tablename ?? row.name)));
-  const legacyBusiness = (rows: Row[]) => business(rows).filter(row => !["brand_revisions","conversation_document_versions","conversation_research_accounts","conversation_research_ledger","conversation_search_briefs","studio_conversations","studio_messages","studio_conversation_members","instagram_insights"].includes(String(row.table_name ?? row.tablename ?? row.name)));
+  const legacyBusiness = (rows: Row[]) => business(rows).filter(row => !["brand_revisions","conversation_document_versions","conversation_research_accounts","conversation_research_ledger","conversation_search_briefs","studio_conversations","studio_messages","studio_conversation_members",...insightTables].includes(String(row.table_name ?? row.tablename ?? row.name)));
   assert.deepEqual(legacyBusiness(actual.tables), legacy.tables, "retained business tables and RLS");
   assert.deepEqual(actual.tables.find(row=>row.name==='brand_revisions'),{name:'brand_revisions',rls:true},'immutable brand table and RLS');
   // Dropped legacy columns leave ordinal gaps; compare surviving order, not physical attnum.
@@ -222,8 +224,8 @@ export async function verifyCatalog(pool: Pool) {
   for (const name of changedFunctions) assert.ok(actual.functions.some(row => row.name === name), `changed function ${name} present`);
   assert.deepEqual(actual.enums, legacy.enums, "enum catalog");
   const policy = (await pool.query("SELECT tablename,roles::text[] AS roles,cmd,qual,with_check FROM pg_policies WHERE schemaname='public' ORDER BY tablename")).rows;
-  assert.equal(policy.length, legacy.tables.length + 19);
-  for (const row of policy.filter(row=>row.tablename!=='brand_revisions' && row.tablename!=='conversation_document_versions' && row.tablename!=='conversation_research_accounts' && row.tablename!=='conversation_research_ledger' && row.tablename!=='conversation_search_briefs' && row.tablename!=='instagram_insights' && !isStudioTable(row.tablename))) assert.deepEqual({...row, tablename:undefined}, {tablename:undefined,roles:["sme_app_runtime"],cmd:"ALL",qual:"true",with_check:"true"});
+  assert.equal(policy.length, legacy.tables.length + 18 + insightTables.length);
+  for (const row of policy.filter(row=>row.tablename!=='brand_revisions' && row.tablename!=='conversation_document_versions' && row.tablename!=='conversation_research_accounts' && row.tablename!=='conversation_research_ledger' && row.tablename!=='conversation_search_briefs' && !(insightTables as readonly string[]).includes(row.tablename) && !isStudioTable(row.tablename))) assert.deepEqual({...row, tablename:undefined}, {tablename:undefined,roles:["sme_app_runtime"],cmd:"ALL",qual:"true",with_check:"true"});
   assert.deepEqual(policy.filter(row=>row.tablename==='brand_revisions').sort((a,b)=>String(a.cmd).localeCompare(String(b.cmd))),[
    {tablename:'brand_revisions',roles:['sme_app_runtime'],cmd:'INSERT',qual:null,with_check:'true'},
    {tablename:'brand_revisions',roles:['sme_app_runtime'],cmd:'SELECT',qual:'true',with_check:null}],'append-only revision policies');
