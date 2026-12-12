@@ -452,7 +452,10 @@ export async function runAgentForAction(
       // approved for this run, so the draft doesn't ask them to confirm what
       // they just confirmed (website-basics run, 2026-12-12). Only an editor
       // can save inputs, and the draft still needs confirming before use.
-      approvedClaims: mergeLists(asStrings(brand?.approved_claims), offer?.claims ?? [], typedApprovedClaim(provided)),
+      // Review replies are left out: scopeReviewReplyFacts rebuilds their
+      // claims from the current brand only, and a saved claim from an older
+      // revision must not come back as approved (Codex review on #219).
+      approvedClaims: mergeLists(asStrings(brand?.approved_claims), offer?.claims ?? [], agentKey === "review_reply" ? [] : typedApprovedClaim(provided)),
       prohibitedTerms: mergeLists(asStrings(brand?.prohibited_terms), offer?.prohibitedTerms ?? []),
       languages: asStrings(brand?.languages),
       facts: asRecord(brand?.facts),

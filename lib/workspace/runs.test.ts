@@ -270,6 +270,14 @@ describe("typed action runtime", () => {
     expect(brand).toContain("Business name: Kam Man House");
     expect(brand).toContain("Location: Yik Yam");
   });
+  it("keeps a saved claim from an older brand revision out of a review reply's approved claims", async () => {
+    row = { ...action, template_key: "review-response", provided_inputs: { brand_voice: "warm", language: "en", approved_claim: "Withdrawn claim" } } as unknown as typeof action;
+    const llm = vi.fn(async (_prompt: string) => good());
+    await run({ llm });
+    expect(llm).toHaveBeenCalled();
+    const brand = llm.mock.calls[0][0].split("GUARDRAILS:")[0];
+    expect(brand).not.toContain("Withdrawn claim");
+  });
   it("saves a no-input local SEO brief and treats free-form missing evidence as limitations", async () => {
     row = {
       ...action,
