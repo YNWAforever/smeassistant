@@ -9,10 +9,11 @@ const en = {
   offerTitle: "Offer", details: "Details", terms: "Terms", price: "Price", from: "Valid from", until: "Valid until", revision: "Revision",
   approval: "I confirm these details contain no private contact or customer information and approve sending this snapshot to the recipient above.",
   sent: "Sent privately. The owner can review this snapshot in Kinnso.", again: "Send another",
-  invalid: "Check the code or request a new one from Kinnso.", denied: "Reload this page and sign in as the workspace owner.",
+  invalid: "This code can’t be used. Check that you copied it correctly.", denied: "Reload this page and sign in as the workspace owner.",
   changed: "The details changed or are unavailable. Check the location and offer, then preview again.",
   limit: "Too many attempts. Try again later.", unavailable: "Preview unavailable. Try again shortly.",
-  uncertain: "Delivery unconfirmed. Check the Kinnso inbox first. If missing, retry with this same code and snapshot before it expires.",
+  uncertain: "Delivery unconfirmed. Check the private Kinnso inbox before requesting another code.",
+  retry: "If the snapshot is missing, retry with this same code and snapshot before the code expires.",
   waiting: "Please wait…", cancel: "Clear",
 }
 const zh = {
@@ -24,10 +25,11 @@ const zh = {
   offerTitle: "優惠", details: "詳情", terms: "條款", price: "價格", from: "生效日期", until: "到期日期", revision: "版本",
   approval: "我確認以上資料不含私人聯絡方式或顧客資料，並同意將這份資料傳送給上述收件人。",
   sent: "已私下傳送。店主可在 Kinnso 查看這份資料。", again: "傳送另一份",
-  invalid: "請檢查代碼，或向 Kinnso 索取新代碼。", denied: "請重新載入頁面並以工作台擁有人身分登入。",
+  invalid: "此代碼無法使用，請檢查是否已正確複製。", denied: "請重新載入頁面並以工作台擁有人身分登入。",
   changed: "資料已更改或無法使用，請檢查分店和優惠後再預覽。",
   limit: "嘗試次數過多，請稍後再試。", unavailable: "暫時無法預覽，請稍後再試。",
-  uncertain: "未能確認是否送達。請先查看 Kinnso 私人收件箱。如未收到，請在代碼到期前用相同代碼和資料再試。",
+  uncertain: "未能確認是否送達。索取新代碼前，請先查看 Kinnso 私人收件箱。",
+  retry: "如未收到，請在代碼到期前用相同代碼和資料再試。",
   waiting: "請稍候…", cancel: "清除",
 }
 
@@ -38,6 +40,7 @@ export const senderCopy = {
     intro: "貼上收件人從 Kinnso 私人收件匣取得的代碼，即可私下傳送一次資料。資料不會同步或公開，也不能用來預約、下單或進行金錢交易。",
     sent: "已私下傳送。商家負責人可在 Kinnso 查看這份資料。",
     denied: "請重新載入頁面並以工作區擁有者身分登入。",
-    uncertain: "無法確認是否送達。請先查看 Kinnso 私人收件匣。若未收到，請在代碼到期前用相同代碼和資料再試。",
+    uncertain: "無法確認是否送達。索取新代碼前，請先查看 Kinnso 私人收件匣。",
+    retry: "若未收到，請在代碼到期前用相同代碼和資料再試。",
   },
 } satisfies Record<PrototypeLocale, typeof en>

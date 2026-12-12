@@ -49,7 +49,9 @@ export function KinnsoSender({ locale, options }: { locale: PrototypeLocale; opt
   const [locationId, setLocation] = useState("")
   const [offerId, setOffer] = useState("")
   const [code, setCode] = useState("")
-  const [review, setReview] = useState<Review | null>(null)
+  const [review, setReview] = useState<(Review & { remainingMs: number }) | null>(null)
+  // Losing a response leaves delivery unresolved even if the code later expires.
+  const [unresolved, setUnresolved] = useState<string | null>(null)
   const [approved, setApproved] = useState(false)
   const [busy, setBusy] = useState(false)
   const [sent, setSent] = useState(false)
@@ -68,6 +70,7 @@ export function KinnsoSender({ locale, options }: { locale: PrototypeLocale; opt
     setCode("")
     setOffer("")
     setLocation("")
+    setUnresolved(null)
     setSent(false)
   }
 
@@ -76,7 +79,7 @@ export function KinnsoSender({ locale, options }: { locale: PrototypeLocale; opt
     const timer = window.setTimeout(() => {
       setCode("")
       invalidate(t.invalid)
-    }, Math.max(0, Date.parse(review.destination.expiresAt) - Date.now()))
+    }, review.remainingMs)
     return () => window.clearTimeout(timer)
   }, [review, t.invalid])
 
@@ -99,7 +102,10 @@ export function KinnsoSender({ locale, options }: { locale: PrototypeLocale; opt
         return invalidate(t.denied)
       }
       if (response.status === 409) return invalidate(t.changed)
-      if (response.status === 410 || response.status === 400) return invalidate(t.invalid)
+      if (response.status === 410 || response.status === 400) {
+        setCode("")
+        return invalidate(t.invalid)
+      }
       if (response.status === 429) return setError(t.limit)
       if (!response.ok) throw new Error()
       const data = await response.json()
@@ -109,10 +115,16 @@ export function KinnsoSender({ locale, options }: { locale: PrototypeLocale; opt
         setSent(true)
       } else {
         if (!data.destination || !data.snapshot || !data.fingerprint) throw new Error()
-        setReview(data)
+        // Use a relative timer, independent of the device clock. If Date is stripped,
+        // bound the preview by the code lifetime. The server always rechecks on send.
+        const serverTime = Date.parse(response.headers.get("date") ?? "")
+        const remaining = Date.parse(data.destination.expiresAt) - serverTime
+        const lifetime = 15 * 60 * 1000
+        setReview({ ...data, remainingMs: Number.isFinite(remaining) ? Math.max(0, Math.min(remaining, lifetime)) : lifetime })
       }
     } catch {
-      setError(review ? t.uncertain : t.unavailable)
+      if (review) setUnresolved(review.fingerprint)
+      else setError(t.unavailable)
     } finally {
       setBusy(false)
     }
@@ -166,7 +178,12 @@ export function KinnsoSender({ locale, options }: { locale: PrototypeLocale; opt
               </label>
             </>
           )}
-          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          {(unresolved || error) && (
+            <p role="alert" className="text-sm text-destructive">
+              {unresolved && <span className="block">{t.uncertain} {review?.fingerprint === unresolved && t.retry}</span>}
+              {error}
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             <Button type="button" disabled={busy || !valid || !locationId || (!!review && !approved)} onClick={() => void submit()}>
               {busy ? t.waiting : review ? t.title : t.preview}

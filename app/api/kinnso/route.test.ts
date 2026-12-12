@@ -72,6 +72,12 @@ afterEach(() => {
 })
 
 describe("private owner handoff", () => {
+  it("provides the server clock for preview expiry without changing the JSON body", async () => {
+    const res = await request(preview())
+    expect(res.headers.get("date")).toBe(new Date().toUTCString())
+    expect(await res.json()).toEqual({ snapshot, destination: recipient, fingerprint: expect.any(String) })
+  })
+
   it("rechecks the destination and signs only wire v1 fields, including identical retries", async () => {
     const body = await approval()
     for (const attempt of [1, 2]) {

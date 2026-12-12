@@ -15,7 +15,7 @@ const input = z.discriminatedUnion("action", [
 ])
 
 function reply(status: number, body: object = { ok: false }) {
-  return Response.json(body, { status, headers: { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" } })
+  return Response.json(body, { status, headers: { Date: new Date().toUTCString(), "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" } })
 }
 
 async function currentOwner({ workspaceId, locationId, owner }: z.infer<typeof selection>) {
