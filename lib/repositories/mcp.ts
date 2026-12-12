@@ -231,6 +231,19 @@ export function mcpRepository(pool?: Executor) {
         : null;
     },
 
+    /** Identity of a refresh token that was already rotated (revoked), so a replay can end its connection. Active connections only. */
+    async findRevokedRefresh(tokenHash: string): Promise<{ connectionId: string; clientId: string } | null> {
+      const { rows } = await db().query(
+        `SELECT t.connection_id, c.client_id
+           FROM public.mcp_tokens t
+           JOIN public.mcp_connections c ON c.id = t.connection_id AND c.state = 'active'
+          WHERE t.token_hash = $1 AND t.kind = 'refresh' AND t.revoked_at IS NOT NULL`,
+        [tokenHash],
+      );
+      const r = rows[0];
+      return r ? { connectionId: r.connection_id as string, clientId: r.client_id as string } : null;
+    },
+
     /**
      * Single-use rotation: one statement revokes the old refresh token only if it is still unrevoked and unexpired.
      * "reused" means the token exists but was already revoked (a replay); expired or unknown is "missing".
