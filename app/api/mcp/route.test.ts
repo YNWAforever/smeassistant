@@ -142,6 +142,51 @@ describe("/api/mcp", () => {
     expect(mocks.recordToolRead).not.toHaveBeenCalled();
   });
 
+  it("rejects a JSON-RPC batch before any tool runs, and malformed JSON is a parse error", async () => {
+    const batch = new Request("https://kinnso.test/api/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer t" },
+      body: JSON.stringify([
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "shop_summary", arguments: {} } },
+        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "open_tasks", arguments: {} } },
+      ]),
+    });
+    const res = await POST(batch);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ jsonrpc: "2.0", error: { code: -32600, message: "Batch requests are not supported" }, id: null });
+    expect(mocks.shopSummary).not.toHaveBeenCalled();
+    expect(mocks.openTasks).not.toHaveBeenCalled();
+
+    const bad = await POST(new Request("https://kinnso.test/api/mcp", { method: "POST", headers: { authorization: "Bearer t" }, body: "{nope" }));
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).error.code).toBe(-32700);
+  });
+
+  it("a demo result renders the localised demo line", async () => {
+    mocks.shopSummary.mockResolvedValue(
+      withDemo({ workspace: { isDemo: true } } as never, "loc-1", { facts: [], links: [], note: "n" }),
+    );
+    const body = await (await POST(call("shop_summary", { language: "zh-HK" }))).json();
+    expect(body.result.structuredContent.demo).toBe(true);
+    expect(body.result.content[0].text.split("\n")[0]).toBe("示範資料。");
+  });
+
+  it("tags untrusted facts in the text rendering and warns when a result has no location", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.openTasks.mockResolvedValue({
+      facts: [{ label: "Rival", value: "X", source: "s", observed_at: null, fact_type: "Unknown", untrusted_text: true }],
+      links: [],
+    });
+    const body = await (await POST(call("open_tasks"))).json();
+    expect(body.result.content[0].text).toContain("untrusted_text:");
+    expect(log).toHaveBeenCalledWith("[mcp] read without location", { category: "mcp_read_location_missing", tool: "open_tasks" });
+    expect(mocks.recordToolRead).toHaveBeenCalledWith(connection, "open_tasks", null);
+  });
+
+  it("405 responses are not cacheable", async () => {
+    expect((await GET()).headers.get("cache-control")).toBe("no-store");
+  });
+
   it("GET and DELETE are 405 (stateless), 404 when the flag is off", async () => {
     expect((await GET()).status).toBe(405);
     expect((await DELETE()).status).toBe(405);

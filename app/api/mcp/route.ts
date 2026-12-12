@@ -19,6 +19,9 @@ function unauthorized(req: Request): Response {
   return json({ error: "invalid_token" }, 401, { ...noStore, "www-authenticate": `Bearer${challenge ? ` ${challenge}` : ""}` });
 }
 
+const rpcError = (status: number, code: number, message: string): Response =>
+  json({ jsonrpc: "2.0", error: { code, message }, id: null }, status, noStore);
+
 /** Stateless Streamable HTTP MCP endpoint (spec §5): authorise, then a fresh server and transport per request. */
 export async function POST(req: Request): Promise<Response> {
   if (!mcpServerEnabled()) return notFound();
@@ -33,18 +36,27 @@ export async function POST(req: Request): Promise<Response> {
     return json({ error: auth.code }, auth.status, noStore);
   }
 
+  // Read the body here so a JSON-RPC batch cannot spend one rate-limit unit on many tool calls.
+  let parsedBody: unknown;
+  try {
+    parsedBody = JSON.parse(await req.text());
+  } catch {
+    return rpcError(400, -32700, "Parse error");
+  }
+  if (Array.isArray(parsedBody)) return rpcError(400, -32600, "Batch requests are not supported");
+
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   const server = buildMcpServer(auth);
   await server.connect(transport);
   try {
-    return await transport.handleRequest(req);
+    return await transport.handleRequest(req, { parsedBody });
   } finally {
     // The JSON response is fully built by now; release the per-request server.
     await server.close().catch(() => undefined);
   }
 }
 
-const methodNotAllowed = () => (mcpServerEnabled() ? json({ error: "method_not_allowed" }, 405, { allow: "POST" }) : notFound());
+const methodNotAllowed = () => (mcpServerEnabled() ? json({ error: "method_not_allowed" }, 405, { ...noStore, allow: "POST" }) : notFound());
 
 // Stateless: no SSE stream to open (GET) and no session to end (DELETE).
 export const GET = methodNotAllowed;

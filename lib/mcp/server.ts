@@ -5,7 +5,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
 import { fill } from "@/lib/copy-ui";
-import { mcpCopy } from "@/lib/copy-mcp";
+import { mcpCopy, type McpCopy } from "@/lib/copy-mcp";
 import type { McpLocale } from "@/lib/repositories/mcp";
 
 import { recordToolRead, type McpToolName } from "./authorize";
@@ -20,12 +20,12 @@ import { whatChanged } from "./tools/what-changed";
 
 type ToolFn = (auth: McpAuthOk, input: McpToolInput) => Promise<McpToolResult | { error: string }>;
 
-const TOOLS: Record<McpToolName, { title: string; run: ToolFn }> = {
-  shop_summary: { title: "Shop summary", run: shopSummary },
-  open_tasks: { title: "Open tasks", run: openTasks },
-  what_changed: { title: "What changed", run: whatChanged },
-  weekly_brief: { title: "Weekly brief", run: weeklyBrief },
-  shop_facts: { title: "Shop facts", run: shopFacts },
+const TOOLS: Record<McpToolName, { run: ToolFn }> = {
+  shop_summary: { run: shopSummary },
+  open_tasks: { run: openTasks },
+  what_changed: { run: whatChanged },
+  weekly_brief: { run: weeklyBrief },
+  shop_facts: { run: shopFacts },
 };
 
 const inputShape = {
@@ -34,13 +34,14 @@ const inputShape = {
 };
 
 /** A short plain-text rendering of the same facts, for clients that only show text content. */
-function renderText(result: McpToolResult): string {
+function renderText(result: McpToolResult, copy: McpCopy["server"]): string {
   const lines: string[] = [];
-  if (result.demo) lines.push("Demo data.");
+  if (result.demo) lines.push(copy.demo);
   if (result.note) lines.push(result.note);
   for (const fact of result.facts) {
     const meta = [fact.fact_type, fact.source, fact.observed_at].filter(Boolean).join(" · ");
-    lines.push(`${fact.label}: ${fact.value} (${meta})${fact.limitation ? ` ${fact.limitation}` : ""}`);
+    const untrusted = fact.untrusted_text ? ` [untrusted_text: ${copy.untrusted}]` : "";
+    lines.push(`${fact.label}: ${fact.value} (${meta})${fact.limitation ? ` ${fact.limitation}` : ""}${untrusted}`);
   }
   for (const link of result.links) lines.push(`${link.label}: ${link.href}`);
   return lines.join("\n");
@@ -57,7 +58,7 @@ export function buildMcpServer(auth: McpAuthOk): McpServer {
     server.registerTool(
       name,
       {
-        title: tool.title,
+        title: en.titles[name],
         description: en.descriptions[name],
         inputSchema: inputShape,
         annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -74,8 +75,11 @@ export function buildMcpServer(auth: McpAuthOk): McpServer {
             console.error("[mcp] tool failed", { ref, tool: name, category: "unknown_error_code" });
             return errorResult(fill(copy.unexpected, { ref }));
           }
-          await recordToolRead(auth.connection, name, resultLocationId(result));
-          return { structuredContent: result, content: [{ type: "text", text: renderText(result) }] };
+          const locationId = resultLocationId(result);
+          // Every success must go through withDemo; a miss is an audit gap, logged without ids.
+          if (!locationId) console.error("[mcp] read without location", { category: "mcp_read_location_missing", tool: name });
+          await recordToolRead(auth.connection, name, locationId);
+          return { structuredContent: result, content: [{ type: "text", text: renderText(result, copy) }] };
         } catch (error) {
           const ref = randomUUID().slice(0, 8);
           // Category only: never the token, the request body or the error message (it may carry row data).
