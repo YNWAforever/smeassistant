@@ -11,7 +11,7 @@ import { mailAvailability, parseRecipientAllowlist } from "@/lib/mail/availabili
 import { artifactRepository } from "@/lib/repositories/artifacts";
 import { assetRepository } from "@/lib/repositories/assets";
 import { mailOutboxRepository } from "@/lib/repositories/mail-outbox";
-import { getBrand, type BrandProfile } from "@/lib/workspace/brand";
+import { brandPrimaryClaim, getBrand, type BrandProfile } from "@/lib/workspace/brand";
 import { deriveFaqQuestions, profileFactFor, type FaqQuestion } from "@/lib/workspace/faq-questions";
 import { applicationRepository } from "@/lib/repositories/applications";
 import { workspaceReadRepository } from "@/lib/repositories/workspace-read";
@@ -639,14 +639,31 @@ export async function loadActionRows(workspaceId: string, opts: { locationId?: s
   return read("actions", () => workspaceReadRepository().actions(workspaceId, opts));
 }
 
+/**
+ * The profile claim to compare a saved approved_claim against, read only when
+ * a row actually holds one (so most list loads skip the query). undefined
+ * means not looked up; the overview then never counts the claim.
+ */
+async function brandClaimForRows(workspaceId: string, rows: readonly ActionRow[]): Promise<string | null | undefined> {
+  const holdsClaim = rows.some((row) => {
+    const provided = row.provided_inputs && typeof row.provided_inputs === "object" ? (row.provided_inputs as Record<string, unknown>) : {};
+    return typeof provided.approved_claim === "string" && provided.approved_claim.trim() !== "";
+  });
+  if (!holdsClaim) return undefined;
+  // Only a card label depends on this: a failed read leaves the claim
+  // uncounted (the previous behaviour) rather than failing the task list.
+  try { return await brandPrimaryClaim(workspaceId); } catch { return undefined; }
+}
+
 export async function overviewsFor(ctx: WorkspaceContext, rows: ActionRow[], scanSatisfiedInputs?: readonly string[]): Promise<ActionOverview[]> {
   if (!rows.length) return [];
   const ids = rows.map(row => row.id);
   const repository = workspaceReadRepository();
-  const [runs, versions, applications] = await Promise.all([
+  const [runs, versions, applications, brandApprovedClaim] = await Promise.all([
     read("runs", () => repository.runs(ctx.workspace.id, ids)),
     read("versions", () => repository.versions(ctx.workspace.id, ids)),
     read("applications", () => applicationRepository().forActions(ctx.workspace.id, ids)),
+    brandClaimForRows(ctx.workspace.id, rows),
   ]);
   const latestRun = new Map<string, RunRow>();
   for (const run of runs) if (!latestRun.has(run.action_id)) latestRun.set(run.action_id, run);
@@ -681,6 +698,7 @@ export async function overviewsFor(ctx: WorkspaceContext, rows: ActionRow[], sca
     verified: verifiedAt.has(row.id),
     verifiedOn: verifiedAt.get(row.id) ?? null,
     scanSatisfiedInputs,
+    brandApprovedClaim,
   }));
 }
 
@@ -862,12 +880,14 @@ export async function listActions(ctx: WorkspaceContext, filters: ActionFilters)
   const page = rows.slice(0, pageSize); // SQL already bounded to at most pageSize+1 metadata projections.
   const last = page.at(-1);
   const byLocation = new Map(ctx.locations.map(l => [l.id, l]));
+  const brandApprovedClaim = await brandClaimForRows(ctx.workspace.id, page);
   const actions = page.map(row => buildActionOverview(row, {
     location: row.location_id ? locationText(byLocation.get(row.location_id) ?? null) : null,
     assignee: row.assignee_user_id ? { id: row.assignee_user_id, name: row.assignee_name ?? "" } : null,
     latestRun: row.run_state ? { state: row.run_state } : null, latestVersion: row.version,
     applied: Boolean(row.applied_on), appliedOn: row.applied_on,
     verified: Boolean(row.verified_on), verifiedOn: row.verified_on,
+    brandApprovedClaim,
   }));
   return { actions, counts, hasMore, nextCursor: hasMore && last ? encodeActionCursor({ score: Number(last.priority_score), updatedAt: last.updated_at, id: last.id }, fingerprint) : null };
 }

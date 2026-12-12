@@ -140,6 +140,16 @@ function rowToBrand(row: BrandRow): BrandProfile {
   };
 }
 
+/**
+ * The profile's first approved claim (what a run copies into a task's
+ * approved_claim), or null when there is none. One read, no history: task
+ * cards use it to tell a typed claim from a copied one.
+ */
+export async function brandPrimaryClaim(workspaceId: string): Promise<string | null> {
+  const data = await brandRepository().get(workspaceId);
+  return data ? rowToBrand(data).approvedClaims[0] ?? null : null;
+}
+
 export async function getBrand(workspaceId: string): Promise<BrandProfile> {
   const repo=brandRepository();
   const data = await repo.get(workspaceId);

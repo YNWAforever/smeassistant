@@ -123,6 +123,14 @@ export interface ActionOverviewContext {
   assignee?: { id: string; name: string } | null;
   /** Clock for the freshness label; defaults to the current time. */
   now?: Date;
+  /**
+   * The shop profile's first approved claim, the value a run copies into
+   * `provided_inputs.approved_claim`. A saved claim counts as the owner's
+   * answer only when this was looked up and differs from it; null means the
+   * profile has no claim. Left out (undefined) means "not looked up", and then
+   * a saved claim never counts, as before.
+   */
+  brandApprovedClaim?: string | null;
   /** Required keys the scan already answers for THIS action (detail page only). */
   scanSatisfiedInputs?: readonly string[];
   /**
@@ -235,7 +243,8 @@ const ALL_LOCATIONS = localized("All locations", "所有地點");
  * Inputs only the owner types. Starting a run also writes brand-derived keys
  * (brand_voice, language, approved_claim) into provided_inputs, so "any
  * provided key" would call an untouched task "answers saved". approved_claim
- * stays out for that reason: a run can copy it from the brand profile.
+ * is decided separately: it counts only when the caller passed the profile's
+ * claim (ctx.brandApprovedClaim) and the saved value differs from it.
  * Choice markers (asset_or_text_only, offer_id) and google_account_owner are
  * not typed answers either. See SERVER_RESOLVABLE_INPUT_KEYS in
  * evidence-inputs.ts for which keys are owner knowledge.
@@ -281,7 +290,12 @@ export function buildActionOverview(row: ActionRow, ctx: ActionOverviewContext):
     exported: Boolean(ctx.latestVersion?.first_exported_at),
     // "Answers saved · ready to draft" only where there is a draft to write;
     // checklist tasks (no agent) keep their own phase.
-    hasOwnerAnswers: Boolean(template?.agentKey) && required.some((key) => isOwnerTypedInput(key) && typeof provided[key] === "string" && (provided[key] as string).trim() !== ""),
+    hasOwnerAnswers: Boolean(template?.agentKey) && required.some((key) => {
+      const value = typeof provided[key] === "string" ? (provided[key] as string).trim() : "";
+      if (!value) return false;
+      if (key === "approved_claim") return ctx.brandApprovedClaim !== undefined && value !== (ctx.brandApprovedClaim ?? "").trim();
+      return isOwnerTypedInput(key);
+    }),
   });
   return {
     id: row.id,
