@@ -17,6 +17,15 @@ const nextConfig: NextConfig = {
     "@sme-scanner/scan-engine",
     "@sme-scanner/contracts",
   ],
+  // OAuth discovery lives at the origin root by specification (RFC 8414, RFC 9728).
+  // The rewrites keep the handlers under app/api/mcp; the routes themselves
+  // answer 404 unless MCP_SERVER_ENABLED is "true".
+  async rewrites() {
+    return [
+      { source: "/.well-known/oauth-protected-resource", destination: "/api/mcp/well-known/protected-resource" },
+      { source: "/.well-known/oauth-authorization-server", destination: "/api/mcp/well-known/authorization-server" },
+    ];
+  },
   images: {
     remotePatterns: [{ protocol: "https", hostname: "images.pexels.com" }],
   },

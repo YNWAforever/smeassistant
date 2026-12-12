@@ -77,6 +77,16 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("MCP repository", () => {
     expect(saved.rows[0].replaced_by_hash).toBe("r2");
   });
 
+  it("findRevokedRefresh identifies a rotated refresh token until its connection ends", async () => {
+    const connection = await connect(await workspace("mcp-replay"), await user("replay@example.test"));
+    await repo.insertToken({ tokenHash: "old", connectionId: connection.id, kind: "refresh", expiresAt: inAnHour() });
+    expect(await repo.findRevokedRefresh("old")).toBeNull();
+    expect(await repo.rotateRefresh("old", "new")).toBe("rotated");
+    expect(await repo.findRevokedRefresh("old")).toEqual({ connectionId: connection.id, clientId: connection.clientId });
+    expect(await repo.endConnection(connection.id, "refresh_reuse", "system")).toBe(true);
+    expect(await repo.findRevokedRefresh("old")).toBeNull();
+  });
+
   it("only one of two concurrent rotations wins", async () => {
     const connection = await connect(await workspace("mcp-race"), await user("e@example.test"));
     await repo.insertToken({ tokenHash: "race", connectionId: connection.id, kind: "refresh", expiresAt: inAnHour() });
