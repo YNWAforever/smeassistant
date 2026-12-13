@@ -866,19 +866,17 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
     removeConversationMember(input: StudioConversationRef & { userId: string }): Promise<boolean> {
       if (!isUuid(input.conversationId) || !isUuid(input.userId)) return Promise.resolve(false);
       return operation(async () => {
-        const owned = (
-          await db().query<{ id: string }>(
-            `SELECT id FROM studio_conversations
-             WHERE id=$1 AND workspace_id=$2 AND created_by=$3
-               AND ${memberScope("$3", "studio_conversations")}`,
-            [input.conversationId, input.workspaceId, input.actorId],
-          )
-        ).rows[0];
-        if (!owned) return false;
+        // Keep the active-owner check and removal under the same row lock as
+        // sharing. A concurrent archive that wins the lock prevents the delete.
         const removed = await db().query(
-          `DELETE FROM studio_conversation_members
-           WHERE conversation_id=$1 AND workspace_id=$2 AND user_id=$3`,
-          [input.conversationId, input.workspaceId, input.userId],
+          `WITH owned AS (
+             SELECT c.id FROM studio_conversations c
+             WHERE c.id=$1 AND c.workspace_id=$2 AND c.created_by=$3 AND c.status='active'
+               AND ${memberScope("$3")} FOR UPDATE
+           )
+           DELETE FROM studio_conversation_members m USING owned
+           WHERE m.conversation_id=owned.id AND m.workspace_id=$2 AND m.user_id=$4`,
+          [input.conversationId, input.workspaceId, input.actorId, input.userId],
         );
         return (removed.rowCount ?? 0) > 0;
       });

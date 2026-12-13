@@ -288,6 +288,21 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Conversation Studio persis
     expect(messages.map((message) => [message.seq, message.role, message.content])).toEqual([[1, "user", "three"]]);
   });
 
+  it("keeps sharing read-only after the creator archives the conversation", async () => {
+    const { workspaceId, actorId, repo } = await setup();
+    const userId = await member();
+    await runtime.query(
+      "INSERT INTO workspace_members(workspace_id,user_id,email,role,accepted_at) VALUES($1,$2,$3,'manager',now())",
+      [workspaceId, userId, `${userId}@studio.test`],
+    );
+    const conversation = await repo.createConversation({ workspaceId, actorId });
+    const ref = { workspaceId, actorId, conversationId: conversation.id };
+    await repo.addConversationMember({ ...ref, userId, role: "editor" });
+    await repo.archiveConversation(ref);
+    expect(await repo.removeConversationMember({ ...ref, userId })).toBe(false);
+    expect(await repo.getConversation({ ...ref, actorId: userId })).toMatchObject({ status: "archived", access_role: "editor" });
+  });
+
   it("shares a conversation with an accepted workspace member and enforces editor/viewer access", async () => {
     const { workspaceId, actorId, repo } = await setup();
     const teammateId = await member();
