@@ -37,7 +37,7 @@ import { interpolate } from "@/lib/share"
 import { accountInitials, resolveLocationSlug, usagePercent } from "@/lib/workspace/shell"
 import { ThemeMenu, WorkspaceTheme } from "@/components/theme/workspace-theme"
 import { ConversationNavigationProvider } from "@/components/workspace/conversation-navigation"
-import { StudioDraftProvider } from "@/components/studio/draft-session"
+import { StudioDraftProvider, useConfirmStudioDeparture } from "@/components/studio/draft-session"
 import { LocationSelect } from "@/components/workspace/location-select"
 import { useFocusClearOfBars } from "@/hooks/use-focus-clear-of-bars"
 import { DemoBadge, EnvironmentBar, LocaleSelect, type ShellWorkspace } from "@/components/product-ui"
@@ -90,6 +90,7 @@ function AccountMenu({ locale, workspace, base }: { locale: PrototypeLocale; wor
 }
 
 export function WorkspaceShell({ locale, workspace, children }: { locale: PrototypeLocale; workspace: ShellWorkspace; children: ReactNode }) {
+  const confirmDeparture = useConfirmStudioDeparture(locale)
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const t = copy[locale].shell
@@ -183,7 +184,7 @@ export function WorkspaceShell({ locale, workspace, children }: { locale: Protot
             <Link href={scopedHref(`${base}/settings/notifications`)} aria-label={notificationsLabel}><Bell />{workspace.unreadNotifications > 0 && <span className="notification-dot" />}</Link>
           </Button>
           <ThemeMenu locale={locale} />
-          <LocaleSelect locale={locale} />
+          <LocaleSelect locale={locale} beforeChange={confirmDeparture} />
           {workspace.demo && <DemoBadge locale={locale} />}
           {!isChat && <div className="mobile-account md:hidden"><AccountMenu locale={locale} workspace={workspace} base={base} /></div>}
           {isChat && <AccountMenu locale={locale} workspace={workspace} base={base} />}

@@ -12,11 +12,12 @@ import { MotionDirector } from "@/components/motion-director"
 import { EnvironmentBar } from "@/components/product/badges"
 import { PublicBrandLink, PublicFooter, PublicNavLinks } from "@/components/public-chrome"
 
-export function LocaleSelect({ locale }: { locale: PrototypeLocale }) {
+export function LocaleSelect({ locale, beforeChange }: { locale: PrototypeLocale; beforeChange?: () => boolean }) {
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
   function changeLocale(nextLocale: string) {
+    if (beforeChange && !beforeChange()) return
     const parts = pathname.split("/").filter(Boolean)
     if (supportedLocales.includes(parts[0] as PrototypeLocale)) parts[0] = nextLocale
     else parts.unshift(nextLocale)

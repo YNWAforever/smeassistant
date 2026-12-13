@@ -43,6 +43,7 @@ export function StudioComposer({
   onStop,
   streaming,
   disabled = false,
+  submitDisabled = false,
   blockedNote,
   onClearBlocked,
   focusKey,
@@ -56,6 +57,7 @@ export function StudioComposer({
   onStop: () => void
   streaming: boolean
   disabled?: boolean
+  submitDisabled?: boolean
   blockedNote?: string | null
   onClearBlocked?: () => void
   focusKey?: number
@@ -116,7 +118,7 @@ export function StudioComposer({
   }, [focusKey])
 
   const tooLong = value.length > maxLength
-  const canSend = !streaming && !disabled && value.trim().length > 0 && !tooLong
+  const canSend = !streaming && !disabled && !submitDisabled && value.trim().length > 0 && !tooLong
   const submit = () => {
     if (!canSend) return
     cancelVoice()

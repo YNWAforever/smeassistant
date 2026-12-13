@@ -7,6 +7,7 @@ import { toast } from "sonner"
 
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
+import { useConfirmStudioDeparture } from "@/components/studio/draft-session"
 import type { PrototypeLocale } from "@/lib/copy"
 import { t as translate } from "@/lib/i18n"
 import { rescanLocation, type ClientResult } from "@/lib/workspace/client"
@@ -39,13 +40,14 @@ export function RescanButton({ locale, workspaceId, locationId, tier, role, cons
   consentPolicyVersion: string
 }) {
   const router = useRouter()
+  const confirmDeparture = useConfirmStudioDeparture(locale)
   const [busy, setBusy] = useState(false)
   if (!canRescan({ tier, role, locationId })) return null
   const t = COPY[locale]
   const paid = tier === "paid"
 
   async function rescan() {
-    if (!locationId || !paid || busy) return
+    if (!locationId || !paid || busy || !confirmDeparture()) return
     setBusy(true)
     const result = await rescanLocation(workspaceId, locationId, { policyVersion: consentPolicyVersion, locale })
     setBusy(false)

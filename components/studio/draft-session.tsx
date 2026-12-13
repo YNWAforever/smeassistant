@@ -106,10 +106,51 @@ function createSession() {
 
 const DraftContext = createContext<ReturnType<typeof createSession> | null>(null)
 
+function confirmDeparture(session: ReturnType<typeof createSession> | null, locale: PrototypeLocale) {
+  return !session?.dirty() || window.confirm(warnings[locale].leave)
+}
+
+/** Programmatic navigations have no anchor click for the provider to guard. */
+export function useConfirmStudioDeparture(locale: PrototypeLocale) {
+  const session = useContext(DraftContext)
+  return () => confirmDeparture(session, locale)
+}
+
+function historyEntry() {
+  const navigation = (window as Window & { navigation?: { currentEntry?: { index: number } } }).navigation
+  return { href: window.location.href, state: window.history.state, index: navigation?.currentEntry?.index }
+}
+
 export function StudioDraftProvider({ locale, workspaceSlug, children }: {
   locale: PrototypeLocale; workspaceSlug: string; children: ReactNode
 }) {
   const [session] = useState(createSession)
+  // The shell renders again on App Router path/query changes. Remember each
+  // committed entry, including chat changes made with replaceState.
+  useLayoutEffect(() => {
+    const base = `/${locale}/owner/${workspaceSlug}`
+    const inside = (path: string) => path === base || path.startsWith(base + "/")
+    let previous = historyEntry()
+    function traverse(event: PopStateEvent) {
+      const next = historyEntry()
+      if (inside(window.location.pathname) || confirmDeparture(session, locale)) {
+        previous = next
+        return
+      }
+      // popstate fires after the URL changes. Stop the router before it
+      // unmounts this workspace and undo the traversal in either direction.
+      event.stopImmediatePropagation()
+      if (previous.index !== undefined && next.index !== undefined && previous.index !== next.index) {
+        window.history.go(previous.index - next.index)
+      } else {
+        // Older browsers expose no traversal direction. Restore the prior
+        // route with its original router state, never draft data.
+        window.history.pushState(previous.state, "", previous.href)
+      }
+    }
+    window.addEventListener("popstate", traverse, true)
+    return () => window.removeEventListener("popstate", traverse, true)
+  })
   useEffect(() => {
     function beforeUnload(event: BeforeUnloadEvent) {
       if (!session.dirty()) return
@@ -123,7 +164,7 @@ export function StudioDraftProvider({ locale, workspaceSlug, children }: {
       if (!(link instanceof HTMLAnchorElement) || link.target === "_blank" || link.hasAttribute("download")) return
       const base = `/${locale}/owner/${workspaceSlug}`
       if (link.origin !== window.location.origin || link.pathname === base || link.pathname.startsWith(base + "/")) return
-      if (!window.confirm(warnings[locale].leave)) event.preventDefault()
+      if (!confirmDeparture(session, locale)) event.preventDefault()
     }
     window.addEventListener("beforeunload", beforeUnload)
     window.addEventListener("pagehide", session.clear)

@@ -113,9 +113,11 @@ type RetryIntent =
   | ({ kind: "recover" } & Recovery)
 
 function mergeConversation(list: StudioConversation[], conversation: StudioConversation): StudioConversation[] {
-  return list.some((entry) => entry.id === conversation.id)
-    ? list.map((entry) => (entry.id === conversation.id ? conversation : entry))
-    : [conversation, ...list]
+  // Archive is terminal. A history or status read may predate the archive.
+  const existing = list.find(entry => entry.id === conversation.id)
+  if (!existing) return [conversation, ...list]
+  if (existing.status === "archived") return list
+  return list.map(entry => entry.id === conversation.id ? conversation : entry)
 }
 
 function mergeMessage(list: StudioMessage[], message: StudioMessage): StudioMessage[] {
@@ -500,7 +502,7 @@ function StudioReader({
 
   async function send(text: string) {
     const content = text.trim()
-    if (!content || content.length > STUDIO_MESSAGE_MAX || composerDisabled) return
+    if (!content || content.length > STUDIO_MESSAGE_MAX || submitDisabled) return
     setAiBlocked(null)
     const operation = beginOperation()
     setError(null)
@@ -634,6 +636,31 @@ function StudioReader({
       return
     }
 
+    // A pre-stream 404 can also mean a withdrawn document or search brief.
+    // Preserve this unsent message before awaiting the independent chat read.
+    if (!savedUserId && result.status === 404 && evidence.length > 0) {
+      setOptimisticUser(null)
+      setDraftText(text, conversationId)
+      setRecovering(true)
+      const status = await readStudioConversation(workspaceId, conversationId, { limit: 1 })
+      if (operation !== operationRef.current) return
+      setRecovering(false)
+      if (!status.ok) {
+        if (accessLost(status)) return revoke()
+        setError({ code: status.code, message: studioErrorText(t, status.code), retryable: false })
+        return
+      }
+      const current = status.data.conversation
+      if (current.id !== conversationId || current.locationId !== locationId) return revoke()
+      setConversations(rows => mergeConversation(rows, current))
+      if (current.status === "active" && current.accessRole !== "viewer") {
+        // Reopen the picker with a fresh library and restore only valid ids.
+        setNewChatKey(key => key + 1)
+        setVerified(null)
+        setError({ code: "unavailable", message: t.evidence.failed, retryable: false })
+      }
+      return
+    }
     if (accessLost(result)) return revoke()
     if (result.code === "archived") {
       setOptimisticUser(null)
@@ -891,6 +918,9 @@ function StudioReader({
 
   const blockedNote = archived ? t.notices.archived : aiBlocked ? studioBlockedText(t, aiBlocked) : null
   const composerDisabled = streaming || sending || recovering || loadingConversation || readOnly || checkingEvidence
+  // The outgoing reader will abort any turn when the new server page mounts.
+  // Allow edits to the destination slot but wait for that page before sending.
+  const submitDisabled = composerDisabled || initialLocationSlug !== locationSlug
   const homeHref = `/${locale}/owner/${workspaceSlug}?location=${encodeURIComponent(locationSlug)}`
   const notesHref = `/${locale}/owner/${workspaceSlug}/conversation/notes?location=${encodeURIComponent(locationSlug)}`
 
@@ -1024,7 +1054,7 @@ function StudioReader({
                   locale={locale}
                   workspaceName={workspaceName}
                   chips={initialLocationSlug === locationSlug ? chips : []}
-                  disabled={composerDisabled}
+                  disabled={submitDisabled}
                   onStarter={(message) => void send(message)}
                 />
               }
@@ -1041,7 +1071,7 @@ function StudioReader({
             selected={evidence}
             onAccessLost={revoke}
             onChange={setEvidence}
-            disabled={composerDisabled}
+            disabled={submitDisabled}
             canUpload={role === "owner"}
           />
           <StudioComposer
@@ -1052,6 +1082,7 @@ function StudioReader({
             onStop={stopTurn}
             streaming={streaming}
             disabled={composerDisabled}
+            submitDisabled={submitDisabled}
             blockedNote={blockedNote}
             onClearBlocked={aiBlocked ? () => setAiBlocked(null) : undefined}
             focusKey={focusKey}

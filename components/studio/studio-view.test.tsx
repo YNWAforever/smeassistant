@@ -3,15 +3,19 @@ import Link from "next/link"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+const push = vi.hoisted(() => vi.fn())
 vi.mock("next/navigation", () => ({
   usePathname: () => "/en/owner/kam-man-house/studio",
   useSearchParams: () => new URLSearchParams(),
-  useRouter: () => ({ push: vi.fn(), replace: (href: string) => window.history.replaceState(null, "", href), refresh: vi.fn() }),
+  useRouter: () => ({ push, replace: (href: string) => window.history.replaceState(null, "", href), refresh: vi.fn() }),
 }))
 
 import { StudioView, type StudioViewProps } from "@/components/studio/studio-view"
 import { StudioDraftProvider } from "@/components/studio/draft-session"
 import { ConversationNavigationProvider } from "@/components/workspace/conversation-navigation"
+import { WorkspacePageFrame } from "@/components/workspace-shell"
+import { RescanButton } from "@/components/workspace/rescan-button"
+import { copy } from "@/lib/copy"
 import { studioText } from "@/lib/studio/copy"
 import type {
   StudioContextSummary,
@@ -290,6 +294,180 @@ describe("StudioView ??rail and continuity", () => {
   function switchTo(value: string) {
     fireEvent.change(screen.getByRole("combobox", { name: t.context.location }), { target: { value } })
   }
+
+  it.each(["document", "brief", "revoked", "offline"] as const)("checks the chat after an evidence 404 (%s)", async outcome => {
+    let submitted = false
+    let checked = false
+    installFetch((url, init) => {
+      if (url.includes("/documents?")) return jsonResponse({ versions: submitted && outcome === "document"
+        ? [] : [{ id: "menu", title: "Shop menu", truncated: false }] })
+      if (url.includes("/search?")) return jsonResponse({ records: submitted && outcome === "brief"
+        ? [] : [{ id: "season", approvedAt: "2026-01-01", brief: { en: { title: "Seasonal brief" } } }] })
+      if (url.includes("/messages") && init.method === "POST") {
+        submitted = true
+        return jsonResponse({ error: "not_found" }, 404)
+      }
+      if (url.startsWith(`/api/studio/conversations/${branch.id}?`) && init.method === "GET") {
+        checked = submitted
+        if (submitted && outcome === "revoked") return jsonResponse({ error: "not_found" }, 404)
+        if (submitted && outcome === "offline") return jsonResponse({ error: "unavailable" }, 503)
+        return jsonResponse({ conversation: branch, messages: [], hasMore: false })
+      }
+      return jsonResponse({ error: "unavailable" }, 503)
+    })
+    render(<StudioView {...baseProps({ locations, locationSlug: "tin-hau", conversations: [branch] })} />)
+    fireEvent.change(composer(), { target: { value: "Unrelated new draft" } })
+    fireEvent.click(screen.getByRole("button", { name: branch.title }))
+    await waitFor(() => expect(composer()).toHaveValue(""))
+    fireEvent.click(screen.getByRole("button", { name: t.evidence.title }))
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Shop menu" }))
+    fireEvent.click(screen.getByRole("checkbox", { name: "Seasonal brief" }))
+    fireEvent.change(composer(), { target: { value: "Save this question" } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    const alert = await screen.findByRole("alert")
+    expect(checked).toBe(true)
+    expect(fetchMock.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1)
+    if (outcome === "revoked") {
+      expect(screen.queryByLabelText(t.composer.label)).toBeNull()
+      expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true)
+      return
+    }
+    expect(composer()).toHaveValue("Save this question")
+    expect(alert).not.toHaveTextContent(t.errors.not_found)
+    if (outcome !== "offline") {
+      const remaining = outcome === "document" ? "Seasonal brief" : "Shop menu"
+      const removed = outcome === "document" ? "Shop menu" : "Seasonal brief"
+      await screen.findByRole("button", { name: `${t.evidence.remove}: ${remaining}` })
+      expect(screen.queryByRole("button", { name: `${t.evidence.remove}: ${removed}` })).toBeNull()
+    }
+    fireEvent.click(screen.getAllByRole("button", { name: t.header.newChat })[0])
+    expect(composer()).toHaveValue("Unrelated new draft")
+  })
+
+  it.each(["location", "rail"] as const)("blocks submit during delayed %s navigation until the server scope commits", async source => {
+    installFetch(url => {
+      if (url.includes("/messages")) return jsonResponse({ error: "conversation_busy" }, 409)
+      if (url.includes(branch.id)) return jsonResponse({ conversation: branch, messages: [], hasMore: false })
+      return jsonResponse({ conversations: [branch] })
+    })
+    const props = baseProps({ locations, conversations: [branch] })
+    const view = render(<StudioView {...props} />)
+    if (source === "rail") fireEvent.click(screen.getByRole("button", { name: branch.title }))
+    else switchTo("tin-hau")
+    await waitFor(() => expect(screen.getByRole("combobox", { name: t.context.location })).toHaveValue("tin-hau"))
+    fireEvent.change(composer(), { target: { value: "Wait for Tin Hau" } })
+    fireEvent.keyDown(composer(), { key: "Enter" })
+    expect(fetchMock.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(0)
+    expect(screen.getByRole("button", { name: t.composer.send })).toBeDisabled()
+    for (const starter of within(screen.getByRole("list", { name: t.empty.eyebrow })).getAllByRole("button")) {
+      expect(starter).toBeDisabled()
+    }
+    view.rerender(<StudioView {...props} locationSlug="tin-hau" activeConversationId={source === "rail" ? branch.id : null} />)
+    expect(composer()).toHaveValue("Wait for Tin Hau")
+    expect(screen.getByRole("button", { name: t.composer.send })).toBeEnabled()
+  })
+
+  it("does not let late history reopen archived controls", async () => {
+    let finish!: (response: Response) => void
+    installFetch((_url, init) => init.method === "PATCH"
+      ? jsonResponse({ conversation: { ...conversationA, status: "archived" } })
+      : new Promise<Response>(resolve => { finish = resolve }))
+    render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id,
+      initialMessages: [assistantMessage(2, "Recent answer")], initialHasMore: true })} />)
+    fireEvent.click(screen.getByRole("button", { name: t.thread.loadEarlier }))
+    fireEvent.click(screen.getByRole("button", { name: `${t.rail.archive}: ${conversationA.title}` }))
+    await screen.findByText(t.notices.archived)
+    await act(async () => finish(jsonResponse({ conversation: conversationA, messages: [userMessage(1, "Earlier question")], hasMore: false })))
+    expect(composer()).toBeDisabled()
+    expect(screen.queryByRole("button", { name: `${t.rail.rename}: ${conversationA.title}` })).toBeNull()
+    expect(screen.getByText(t.notices.archived)).toBeInTheDocument()
+  })
+
+  it.each([false, true])("guards the workspace locale selector with a dirty draft (leave %s)", async leave => {
+    const confirm = vi.fn(() => leave)
+    vi.stubGlobal("confirm", confirm)
+    render(<WorkspacePageFrame locale="en" workspace={{
+      slug: WORKSPACE_SLUG, name: "Shop", avatarInitial: "S", conversationEnabled: true, demo: false,
+      locations, defaultLocationSlug: "yik-yam", account: { name: "Member", email: "member@example.test", roleLabel: "Owner" },
+      usage: { approvedDeliveries: 0, allowance: 3 }, unreadNotifications: 0,
+    }}>
+      <StudioView {...baseProps()} />
+    </WorkspacePageFrame>)
+    fireEvent.change(composer(), { target: { value: "Keep this question" } })
+    fireEvent.keyDown(screen.getByRole("combobox", { name: copy.en.product.language }), { key: "繁" })
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce())
+    if (leave) expect(push).toHaveBeenCalledWith(expect.stringMatching(/^\/zh-HK\/owner\//))
+    else {
+      expect(push).not.toHaveBeenCalled()
+      expect(composer()).toHaveValue("Keep this question")
+    }
+  })
+
+  it("guards the route out to scanning before a client-side departure", async () => {
+    const confirm = vi.fn(() => false)
+    vi.stubGlobal("confirm", confirm)
+    installFetch(() => jsonResponse({ jobId: "local-only" }))
+    render(<StudioDraftProvider locale="en" workspaceSlug={WORKSPACE_SLUG}>
+      <StudioView {...baseProps()} />
+      <RescanButton locale="en" workspaceId={WORKSPACE_ID} workspaceSlug={WORKSPACE_SLUG} locationId="loc-1"
+        tier="paid" role="owner" consentPolicyVersion="test" />
+    </StudioDraftProvider>)
+    fireEvent.change(composer(), { target: { value: "Unsent question" } })
+    fireEvent.click(screen.getByRole("button", { name: "Rescan" }))
+    fireEvent.click(await screen.findByRole("button", { name: "I agree, rescan now" }))
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it.each([1, 4])("undoes a cancelled history jump from entry 3 to %i without overwriting history", index => {
+    const entry = { index: 3 }
+    vi.stubGlobal("navigation", { currentEntry: entry })
+    vi.stubGlobal("confirm", vi.fn(() => false))
+    window.history.replaceState(null, "", `/en/owner/${WORKSPACE_SLUG}/conversation`)
+    render(<StudioView {...baseProps()} />)
+    fireEvent.change(composer(), { target: { value: "Keep this draft" } })
+    const go = vi.spyOn(window.history, "go").mockImplementation(() => {})
+    try {
+      entry.index = index
+      window.history.replaceState(null, "", "/en/owner/select-workspace")
+      window.dispatchEvent(new PopStateEvent("popstate"))
+      expect(go).toHaveBeenCalledWith(3 - index)
+      expect(composer()).toHaveValue("Keep this draft")
+    } finally {
+      go.mockRestore()
+    }
+  })
+
+  it("guards browser history traversal leaving the workspace without interrupting internal history", () => {
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    vi.stubGlobal("confirm", confirm)
+    const base = `/en/owner/${WORKSPACE_SLUG}`
+    window.history.replaceState(null, "", base + "/conversation")
+    render(<StudioView {...baseProps()} />)
+    fireEvent.change(composer(), { target: { value: "Unsent question" } })
+    const navigate = vi.fn()
+    window.addEventListener("popstate", navigate)
+    function traverse(path: string) {
+      window.history.replaceState(null, "", path)
+      window.dispatchEvent(new PopStateEvent("popstate"))
+    }
+    try {
+      traverse(base + "/actions")
+      expect(confirm).not.toHaveBeenCalled()
+      expect(navigate).toHaveBeenCalledOnce()
+      traverse("/en/owner/select-workspace")
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(navigate).toHaveBeenCalledOnce()
+      expect(window.location.pathname).toBe(base + "/actions")
+      expect(composer()).toHaveValue("Unsent question")
+      traverse("/zh-HK/owner/" + WORKSPACE_SLUG)
+      expect(confirm).toHaveBeenCalledTimes(2)
+      expect(navigate).toHaveBeenCalledTimes(2)
+    } finally {
+      window.removeEventListener("popstate", navigate)
+    }
+  })
 
   it("binds the header, evidence, task links, URL and submit to the selected chat's branch", async () => {
     const message = assistantMessage(1, "Tin Hau answer", [{ kind: "next_step", step: { kind: "open_actions" } }], branch)
