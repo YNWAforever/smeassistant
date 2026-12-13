@@ -117,11 +117,11 @@ export function artifactRepository(client?: Executor) {
  }
  async function versionScope(versionId: string): Promise<VersionScope | null> {
   return operation(async () => {
-   const row=(await db().query<{id:string;action_id:string;workspace_id:string;location_id:string|null}>(`SELECT v.id,v.action_id,a.workspace_id,a.location_id FROM output_versions v
+   const row=(await db().query<{id:string;action_id:string;workspace_id:string;location_id:string|null;campaign:boolean}>(`SELECT v.id,v.action_id,a.workspace_id,a.location_id,v.meta ? 'campaign_run_id' AS campaign FROM output_versions v
     JOIN actions a ON a.id=v.action_id AND a.workspace_id=v.workspace_id
     WHERE v.id=$1 AND ${ACTION_SCOPE_PREDICATE}
     AND (v.action_run_id IS NULL OR EXISTS(SELECT 1 FROM action_runs r WHERE r.id=v.action_run_id AND r.action_id=a.id AND r.workspace_id=a.workspace_id))`,[versionId])).rows[0];
-   return row ? {versionId:row.id,actionId:row.action_id,workspaceId:row.workspace_id,locationId:row.location_id} : null;
+   return row ? {versionId:row.id,actionId:row.action_id,workspaceId:row.workspace_id,locationId:row.location_id,...(row.campaign && {campaign:true as const})} : null;
   });
  }
  async function requireVersion(versionId: string) {

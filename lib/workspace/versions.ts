@@ -244,6 +244,8 @@ export interface ActionScope {
 
 export interface VersionScope extends ActionScope {
   versionId: string;
+  /** Server-derived. Campaign text requires a fresh commercial check on approval. */
+  campaign?: true;
 }
 
 export async function loadActionScope(
