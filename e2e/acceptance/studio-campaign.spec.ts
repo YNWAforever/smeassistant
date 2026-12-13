@@ -730,6 +730,9 @@ test.describe("Owner Studio guided promotion", () => {
     await reset();
     await page.route("**" + path, async route => {
       keys.push(route.request().postDataJSON().idempotency_key);
+      // Reconfirm after the browser sends the repeat request. A preceding
+      // refresh could otherwise see the new offer and remove Copy first.
+      if (keys.length === 3) await changeOffer(page, lunch);
       if (keys.length > 1) return route.continue();
       const receipt = await route.fetch();
       expect(receipt.status()).toBe(200);
@@ -748,10 +751,10 @@ test.describe("Owner Studio guided promotion", () => {
     expect(keys[1]).toBe(keys[0]);
     expect(await clipboard()).toBe(lunch.body);
     await reset();
-    await changeOffer(page, lunch);
-    const blocked = page.waitForResponse(r => r.url().endsWith(path));
+    const blocked = page.waitForResponse(r => r.url().endsWith(path), { timeout: 30_000 });
     await copy.click();
     expect((await blocked).status()).toBe(409);
+    expect(keys).toEqual([keys[0], keys[0], keys[0]]);
     expect(await clipboard()).toBe("unchanged");
     expect(usage()).toBe("1");
     expect(sql(environment.db, `SELECT count(*) FROM deliveries WHERE version_id='${versionId}'`)).toBe("1");
