@@ -3,7 +3,7 @@ import { copyFollowUpCopy } from "@/lib/workspace/copy-follow-up"
 import { toast } from "sonner"
 
 import type { DemoAssistantRunResponse } from "@/lib/pocket-assistant/contracts"
-import { copyToClipboard, downloadText } from "@/lib/download"
+import { beginClipboardWrite, copyToClipboard, downloadText } from "@/lib/download"
 import { approveVersion, decideVersion, exportVersion, markApplied as markAppliedRequest, retractApplied as retractAppliedRequest, runAction, saveAssistantVersion, saveBrandFacts, saveVersion, updateAction, type ClientResult } from "@/lib/workspace/client"
 import { t } from "@/lib/i18n"
 import { fill } from "@/lib/copy-ui"
@@ -376,8 +376,18 @@ export function createEditorActions(state: EditorState) {
   }
 
   async function deliverVersion(mode: "export" | "copy", selectedVersion: NonNullable<EditorState["selectedVersion"]>) {
-    const result = await exportVersion(selectedVersion.id, mode, ...actor).catch(() =>
+    const receiptRequest = exportVersion(selectedVersion.id, mode, ...actor).catch(() =>
       ({ ok: false, error: "invalid_receipt", status: 0 } as const))
+    const active = () => !campaignReview || state.reviewActive.current
+    // Start on the click stack. Never hand the clipboard a stale or refused draft.
+    const pendingCopy = mode === "copy" ? beginClipboardWrite(
+      receiptRequest.then(receipt => receipt.ok && active() ? selectedVersion.body : null)
+    ) : undefined
+    const result = await receiptRequest
+    const copyApproved = async () => {
+      if (pendingCopy && await pendingCopy) return true
+      return result.ok && active() && copyToClipboard(selectedVersion.body)
+    }
     // Access or the selected review may have changed during the server read.
     if (campaignReview && !state.reviewActive.current) return
     if (!result.ok && (result.error === "invalid_receipt" || result.error === "network")) {
@@ -406,7 +416,7 @@ export function createEditorActions(state: EditorState) {
       const receipt = `${counted ? t.counted : t.repeat} ${t.usage} ${total}`
       let initiated = false
       try {
-        if (mode === "copy") initiated = await copyToClipboard(selectedVersion.body)
+        if (mode === "copy") initiated = await copyApproved()
         else {
           download()
           initiated = true
@@ -446,7 +456,7 @@ export function createEditorActions(state: EditorState) {
     if (mode === "export") {
       download()
     } else {
-      const copied = await copyToClipboard(selectedVersion.body)
+      const copied = await copyApproved()
       if (!copied) {
         toast.error(ac.toasts.clipboard)
         // The delivery is recorded either way. A first copy still says usage went

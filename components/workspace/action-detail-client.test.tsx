@@ -47,7 +47,7 @@ vi.mock("@/lib/workspace/client", async (importOriginal) => ({
   saveAssistantVersion: clientMocks.saveAssistantVersion,
 }));
 vi.mock("sonner", () => ({ toast: toastMocks }));
-const downloadMocks = vi.hoisted(() => ({ copyToClipboard: vi.fn(async () => true), downloadText: vi.fn() }));
+const downloadMocks = vi.hoisted(() => ({ beginClipboardWrite: vi.fn(), copyToClipboard: vi.fn(async () => true), downloadText: vi.fn() }));
 vi.mock("@/lib/download", () => downloadMocks);
 
 vi.mock("next/navigation", () => ({
@@ -611,6 +611,36 @@ describe("Studio campaign review", () => {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Copy" })); });
     expect(clientMocks.exportVersion).toHaveBeenCalledWith(edit.id, "copy", expect.objectContaining({ userId: "owner" }));
     expect(downloadMocks.copyToClipboard).not.toHaveBeenCalled();
+  });
+
+  it("starts Copy synchronously and releases the exact version only on a valid receipt", async () => {
+    renderLive(<ActionDetailClient {...campaign({ ...edit, approval_state: "approved" })} />);
+    let settle!: (result: unknown) => void;
+    clientMocks.exportVersion.mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
+    let text: string | null | undefined;
+    downloadMocks.beginClipboardWrite.mockImplementationOnce((payload: Promise<string | null>) =>
+      payload.then(value => { text = value; return true; }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(downloadMocks.beginClipboardWrite).toHaveBeenCalledOnce();
+    expect(text).toBeUndefined();
+    expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
+    await act(async () => { settle({ ok: true, data: { counted: true, usage: { approved_deliveries: 1, allowance: 3 } } }); });
+    expect(text).toBe(edit.body);
+    expect(downloadMocks.copyToClipboard).not.toHaveBeenCalled();
+    expect(clientMocks.recordCopyFollowUp).toHaveBeenCalledOnce();
+  });
+
+  it("cancels the deferred clipboard payload if the review closes during authorization", async () => {
+    const view = renderLive(<ActionDetailClient {...campaign({ ...edit, approval_state: "approved" })} />);
+    let settle!: (result: unknown) => void;
+    clientMocks.exportVersion.mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    const payload = downloadMocks.beginClipboardWrite.mock.calls[0][0];
+    view.unmount();
+    await act(async () => { settle({ ok: true, data: { counted: true, usage: { approved_deliveries: 1, allowance: 3 } } }); });
+    expect(await payload).toBeNull();
+    expect(downloadMocks.copyToClipboard).not.toHaveBeenCalled();
+    expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
   });
 
   it("stops a stale delivery on server refusal before accessing the device", async () => {
