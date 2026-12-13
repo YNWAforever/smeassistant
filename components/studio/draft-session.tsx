@@ -152,11 +152,14 @@ export function StudioDraftProvider({ locale, workspaceSlug, userId, workspaceId
     if (!workspaceId || !userId || revoked) return
     const headers = { [EXPECTED_ACTOR]: userId }
     const url = `/api/studio/conversations?workspaceId=${encodeURIComponent(workspaceId)}`
-    const controller = new AbortController()
-    let checking = false
+    let activeCheck: AbortController | undefined
     async function revalidate() {
-      if (checking || document.visibilityState === "hidden") return
-      checking = true
+      if (document.visibilityState === "hidden") return
+      // A previous request may have been authenticated before another tab
+      // changed accounts. Each return must check the current session.
+      activeCheck?.abort()
+      const controller = new AbortController()
+      activeCheck = controller
       try {
         const response = await fetch(url, { method: "HEAD", cache: "no-store", credentials: "same-origin",
           headers, signal: controller.signal })
@@ -165,13 +168,13 @@ export function StudioDraftProvider({ locale, workspaceSlug, userId, workspaceId
         // A network outage does not prove a change of account. Mutations
         // still require the mounted member to match the authenticated actor.
       } finally {
-        checking = false
+        if (activeCheck === controller) activeCheck = undefined
       }
     }
     window.addEventListener("focus", revalidate)
     document.addEventListener("visibilitychange", revalidate)
     return () => {
-      controller.abort()
+      activeCheck?.abort()
       window.removeEventListener("focus", revalidate)
       document.removeEventListener("visibilitychange", revalidate)
     }

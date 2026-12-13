@@ -36,7 +36,7 @@ it("locks the offer before correction and keeps a successor's open slot", async 
   const sql = query.mock.calls.map(([statement]) => statement);
   const offer = sql.findIndex(statement => statement.includes("FROM offers") && statement.includes("FOR UPDATE"));
   expect(offer).toBeGreaterThan(0);
-  expect(offer).toBeLessThan(sql.findIndex(statement => /FROM actions WHERE .*FOR UPDATE/.test(statement)));
+  expect(offer).toBeLessThan(sql.findIndex(statement => /FROM actions WHERE .*FOR NO KEY UPDATE/.test(statement)));
   const reopen = sql.find(statement => statement.includes("UPDATE actions"));
   expect(reopen).toContain("dedupe_key");
   expect(reopen).toContain("NOT IN ('completed','dismissed','cancelled','expired')");

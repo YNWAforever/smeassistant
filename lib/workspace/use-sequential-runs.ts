@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 
-import { runAction, type ClientResult, type RunActionResult } from "@/lib/workspace/client"
+import { runAction, type ClientResult, type MutationActor, type RunActionResult } from "@/lib/workspace/client"
 
 /**
  * One-at-a-time draft runs, shared by the offer promotion panel and the starter
@@ -25,6 +25,8 @@ export type RowState = "idle" | "generating" | "draft_ready" | "needs_input" | "
 export type StopReason = "ai_paused" | "ai_budget_reached"
 
 export interface SequentialRunsOptions {
+  /** Offers can resume an existing Studio task. Pin the member for every run and retry. */
+  actor?: MutationActor
   onStop?: (reason: StopReason) => void
   /** Default true. */
   stopOnRefusal?: boolean
@@ -83,7 +85,8 @@ export function useSequentialRuns(opts: SequentialRunsOptions = {}): SequentialR
   const runOne = useCallback(
     async (actionId: string): Promise<StopReason | null> => {
       setRow(actionId, "generating")
-      const result = await runAction(actionId)
+      const { actor } = options.current
+      const result = actor ? await runAction(actionId, undefined, actor) : await runAction(actionId)
       const refused = options.current.stopOnRefusal !== false ? refusalReason(result) : null
       setRow(actionId, refused ? "paused" : classifyRun(result))
       setResults((latest) => ({ ...latest, [actionId]: result }))

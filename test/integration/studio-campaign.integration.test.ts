@@ -698,6 +698,42 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     expect(llm).toHaveBeenCalledTimes(1);
   });
 
+  it("withdraws an ordinary offer report while the next approval holds its action key", async () => {
+    const { workspaceId, actionId } = await example();
+    const repo = artifactRepository(runtime);
+    const { version_id: versionId } = await repo.createOutputVersion({
+      actionId, actor: actorId, authorType: "user", actionRunId: null, body: "Lunch",
+      alt: null, meta: {}, baseVersionId: null, offerRevision: 1,
+    });
+    expect((await repo.versionScope(versionId))?.campaign).toBeUndefined();
+    await repo.approveOutputVersion(versionId, actorId, null);
+    await repo.exportOutputVersion(versionId, actorId, "copy", randomUUID());
+    const next = await createVersion(repo, { actionId, actorId, authorType: "user", body: "New lunch", baseVersionId: versionId });
+    const applications = applicationRepository(runtime);
+    expect(await applications.assertApplied({
+      workspace_id: workspaceId, action_id: actionId, output_version_id: versionId, asserted_by: actorId,
+      source: "owner_asserted", note: null, evidence: null,
+    }, new Date().toISOString())).toMatchObject({ ok: true });
+
+    const { result, correction } = await withTransaction(async client => {
+      // Pause an ordinary approval at the same KEY SHARE taken by approve_output_version.
+      await client.query("SELECT id FROM actions WHERE id=$1 FOR KEY SHARE", [actionId]);
+      let done = false;
+      const correction = Promise.allSettled([applications.retract(workspaceId, actionId, actorId, new Date().toISOString())])
+        .finally(() => { done = true; });
+      await vi.waitFor(async () => {
+        const blocked = await client.query(
+          "SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)) LIMIT 1",
+        );
+        expect(done || blocked.rows.length > 0).toBe(true);
+      }, { timeout: 5000, interval: 20 });
+      const result = await artifactRepository(client).approveOutputVersion(next.versionId, actorId, null);
+      return { result, correction };
+    }, runtime);
+    expect(result).toMatchObject({ kind: "approved", version_id: next.versionId });
+    expect(await correction).toEqual([{ status: "fulfilled", value: { retracted: 1 } }]);
+  });
+
   it("resumes and refreshes a promotion while approval holds the action and waits for the offer", async () => {
     const { workspaceId, actionId, offerId, chat, submit } = await scenario();
     const { versionId } = await submit();

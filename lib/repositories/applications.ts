@@ -235,7 +235,9 @@ export function applicationRepository(client?: Pick<Pool, 'query'> & Partial<Pic
         );
         // Retraction is task-wide. Authorize every affected campaign origin
         // before withdrawing any claim, serialized with reports and reminders.
-        await conn.query('SELECT id FROM actions WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspaceId, actionId]);
+        // Approval may hold KEY SHARE on the action while it waits for the
+        // offer. We change no key, so serialize other writers without blocking it.
+        await conn.query('SELECT id FROM actions WHERE workspace_id=$1 AND id=$2 FOR NO KEY UPDATE', [workspaceId, actionId]);
         // Separate the origin lookup so legacy tasks have no dependency on Studio tables.
         const origins = await conn.query<{ id: string }>(
           `SELECT DISTINCT v.id FROM action_applications p JOIN actions a ON a.workspace_id=p.workspace_id AND a.id=p.action_id

@@ -454,6 +454,22 @@ describe("Studio promotion entry", () => {
     expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/run"))).toHaveLength(1)
   })
 
+  it("rechecks a second tab return while an earlier identity response is still in flight", async () => {
+    let release!: (value: Response) => void
+    const original = new Promise<Response>(resolve => { release = resolve })
+    let checks = 0
+    installFetch(() => ++checks === 1 ? original : new Response(null, { status: 403 }))
+    render(<StudioView {...baseProps({ campaignInputs })} />)
+    fireEvent.change(screen.getByLabelText(/What should this promotion achieve/), { target: { value: "Private goal" } })
+    await act(async () => { window.dispatchEvent(new Event("focus")) })
+    expect(checks).toBe(1)
+    await act(async () => { window.dispatchEvent(new Event("focus")) })
+    await act(async () => { release(new Response(null, { status: 204 })) })
+    expect(checks).toBe(2)
+    expect(screen.queryByDisplayValue("Private goal")).toBeNull()
+    expect(screen.getByRole("alert")).toHaveTextContent(t.errors.not_found)
+  })
+
   it("clears the mounted brief and ordinary draft when focus detects another account", async () => {
     installFetch(() => new Response(null, { status: 403 }))
     const router = { push, pathname: "/en/owner/kam-man-house/conversation", asPath: "/en/owner/kam-man-house/conversation" }

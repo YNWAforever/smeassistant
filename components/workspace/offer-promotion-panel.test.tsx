@@ -14,6 +14,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
+import { StudioDraftProvider } from "@/components/studio/draft-session";
 import { OfferPromotionPanel } from "@/components/workspace/offer-promotion-panel";
 import { copy } from "@/lib/copy";
 
@@ -31,6 +32,24 @@ function mount(overrides: Partial<React.ComponentProps<typeof OfferPromotionPane
 describe("OfferPromotionPanel", () => {
   beforeEach(() => { clientMocks.createPromotions.mockReset(); clientMocks.runAction.mockReset(); });
   afterEach(cleanup);
+
+  it("passes the mounted actor through Offers when a Studio task is reused and retried", async () => {
+    clientMocks.createPromotions.mockResolvedValue({ ok: true, data: { actions: [
+      { channel: "instagram", actionId: "studio-task", created: false },
+    ] } });
+    clientMocks.runAction.mockResolvedValueOnce(FAILED).mockResolvedValueOnce(READY);
+    render(
+      <StudioDraftProvider locale="en" workspaceSlug="kam-man-house" userId="member-1" workspaceId="workspace-1">
+        <OfferPromotionPanel locale="en" offerId="offer-1" offerTitle="Lunch" usage="unavailable" canCreate actionsHref="/actions" />
+      </StudioDraftProvider>,
+    );
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: text.promotion.create })); });
+    const actor = expect.objectContaining({ userId: "member-1" });
+    expect(clientMocks.createPromotions).toHaveBeenCalledWith("offer-1", undefined, undefined, actor);
+    expect(clientMocks.runAction).toHaveBeenCalledWith("studio-task", undefined, actor);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: new RegExp(text.promotion.retry) })); });
+    expect(clientMocks.runAction).toHaveBeenNthCalledWith(2, "studio-task", undefined, actor);
+  });
 
   it("states the delivery unit and this month's usage before any request is made", () => {
     mount();
