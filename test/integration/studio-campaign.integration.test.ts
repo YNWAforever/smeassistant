@@ -224,6 +224,61 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     expect(await applications.retract(workspaceId, actionId, editor, new Date().toISOString())).toEqual({ retracted: 2 });
   });
 
+  it.each(["replaced", "reconfirmed", "expired"] as const)(
+    "revalidates a previous export key when the approved offer or version is %s", async change => {
+      const { workspaceId, repo, versionId, actionId, offerId } = await review(true);
+      await repo.approveOutputVersion(versionId, actorId, null);
+      const key = randomUUID();
+      const mode = change === "replaced" ? "copy" : "export";
+      const deliver = () => repo.exportOutputVersion(versionId, actorId, mode, key);
+      const receipt = await deliver();
+      expect(receipt).toMatchObject({ counted: true, version_id: versionId });
+      expect(await deliver()).toMatchObject({ counted: false, delivery_id: receipt.delivery_id, version_id: versionId });
+
+      if (change === "replaced") {
+        const v2 = await createVersion(repo, { actionId, actorId, authorType: "user", baseVersionId: versionId, body: "New lunch copy" });
+        await repo.approveOutputVersion(v2.versionId, actorId, null);
+      } else if (change === "reconfirmed") {
+        await runtime.query("UPDATE offers SET revision=2,status='draft',confirmed_at=NULL,confirmed_by=NULL,details='Salad' WHERE id=$1", [offerId]);
+        await runtime.query("SELECT public.confirm_offer($1,$2,2)", [offerId, actorId]);
+      } else {
+        await runtime.query("UPDATE offers SET valid_from=CURRENT_DATE-10,valid_until=CURRENT_DATE-5 WHERE id=$1", [offerId]);
+      }
+      await expect(deliver()).rejects.toThrow(change === "replaced" ? /not_approved|version_closed|version_conflict/
+        : change === "expired" ? "offer_expired" : "offer_changed");
+      expect((await runtime.query("SELECT id,counted FROM deliveries WHERE workspace_id=$1", [workspaceId])).rows)
+        .toEqual([{ id: receipt.delivery_id, counted: true }]);
+      expect((await runtime.query("SELECT approved_deliveries FROM workspace_usage WHERE workspace_id=$1", [workspaceId])).rows)
+        .toEqual([{ approved_deliveries: 1 }]);
+    },
+  );
+
+  it("withdraws a report even when a newer promotion has taken the same open slot", async () => {
+    const { workspaceId, offerId, actionId, versionId, repo, report, retract, load } = await review();
+    await repo.approveOutputVersion(versionId, actorId, null);
+    await repo.exportOutputVersion(versionId, actorId, "copy", randomUUID());
+    expect(await report()).toMatchObject({ ok: true });
+    const closed = (await runtime.query("SELECT * FROM actions WHERE id=$1", [actionId])).rows[0];
+    expect(closed.action_state).toBe("completed");
+    const scope = (await offerRepository(runtime).scope(offerId))!;
+    const next = await withLockedOffer(scope, {
+      workspaceId, userId: actorId, workspaceSlug: "test", email: "campaign@example.test", role: "owner", locationScope: null,
+    }, "promote", locked => actionMutationRepository(locked.client).createObjective(
+      { ...closed, source: "owner_objective", action_state: "ready" }, locked,
+    ), runtime);
+    expect(next.created).toBe(true);
+    expect(next.id).not.toBe(actionId);
+    expect(await retract()).toEqual({ retracted: 1 });
+    expect(await retract()).toEqual({ retracted: 0 });
+    expect(await load()).toMatchObject({ posting: { versionId, status: "unknown" } });
+    expect((await runtime.query(
+      "SELECT id,action_state FROM actions WHERE workspace_id=$1 AND dedupe_key=$2 ORDER BY action_state",
+      [workspaceId, closed.dedupe_key],
+    )).rows).toEqual([{ id: actionId, action_state: "completed" }, { id: next.id, action_state: "ready" }]);
+    expect((await runtime.query("SELECT count(*)::int AS live FROM action_applications WHERE action_id=$1 AND retracted_at IS NULL", [actionId])).rows)
+      .toEqual([{ live: 0 }]);
+  });
+
   it("shows a report on the approved version even if recording the reminder failed", async () => {
     const { repo, versionId, load, report, retract, studio, share, editor } = await review(true);
     await repo.approveOutputVersion(versionId, actorId, null);
@@ -262,6 +317,34 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     expect(await load(editor)).toMatchObject({ posting: { ...posting, status: "posted", reportedByMe: true } });
     await retract();
     expect(await load()).toMatchObject({ latestEdit, posting: { ...posting, status: "unknown", canReport: true } });
+  });
+
+  it("a newer pending reminder coexists with an earlier live report on the same campaign", async () => {
+    const { actionId, repo, versionId, load, reminders, pending, report, retract, editor } = await review(true);
+    const edit = (baseVersionId: string, body: string) =>
+      createVersion(repo, { actionId, actorId, authorType: "user", body, baseVersionId });
+    const v2 = await edit(versionId, "Weekday lunch for friends");
+    await repo.approveOutputVersion(v2.versionId, actorId, null);
+    await repo.exportOutputVersion(v2.versionId, actorId, "copy", randomUUID());
+    expect(await reminders.record({ ...pending, versionId: v2.versionId, mode: "copy" })).toMatchObject({ ok: true });
+    const v3 = await edit(v2.versionId, "Weekday lunch for colleagues");
+    expect(await report(actorId, v2.versionId)).toMatchObject({ ok: true });
+    await repo.approveOutputVersion(v3.versionId, actorId, null);
+    await repo.exportOutputVersion(v3.versionId, actorId, "export", randomUUID());
+    try {
+      enableCampaign(pending.workspaceId);
+      expect(await reminders.record({ ...pending, versionId: v3.versionId, mode: "export" })).toMatchObject({ ok: true });
+    } finally { vi.unstubAllEnvs(); }
+
+    const posting = { status: "pending", versionId: v3.versionId, versionNo: 3, mode: "export" };
+    const earlier = { status: "posted", versionId: v2.versionId, versionNo: 2, mode: "copy" };
+    expect(await load()).toMatchObject({ posting, earlierReports: [{ ...earlier, reportedByMe: true }] });
+    expect(await load(editor)).toMatchObject({ posting, earlierReports: [{ ...earlier, reportedByMe: false }] });
+    expect(await retract()).toEqual({ retracted: 1 });
+    const after = await load();
+    expect(after).toMatchObject({ posting });
+    if (after.status !== "ready") throw new Error("missing campaign history");
+    expect(after.earlierReports ?? []).toHaveLength(0);
   });
 
   it("keeps a live V2 report and correction alongside a V3 receipt without a reminder on the same run", async () => {
