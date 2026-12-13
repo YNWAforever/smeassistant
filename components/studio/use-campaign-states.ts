@@ -3,11 +3,11 @@
 import { useSearchParams } from "next/navigation"
 import { useEffect, useState } from "react"
 import type { CampaignState } from "@/lib/studio/campaign-state"
-import { isKnownStudioPart, readStudioCampaigns, readStudioConversation } from "@/lib/studio/client"
+import { isKnownStudioPart, readStudioCampaigns } from "@/lib/studio/client"
 import { STUDIO_MESSAGE_PAGE, type StudioCampaignPart, type StudioMessage } from "@/lib/studio/types"
 import type { DraftSlot, StudioDraft } from "./draft-session"
 
-type Snapshot = { key: string; rows: Map<string, CampaignState>; disconnected: boolean }
+type Snapshot = { key: string; rows: Map<string, CampaignState>; disconnected: boolean; unavailable?: boolean }
 
 // Imported notes are plain user text. Neither their text nor a part embedded
 // in another message type is a live reference.
@@ -20,6 +20,7 @@ export function campaignMarker(message: StudioMessage, chat: string | null) {
 export function useCampaignStates(
   slot: DraftSlot, messages: StudioMessage[], submitted: StudioDraft["campaignRequest"],
   suspended: boolean, writable: boolean, revoke: () => void,
+  confirmChat: (chat: string, signal: AbortSignal) => Promise<boolean>,
 ) {
   const { workspaceId, conversationId, locationId } = slot
   const params = useSearchParams()
@@ -50,17 +51,8 @@ export function useCampaignStates(
         if (signal.aborted) return
         if (!response.ok) {
           if (response.status === 401 || response.status === 403) return revoke()
-          // A cohort rollback and revoked conversation both return 404.
-          // Only keep the ordinary thread after independently checking access.
-          if (response.status === 404) {
-            const detail = await readStudioConversation(workspaceId, chat, { limit: 1, signal })
-            if (signal.aborted) return
-            if (!detail.ok || detail.data.conversation.id !== chat || detail.data.conversation.locationId !== locationId ||
-                (writable && (detail.data.conversation.status !== "active" || detail.data.conversation.accessRole === "viewer"))) return revoke()
-            for (const requestId of page) rows.set(requestId, { requestId, status: "unavailable" })
-            continue
-          }
-          setSnapshot({ key, rows: new Map(), disconnected: true })
+          const unavailable = response.status === 404 && await confirmChat(chat, signal)
+          if (!signal.aborted) setSnapshot({ key, rows: new Map(), disconnected: !unavailable, unavailable })
           return
         }
         for (const row of response.data) rows.set(row.requestId, row)
@@ -69,7 +61,7 @@ export function useCampaignStates(
     }
     void load(conversationId)
     return () => controller.abort()
-  }, [conversationId, workspaceId, locationId, requests, key, suspended, writable, revoke])
+  }, [conversationId, workspaceId, requests, key, suspended, confirmChat, revoke])
 
   useEffect(() => {
     if (!current || review || document.querySelector('[aria-modal="true"]')) return
@@ -95,7 +87,7 @@ export function useCampaignStates(
 
   const states = [...ids].map(resolve)
   return {
-    markers, resolve, states, disconnected: current?.disconnected,
+    markers, resolve, states, disconnected: current?.disconnected, unavailable: current?.unavailable,
     loading: !!requests && !current, refresh: () => refresh(value => value + 1),
   }
 }

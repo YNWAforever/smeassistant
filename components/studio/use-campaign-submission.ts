@@ -29,7 +29,7 @@ type Existing = {
   latest: NonNullable<CreatePromotionsResult["actions"][number]["latestVersion"]>
 }
 type Busy = { kind: "pending"; prompt: string } | { kind: "checking" }
-type Notice = "paused" | "unconfigured" | "changedWork" | "busy" | "settling" | "offline" | "limit" | "failed" | "missing"
+type Notice = "paused" | "unconfigured" | "changedWork" | "busy" | "settling" | "offline" | "limit" | "failed" | "missing" | "disabled"
 
 export function useCampaignSubmission(
   ops: CampaignOperations, session: ReturnType<typeof useStudioDraft>["session"],
@@ -92,14 +92,15 @@ export function useCampaignSubmission(
     if (session.read(target).campaignRequest !== request) return
     const result = await runAction(actionId, { campaign })
     if (!current(op)) return
-    if (!result.ok && [401, 403, 404].includes(result.status)) return revoke()
+    if (!result.ok && [401, 403].includes(result.status)) return revoke()
     // A transport failure, unreadable success, or unclassified server error
     // can follow a committed write. Only a definite refusal unlocks Submit.
     const rejected = !result.ok && (result.error === "offline" || result.error === "ai_paused" ||
       result.error === "provider_unconfigured" || (result.status >= 400 && result.status < 500))
     if (rejected) {
       session.update(target, { campaignRequest: undefined })
-      refused(result)
+      if (result.status === 404) setNotice("disabled")
+      else refused(result)
     }
     await ops.history(campaign.conversationId, afterSeq, op)
     if (current(op)) refresh()
@@ -125,6 +126,10 @@ export function useCampaignSubmission(
       const response = await createPromotions(offerId, [channel], { conversationId: chat, expectedOfferRevision })
       if (!current(op)) return
       if (!response.ok) {
+        if (response.status === 404) {
+          setNotice("disabled")
+          return ops.history(chat, afterSeq, op)
+        }
         // A reusable version can belong to a different, archived chat.
         // Recheck this chat's inputs before deciding that its scope was lost.
         if (response.status === 403) {

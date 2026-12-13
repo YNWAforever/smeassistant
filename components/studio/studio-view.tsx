@@ -313,6 +313,23 @@ function StudioReader({
   const slot = useMemo<DraftSlot>(() => ({ workspaceId, userId, locationId, conversationId: activeId, locale, label }),
     [workspaceId, userId, locationId, activeId, locale, label])
   const { session, draft } = useStudioDraft(slot)
+  // Pilot endpoints also return 404 when the feature is off. Only the
+  // conversation read can distinguish that from losing access to this chat.
+  const confirmCampaignChat = useCallback(async (chat: string, signal: AbortSignal) => {
+    const detail = await readStudioConversation(workspaceId, chat, { limit: 1, signal })
+    if (signal.aborted) return false
+    if (!detail.ok) {
+      if (accessLost(detail)) revoke()
+      return false
+    }
+    const current = detail.data.conversation
+    if (current.id !== chat || current.locationId !== locationId) {
+      revoke()
+      return false
+    }
+    setConversations(rows => mergeConversation(rows, current))
+    return true
+  }, [workspaceId, locationId, revoke])
   const draftText = readOnly ? "" : draft.message
   const checkingEvidence = !readOnly && draft.evidence.length > 0 && draft.evidence !== verified
   const evidence = checkingEvidence || readOnly ? [] : draft.evidence
@@ -1011,6 +1028,7 @@ function StudioReader({
     (initialActiveId ? campaignResume?.conversationId === activeId && activeId === initialActiveId : !campaignResume)
   const campaign = useCampaignConversation({
     slot, messages, workspaceSlug, locationSlug, revoke, sending, setSending,
+    confirmChat: confirmCampaignChat,
     enabled: !invalidScope && !loadingConversation && !awaitingReader && !routing,
     initialInputs: showCampaign ? campaignInputs : undefined, navigation: newChatKey,
     fresh: showCampaign && !campaignResume, writable: canSaveVersions && !invalidScope,

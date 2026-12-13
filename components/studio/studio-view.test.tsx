@@ -677,6 +677,75 @@ describe("Studio promotion entry", () => {
     expect(fetchMock.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(2)
   })
 
+  it.each(["authorized", "offline", "revoked"] as const)("a pilot 404 for a cancelled preview rechecks chat access (%s)", async outcome => {
+    installFetch(url => {
+      if (url.endsWith("/conversations")) return jsonResponse({ conversation: conversationA })
+      if (url.endsWith("/promotions")) return jsonResponse({ actions: [
+        { ...created.actions[0], created: false, latestVersion: { ...version, offerRevision: 2 } },
+      ] })
+      if (url.includes("/campaign-inputs?")) return jsonResponse({ error: "not_found" }, 404)
+      if (url.includes("limit=1") && outcome !== "authorized") return outcome === "offline"
+        ? jsonResponse({ error: "unavailable" }, 503) : jsonResponse({ error: "not_found" }, 404)
+      return jsonResponse({ conversation: url.includes(conversationB.id) ? conversationB : conversationA, messages: [], hasMore: false })
+    })
+    render(<StudioView {...baseProps({ conversations: [conversationB], campaignInputs })} />)
+    fireEvent.change(screen.getByLabelText(/What should this promotion achieve/), { target: { value: "Lunch visits" } })
+    fireEvent.click(screen.getByRole("radio", { name: /Google Business/ }))
+    fireEvent.click(button("Prepare draft"))
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }))
+    selectChat(conversationB)
+    await waitFor(() => expect(window.location.search).toContain(conversationB.id))
+    fireEvent.change(composer(), { target: { value: "My other unsent draft" } })
+    selectChat(conversationA)
+    if (outcome === "revoked") await screen.findByText(t.errors.not_found)
+    else if (outcome === "offline") await screen.findByRole("button", { name: "Check status" })
+    else await screen.findByText("This promotion is unavailable.")
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toContain(conversationA.id + "?workspaceId=ws-1&limit=1")
+    expect(screen.queryByRole("button", { name: "Prepare draft" })).toBeNull()
+    if (outcome === "revoked") expect(screen.queryByRole("log")).toBeNull()
+    else {
+      expect(composer()).toBeEnabled()
+      selectChat(conversationB)
+      await waitFor(() => expect(composer()).toHaveValue("My other unsent draft"))
+    }
+    expect(fetchMock.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(2)
+  })
+
+  it.each(["authorized", "offline", "viewer", "revoked"] as const)("a status pilot 404 only revokes on confirmed chat loss (%s)", async outcome => {
+    installFetch(url => {
+      if (url.includes("/campaigns?") || outcome === "revoked") return jsonResponse({ error: "not_found" }, 404)
+      if (outcome === "offline") return jsonResponse({ error: "unavailable" }, 503)
+      return jsonResponse({ conversation: outcome === "viewer" ? { ...conversationA, accessRole: "viewer" } : conversationA,
+        messages: [marker()], hasMore: false })
+    })
+    render(<StudioView {...resumed} />)
+    if (outcome === "revoked") await screen.findByText(t.errors.not_found)
+    else {
+      if (outcome === "offline") await screen.findByRole("button", { name: "Check status" })
+      else await screen.findByText("This promotion is unavailable.")
+      expect(composer().disabled).toBe(outcome === "viewer")
+      expect(screen.queryByRole("button", { name: "Edit brief" })).toBeNull()
+      expect(screen.queryByText(command.brief.goal)).toBeNull()
+    }
+    expect(fetchMock.mock.calls.some(([url]) => url.includes(conversationA.id + "?workspaceId=ws-1&limit=1"))).toBe(true)
+    expect(fetchMock.mock.calls.every(([, init]) => init.method === "GET")).toBe(true)
+  })
+
+  it.each(["promotions", "run"])("a pilot 404 during %s checks the chat without repeating the write", async step => {
+    installFetch(url => {
+      if (url.endsWith("/conversations")) return jsonResponse({ conversation: conversationA })
+      if (url.endsWith("/" + step)) return jsonResponse({ error: "not_found" }, 404)
+      if (url.endsWith("/promotions")) return jsonResponse(created)
+      return detail([])
+    })
+    fillBrief()
+    await screen.findByText("This promotion is unavailable.")
+    expect(composer()).toBeEnabled()
+    expect(screen.queryByRole("button", { name: "Prepare draft" })).toBeNull()
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/" + step))).toHaveLength(1)
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toContain(conversationA.id + "?workspaceId=ws-1")
+  })
+
   it("loads scoped inputs for an older marker only after the marker is authorized", async () => {
     installFetch(url => {
       if (url.includes("/campaigns?")) return jsonResponse({ campaigns: [ready] })

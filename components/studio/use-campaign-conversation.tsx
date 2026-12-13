@@ -16,6 +16,7 @@ import { useCampaignInputs } from "./use-campaign-inputs"
 import { useCampaignSubmission, type CampaignOperations } from "./use-campaign-submission"
 
 type Options = CampaignOperations & {
+  confirmChat: (chat: string, signal: AbortSignal) => Promise<boolean>
   messages: StudioMessage[]
   writable: boolean
   enabled: boolean
@@ -42,19 +43,22 @@ export function useCampaignConversation(options: Options) {
   const { session, draft } = useStudioDraft(slot)
   const [editId, setEditId] = useState<string>()
   const submitted = writable ? draft.campaignRequest : undefined
-  const status = useCampaignStates(slot, messages, submitted, !options.enabled || (!!submitted && options.sending), writable, options.revoke)
+  const status = useCampaignStates(slot, messages, submitted, !options.enabled || (!!submitted && options.sending),
+    writable, options.revoke, options.confirmChat)
   const latest = status.states.at(-1)
   const pending = status.states.some(state => state?.status === "pending")
   const flow = useCampaignSubmission(options, session, messages.at(-1)?.seq ?? 0, status.refresh)
-  const { existing, busy, notice } = flow
+  const { existing, busy } = flow
+  const notice = flow.notice === "disabled" ? undefined : flow.notice
   const bound = !!draft.brief?.has("new")
   const selector = useCampaignInputs({
-    slot, locationSlug, navigation: options.navigation, deniedOperation: flow.deniedOperation, revoke: options.revoke,
+    slot, locationSlug, navigation: options.navigation, deniedOperation: flow.deniedOperation, revoke: options.revoke, confirmChat: options.confirmChat,
     initial: notice === "missing" ? undefined : options.initialInputs,
-    requested: options.enabled && writable && !busy && !submitted &&
+    requested: options.enabled && writable && !busy && !submitted && !status.unavailable && flow.notice !== "disabled" &&
       (bound || notice === "missing" || status.states.some(editable)),
   })
-  const inputs = selector.inputs
+  const unavailable = status.unavailable || selector.unavailable || flow.notice === "disabled"
+  const inputs = unavailable ? undefined : selector.inputs
   const unresolved = status.loading || status.disconnected || pending || selector.loading || selector.disconnected
   const locked = options.disabled || !!submitted || !!unresolved
   // A failed refinement does not replace the earlier head. It still blocks
@@ -89,7 +93,7 @@ export function useCampaignConversation(options: Options) {
 
   const editing = editId ? status.resolve(editId) : undefined
   const resume = canRun(editing) ? editable(editing) : undefined
-  const refinement = writable && !submitted?.refinement ? draft.refinement : undefined
+  const refinement = writable && !unavailable && !submitted?.refinement ? draft.refinement : undefined
   const target = refinement && status.resolve(refinement.requestId)
   const denied = target && (target.status === "unavailable" || (target.status !== "changed" && !target.command))
   useEffect(() => {
@@ -147,6 +151,7 @@ export function useCampaignConversation(options: Options) {
   function turn(message: StudioMessage) {
     const marker = campaignMarker(message, conversationId)
     if (!marker) return
+    if (unavailable) return { prompt: t.neutral, reply: card({ status: "unavailable", requestId: marker.requestId }) }
     const row = status.resolve(marker.requestId)
     const command = row && row.status !== "unavailable" ? row.command : undefined
     return {
@@ -188,7 +193,7 @@ export function useCampaignConversation(options: Options) {
   ) : !open && notice ? <CampaignReply locale={locale}><p role="alert">{t[notice]}</p></CampaignReply> : null
 
   return {
-    turn, tail,
+    turn, tail: unavailable ? !status.markers.size && <CampaignReply locale={locale}><p role="status">{t.missing}</p></CampaignReply> : tail,
     reset() { status.refresh(); flow.clear(); setEditId(undefined) },
     brief: open && inputs && {
       campaign: inputs,
@@ -205,6 +210,6 @@ export function useCampaignConversation(options: Options) {
       onChange: (text: string) => session.update(slot, { refinement: { ...refinement, text } }),
       onSend: refine,
     } : undefined,
-    pending: pending || !!submitted,
+    pending: !unavailable && (pending || !!submitted),
   }
 }
