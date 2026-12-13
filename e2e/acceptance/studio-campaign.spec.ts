@@ -469,10 +469,13 @@ test.describe("Owner Studio guided promotion", () => {
           await expect(manager.getByRole("link", { name: "Review version 1" })).toHaveCount(0);
           await expect(manager.getByRole("button", { name: /Refine in chat|Edit brief|I posted it/ })).toHaveCount(0);
           const refused = await manager.request.post(`/api/offers/${lunch.offerId}/promotions`, {
+            headers: { "x-sme-expected-actor": userId },
             data: { channels: ["google"], conversationId: chat, expectedOfferRevision: lunch.revision },
           });
           expect(refused.status()).toBe(403);
-          expect((await manager.request.post(approve, { data: {} })).status()).toBe(404);
+          expect((await refused.json()).error).toBe("forbidden");
+          const approval = await manager.request.post(approve, { headers: { "x-sme-expected-actor": userId }, data: {} });
+          expect(approval.status()).toBe(404);
         } else {
           const other = await manager.request.post("/api/studio/conversations", {
             data: { workspaceId, locationId: merchant.otherLocationId, title: "Unrelated planning" },
@@ -676,6 +679,113 @@ test.describe("Owner Studio guided promotion", () => {
     expect(sql(environment.db, `SELECT version_id,mode,counted FROM deliveries WHERE ${scope}`)).toBe(`${versionId}|export|t`);
     expect(sql(environment.db, `SELECT sum(approved_deliveries) FROM workspace_usage WHERE ${scope}`)).toBe("1");
     expect(sql(environment.db, `SELECT count(*) FROM action_applications WHERE ${scope}`)).toBe("0");
+  });
+
+  test("HK · Primary · owner explicitly retries the same request after it never reached the queue", async ({ page, environment }) => {
+    const { merchant, lunch, prepare } = await openHongKongBrief(page, environment);
+    const before = (await modelRequests(environment.llm)).length;
+    const attempts: { action: string; body: unknown }[] = [];
+    await page.route("**/api/actions/*/run", route => {
+      attempts.push({ action: route.request().url(), body: route.request().postDataJSON() });
+      return attempts.length === 1 ? route.abort("failed") : route.continue();
+    });
+    await setLunchOutput(environment.llm, lunch.body);
+    try {
+      await prepare.click();
+      const check = page.getByRole("button", { name: studioCampaignCopy.en.check, exact: true });
+      await expect(check).toBeEnabled({ timeout: 40_000 });
+      const checked = page.waitForResponse(r => r.url().includes("/campaigns?") && r.request().method() === "GET");
+      await check.click();
+      expect((await checked).status()).toBe(200);
+      const retry = page.getByRole("button", { name: studioCampaignCopy.en.retry, exact: true });
+      await expect(retry).toBeEnabled();
+      expect(attempts).toHaveLength(1);
+      expectNoDraft(environment, merchant);
+      expect((await modelRequests(environment.llm)).length).toBe(before);
+      await retry.click();
+      await expect(page.getByText(lunch.body, { exact: true })).toBeVisible({ timeout: 45_000 });
+      expect(attempts).toHaveLength(2);
+      expect(attempts[1]).toEqual(attempts[0]);
+      expect((await modelRequests(environment.llm)).length).toBe(before + 1);
+      expect(sql(environment.db, `SELECT count(*) FROM output_versions WHERE workspace_id='${merchant.workspaceId}'`)).toBe("1");
+      await expect(page.getByLabel(studioText("en").composer.label)).toBeEnabled();
+    } finally {
+      await setLunchOutput(environment.llm, null);
+    }
+  });
+
+  test("HK · Primary · owner can recover a truncated export receipt, but cannot recopy after the offer changes", async ({ page, environment }) => {
+    const { merchant, lunch, review, versionId } = await firstDraft(page, environment);
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: environment.app });
+    await review.click();
+    const panel = page.getByRole("dialog");
+    await panel.getByRole("button", { name: "Approve version 1", exact: true }).click();
+    const copy = panel.getByRole("button", { name: "Copy", exact: true });
+    await expect(copy).toBeEnabled();
+    const path = `/api/versions/${versionId}/export`;
+    const keys: string[] = [];
+    const usage = () => sql(environment.db, `SELECT sum(approved_deliveries) FROM workspace_usage WHERE workspace_id='${merchant.workspaceId}'`);
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+    const reset = () => page.evaluate(() => navigator.clipboard.writeText("unchanged"));
+    await reset();
+    await page.route("**" + path, async route => {
+      keys.push(route.request().postDataJSON().idempotency_key);
+      if (keys.length > 1) return route.continue();
+      const receipt = await route.fetch();
+      expect(receipt.status()).toBe(200);
+      await route.fulfill({ status: 200, contentType: "application/json", body: '{"counted":' });
+    });
+    const first = page.waitForResponse(r => r.url().endsWith(path));
+    await copy.click();
+    await first;
+    await expect(copy).toBeEnabled();
+    expect(await clipboard()).toBe("unchanged");
+    expect(usage()).toBe("1");
+    const reminder = page.waitForResponse(r => r.url().endsWith("/copy-follow-up"));
+    await copy.click();
+    expect((await reminder).status()).toBe(200);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(await clipboard()).toBe(lunch.body);
+    await reset();
+    await changeOffer(page, lunch);
+    const blocked = page.waitForResponse(r => r.url().endsWith(path));
+    await copy.click();
+    expect((await blocked).status()).toBe(409);
+    expect(await clipboard()).toBe("unchanged");
+    expect(usage()).toBe("1");
+    expect(sql(environment.db, `SELECT count(*) FROM deliveries WHERE version_id='${versionId}'`)).toBe("1");
+  });
+
+  test("HK · Other · a manager signing in on another tab cannot inherit the owner's unsent brief", async ({ page, environment }) => {
+    const { merchant, goal, brief } = await openHongKongBrief(page, environment, "other");
+    const before = (await modelRequests(environment.llm)).length;
+    await expect(brief.getByLabel(studioCampaignCopy.en.goal)).toHaveValue(goal);
+    const owner = sql(environment.db, `SELECT user_id FROM workspace_members WHERE workspace_id='${merchant.workspaceId}' AND role='owner'`);
+    expect(owner).toMatch(/^[0-9a-f-]{36}$/);
+    const tab = await page.context().newPage();
+    expect((await tab.request.post("/api/auth/sign-out")).status()).toBe(200);
+    await signIn(tab, environment, merchant, "manager");
+    // Both members may work at Other. A submission from the old screen must still fail.
+    const stale = await page.request.post("/api/studio/conversations", {
+      headers: { "x-sme-expected-actor": owner },
+      data: { workspaceId: merchant.workspaceId, locationId: merchant.otherLocationId },
+    });
+    expect(stale.status()).toBe(403);
+    expect(sql(environment.db, `SELECT count(*) FROM studio_conversations WHERE workspace_id='${merchant.workspaceId}'`)).toBe("0");
+    await page.bringToFront();
+    // Headless Chromium can keep both tabs visible. Exercise the tab-return check explicitly.
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByText(studioText("en").errors.not_found, { exact: true })).toBeVisible();
+    await expect.poll(() => page.locator("textarea, input").evaluateAll(nodes =>
+      nodes.map(n => (n as HTMLInputElement | HTMLTextAreaElement).value))).not.toContain(goal);
+    await expect(page.getByText(goal, { exact: true })).toHaveCount(0);
+    expect((await modelRequests(environment.llm)).length).toBe(before);
+    expectNoDraft(environment, merchant);
+    await page.getByRole("link", { name: studioText("en").header.back, exact: true }).click();
+    await expect(page.locator(".workspace-shell")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText(studioText("en").errors.not_found, { exact: true })).toHaveCount(0);
+    await tab.close();
   });
 
   test("HK · Primary · owner recovers a lost run response and a blocked clipboard without claiming a post", async ({ page, environment }) => {
