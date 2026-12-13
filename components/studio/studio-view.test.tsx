@@ -324,6 +324,32 @@ describe("Studio promotion entry", () => {
     expect(fetchMock.mock.calls.every(([, init]) => init.method === "GET")).toBe(true)
   })
 
+  it("refreshes the delivered version after a teammate answers, without re-running or moving the review target", async () => {
+    let answered = false
+    installFetch((url, init) => {
+      if (url.includes("/campaigns?")) return jsonResponse({ campaigns: [{ ...ready, latestEdit, posting: {
+        id: "41", versionId: editId, versionNo: 2, locationName: null, mode: "copy", canReport: true,
+        status: answered ? "posted" : "pending", reportedByMe: false,
+      } }] })
+      if (url === `/api/actions/${ACTION_ID}/applied` && init.method === "POST") {
+        answered = true
+        return jsonResponse({ applicationId: "record", alreadyRecorded: true })
+      }
+      throw new Error("Unexpected request " + url)
+    })
+    window.history.replaceState(null, "", "/conversation?location=all&chat=" + conversationA.id + "#studio-campaign-" + requestId)
+    render(<StudioView {...resumed} />)
+    expect(await screen.findByRole("heading", { name: "Did you post this version?" })).toBeVisible()
+    expect(document.getElementById("studio-campaign-" + requestId)).toHaveFocus()
+    fireEvent.click(button("I posted it"))
+    expect(await screen.findByText("Posted · reported by your team")).toBeVisible()
+    expect(screen.queryByText("Posted · reported by you")).toBeNull()
+    expect(screen.queryByText("Did you post this version?")).toBeNull()
+    const writes = fetchMock.mock.calls.filter(([, init]) => init.method === "POST")
+    expect(writes).toHaveLength(1)
+    expect(bodyOf(writes[0][1])).toEqual({ output_version_id: editId })
+  })
+
   it("a normal question leaves the draft alone", async () => {
     installFetch(url => url.includes("/campaigns?") ? jsonResponse({ campaigns: [ready] }) :
       sseResponse([{ type: "user", message: userMessage(2, "When?") },

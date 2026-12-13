@@ -2,7 +2,7 @@ import "server-only";
 import type { PoolClient } from "pg";
 import { getPool } from "../db/client";
 import type { ActiveScope } from "../studio/active-scope";
-import type { CampaignPosting, CampaignState, CampaignVersion } from "../studio/campaign-state";
+import type { CampaignPosting, CampaignPostingTarget, CampaignState, CampaignVersion } from "../studio/campaign-state";
 import { COPY_FOLLOW_UP_EVENT } from "../workspace/copy-follow-up";
 import { parseCampaignCommand } from "../studio/campaign-command";
 import { STUDIO_MESSAGE_PAGE } from "../studio/types";
@@ -29,7 +29,7 @@ type Row = {
   original: StoredVersion | null;
   latest_edit: StoredVersion | null;
   latest_id: string | null;
-  posting: CampaignPosting | null;
+  posting: CampaignPosting | CampaignPostingTarget | null;
 };
 
 function versionOf(version: StoredVersion): CampaignVersion {
@@ -53,7 +53,7 @@ function toState(row: Row): CampaignState {
       ...ref, status: "ready", version: versionOf(row.original),
       ...(usagePending && { usagePending }),
       ...(row.latest_edit && { latestEdit: versionOf(row.latest_edit) }),
-      ...(row.posting && { posting: row.posting }),
+      ...(row.posting && ("id" in row.posting ? { posting: row.posting } : command && { manualPosting: row.posting })),
       newerWork: row.latest_id !== (row.latest_edit ?? row.original).versionId,
     };
   }
@@ -116,16 +116,20 @@ export async function readCampaignStates(
          WHERE workspace_id=a.workspace_id AND action_id=a.id ORDER BY version_no DESC LIMIT 1) e ON true
        -- Posting belongs to the delivered version of this run, independently of the current draft.
        LEFT JOIN LATERAL (
-         SELECT jsonb_build_object(
-           'id',coalesce(reminder.id::text,report.id::text),'versionId',sent.id,
+         SELECT jsonb_build_object('versionId',sent.id,'versionNo',sent.version_no,
+           'locationName',(SELECT name FROM locations WHERE workspace_id=a.workspace_id AND id=a.location_id))
+         || CASE WHEN reminder.id IS NULL AND report.id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object(
+           'id',coalesce(reminder.id::text,report.id::text),
+           'canReport',sent.approval_state='approved',
+           'reportedByMe',coalesce(report.by_me AND report.retracted_at IS NULL,false),
            'mode',coalesce(reminder.mode,delivery.mode,'copy'),
            'status',CASE WHEN report.id IS NOT NULL THEN CASE WHEN report.retracted_at IS NULL THEN 'posted' ELSE 'unknown' END
                          WHEN reminder.decision='later' AND reminder.created_at<=now()-interval '24 hours' THEN 'pending'
                          ELSE reminder.decision END
-         ) AS posting
+         ) END AS posting
          FROM output_versions sent
          LEFT JOIN LATERAL (
-           SELECT p.id,p.retracted_at FROM action_applications p
+           SELECT p.id,p.retracted_at,p.asserted_by=$3 AS by_me FROM action_applications p
            WHERE p.workspace_id=sent.workspace_id AND p.action_id=sent.action_id
              AND p.output_version_id=sent.id AND p.source='owner_asserted'
            ORDER BY (p.retracted_at IS NULL) DESC,p.asserted_at DESC,p.id DESC LIMIT 1
@@ -144,7 +148,7 @@ export async function readCampaignStates(
          WHERE sent.workspace_id=a.workspace_id AND sent.action_id=a.id AND sent.meta->>'campaign_run_id'=r.id::text
            AND (sent.id=v.id OR sent.author_type='user') AND (sent.approval_state='approved' OR sent.approved_at IS NOT NULL)
            AND sent.meta->>'offer_id'=o.id::text AND sent.meta->'offer_revision'=to_jsonb(o.revision)
-           AND (report.id IS NOT NULL OR (sent.approval_state='approved' AND reminder.id IS NOT NULL AND delivery.mode IS NOT NULL))
+           AND (report.id IS NOT NULL OR (sent.approval_state='approved' AND delivery.mode IS NOT NULL))
          ORDER BY sent.version_no DESC LIMIT 1
        ) history ON true
       WHERE c.id=$1 AND c.workspace_id=$2 AND c.location_id IS NOT DISTINCT FROM $4::uuid

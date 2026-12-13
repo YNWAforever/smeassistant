@@ -406,6 +406,18 @@ function validVersion(value: unknown): boolean {
     Array.isArray(value.warnings) && value.warnings.every(label => typeof label === "string")
 }
 
+function validPostingTarget(value: unknown) {
+  return isRecord(value) && campaignId(value.versionId) && Number.isSafeInteger(value.versionNo) && Number(value.versionNo) > 0 &&
+    (value.locationName === null || typeof value.locationName === "string")
+}
+
+function validPosting(value: unknown) {
+  return isRecord(value) && validPostingTarget(value) && typeof value.id === "string" && !!value.id &&
+    (value.mode === "copy" || value.mode === "export") && typeof value.reportedByMe === "boolean" &&
+    typeof value.canReport === "boolean" && typeof value.status === "string" &&
+    ["pending", "later", "not_yet", "posted", "unknown"].includes(value.status)
+}
+
 function matchesCampaign(row: unknown, requestId: string, conversationId: string): row is CampaignState {
   if (!isRecord(row) || row.requestId !== requestId) return false
   if (row.status === "unavailable") return true
@@ -422,6 +434,8 @@ function matchesCampaign(row: unknown, requestId: string, conversationId: string
       !isRecord(command.brief) || typeof command.brief.goal !== "string")) return false
   if (row.status === "ready") {
     return validVersion(row.version) && (row.latestEdit === undefined || validVersion(row.latestEdit)) &&
+      (row.posting === undefined || validPosting(row.posting)) &&
+      (row.manualPosting === undefined || validPostingTarget(row.manualPosting)) &&
       typeof row.newerWork === "boolean"
   }
   return typeof row.usagePending === "boolean" && (row.retryable === undefined || typeof row.retryable === "boolean") &&

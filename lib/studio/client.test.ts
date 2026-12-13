@@ -91,6 +91,21 @@ describe("campaign lookups", () => {
       expect(await readStudioCampaigns("workspace", conversation.id, [requestId])).toMatchObject({ ok: false, error: "invalid_response" })
     }
   })
+  it("rejects incomplete posting targets before a versionless report can be offered", async () => {
+    const version = { versionId: part.runId, versionNo: 2, body: "Draft", approval: "draft", warnings: [] }
+    const row = { ...part, status: "ready", channel: "google", version, newerWork: false }
+    const target = { versionId: part.actionId, versionNo: 1, locationName: "Central" }
+    const posting = { ...target, id: "23", mode: "export", status: "pending", reportedByMe: false, canReport: true }
+    for (const extra of [{ posting }, { manualPosting: target }]) {
+      stubFetch(() => jsonResponse({ campaigns: [{ ...row, ...extra }] }))
+      expect((await readStudioCampaigns("workspace", conversation.id, [requestId])).ok).toBe(true)
+    }
+    for (const extra of [{ posting: { ...posting, versionId: undefined } }, { posting: { ...posting, id: "" } },
+      { posting: { ...posting, reportedByMe: "false" } }, { manualPosting: { ...target, versionNo: 0 } }]) {
+      stubFetch(() => jsonResponse({ campaigns: [{ ...row, ...extra }] }))
+      expect(await readStudioCampaigns("workspace", conversation.id, [requestId])).toMatchObject({ ok: false, error: "invalid_response" })
+    }
+  })
   it("loads a deduplicated page with GET and rejects responses for unrelated requests", async () => {
     const states = [{ requestId, status: "unavailable" }]
     const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ campaigns: states }))

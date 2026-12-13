@@ -9,11 +9,18 @@ export interface CampaignVersion {
 }
 
 type Identified = { requestId: string };
-export interface CampaignPosting {
-  id: string;
+export interface CampaignPostingTarget {
   versionId: string;
+  versionNo: number;
+  locationName: string | null;
+}
+export interface CampaignPosting extends CampaignPostingTarget {
+  id: string;
   mode: "copy" | "export";
   status: "pending" | "later" | "not_yet" | "posted" | "unknown";
+  reportedByMe: boolean;
+  /** A previously reported version may since have been superseded. */
+  canReport: boolean;
 }
 type Work = Identified & {
   actionId: string;
@@ -38,6 +45,8 @@ export type CampaignState =
       status: "ready";
       usagePending?: boolean;
       posting?: CampaignPosting;
+      /** A delivery receipt alone permits manual reporting, never an automatic question. */
+      manualPosting?: CampaignPostingTarget;
       version: CampaignVersion;
       /** Only when the latest version is a member edit descended from this run. */
       latestEdit?: CampaignVersion;

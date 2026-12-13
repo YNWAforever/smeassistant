@@ -132,6 +132,7 @@ export function useCampaignConversation(options: Options) {
       <StudioCampaignCard state={state} locale={locale} workspaceSlug={workspaceSlug} locationSlug={locationSlug}
         disabled={options.readDisabled || !!flow.existing}
         onCheck={checkTarget ? flow.check : undefined}
+        onRefresh={status.refresh}
         onNewBrief={canStart && writable && !options.disabled && !existing ? options.newBrief : undefined}
         onRetry={command && state.requestId === latest?.requestId && state.status === "failed" && state.retryable && canPrepare && !blocked ? () => {
           flow.submit({ actionId: state.actionId, command })

@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
 import type { CampaignState } from "@/lib/studio/campaign-state"
 import { StudioCampaignCard } from "./campaign-card"
 
-afterEach(cleanup)
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks() })
 
 const command = {
   requestId: "request", conversationId: "chat", channel: "instagram" as const, offerId: "offer",
@@ -15,13 +15,14 @@ const version = { versionId: "original", versionNo: 1, approval: "draft", body: 
 const ready = { ...work, status: "ready", version, newerWork: false } as const
 const props = {
   locale: "en" as const, workspaceSlug: "shop", locationSlug: "central",
-  onRefine: vi.fn(), onCheck: vi.fn(), onRetry: vi.fn(), onEditBrief: vi.fn(),
+  onRefine: vi.fn(), onCheck: vi.fn(), onRetry: vi.fn(), onEditBrief: vi.fn(), onRefresh: vi.fn(),
 }
 const card = (state: CampaignState) => <StudioCampaignCard {...props} state={state} />
 
 it("does not advertise generation on a completed action but keeps the authorized review link", () => {
   render(card({ ...ready, canGenerate: false }))
   expect(screen.getByRole("link", { name: "Review version 1" })).toBeVisible()
+  expect(screen.getByRole("link", { name: "Review version 1" })).toHaveAttribute("data-variant", "default")
   expect(screen.queryByRole("button", { name: "Refine in chat" })).toBeNull()
   expect(screen.queryByRole("button", { name: "Edit brief" })).toBeNull()
 })
@@ -43,6 +44,7 @@ it("keeps the exact draft and warnings distinct from its approved edit", () => {
 it("never offers refinement against superseded work or a read-only reference", () => {
   const view = render(card({ ...ready, newerWork: true }))
   expect(screen.getByText(/newer version/i)).toBeVisible()
+  expect(screen.getByRole("link", { name: "Review version 1" })).toHaveAttribute("data-variant", "outline")
   expect(screen.queryByRole("button", { name: "Refine in chat" })).toBeNull()
   view.rerender(card({ ...ready, command: undefined }))
   expect(screen.getByText(version.body)).toBeVisible()
@@ -71,4 +73,113 @@ it.each(["zh-HK", "zh-TW"] as const)("uses localized copy for an unavailable ref
   expect(screen.getByRole("status")).toHaveTextContent(/推廣/)
   expect(screen.queryByText(/private|unavailable/)).toBeNull()
   expect(screen.queryByRole("button")).toBeNull()
+})
+
+const target = { versionId: "approved-edit", versionNo: 2, locationName: "Central" }
+const posting = { ...target, id: "42", mode: "export", status: "pending", canReport: true, reportedByMe: false } as const
+const newer = { ...ready, latestEdit: { ...version, versionNo: 3, versionId: "new-draft", body: "New draft" } }
+const onRefresh = vi.fn()
+const report = (state: CampaignState, disabled = false) =>
+  <StudioCampaignCard {...props} state={state} disabled={disabled} onRefresh={onRefresh} />
+
+it("answers only the delivered edit in its own turn, then reads status without replaying a delivery", async () => {
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ applicationId: "report" }, { status: 201 }))
+  vi.stubGlobal("fetch", fetcher)
+  render(<>{report({ ...newer, posting })}{report({ ...ready, actionId: "other", requestId: "second",
+    posting: { ...posting, id: "55", versionId: "other-approved", versionNo: 1 } })}</>)
+  const turn = within(document.getElementById("studio-campaign-request")!)
+  expect(turn.getByText("New draft")).toBeVisible()
+  expect(turn.getByRole("heading", { name: "Did you post this version?" })).toBeVisible()
+  expect(turn.getByText("Central · Instagram · Version 2")).toBeVisible()
+  const button = turn.getByRole("button", { name: "I posted it" })
+  await act(async () => { fireEvent.click(button); fireEvent.click(button) })
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith("/api/actions/task/applied",
+    expect.objectContaining({ method: "POST", body: JSON.stringify({ output_version_id: "approved-edit" }) }))
+  expect(onRefresh).toHaveBeenCalledOnce()
+  expect(turn.queryByRole("button", { name: "I posted it" })).toBeNull()
+  expect(screen.getByRole("button", { name: "I posted it" })).toBeEnabled()
+})
+
+it.each([["Later", "later"], ["Not yet", "not_yet"]] as const)("refreshes a stale %s and sends only the expected reminder ID", async (label, decision) => {
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ error: "follow_up_changed" }, { status: 409 }))
+  vi.stubGlobal("fetch", fetcher)
+  render(report({ ...newer, posting }))
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: label })) })
+  expect(fetcher).toHaveBeenCalledOnce()
+  const [url, init] = fetcher.mock.calls[0]
+  expect(url).toBe("/api/actions/task/copy-follow-up")
+  expect(JSON.parse(init.body)).toEqual({ versionId: "approved-edit", decision, expectedRecordId: "42", locale: "en" })
+  expect(onRefresh).toHaveBeenCalledOnce()
+  expect(screen.queryByText(/reported by you/i)).toBeNull()
+})
+
+it.each(["later", "not_yet", "unknown", "no reminder"] as const)("keeps an explicit report path without prompting after %s", async status => {
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ applicationId: "report" }, { status: 201 }))
+  vi.stubGlobal("fetch", fetcher)
+  render(report(status === "no reminder" ? { ...newer, manualPosting: target } : { ...newer, posting: { ...posting, status } }))
+  expect(screen.queryByText("Did you post this version?")).toBeNull()
+  expect(screen.queryByText("Not yet")).toBeNull()
+  expect(fetcher).not.toHaveBeenCalled()
+  if (status === "unknown") expect(screen.getByText("Posting status unknown")).toBeVisible()
+  fireEvent.click(screen.getByText("Report posting"))
+  expect(screen.getByText("Central · Instagram · Version 2")).toBeVisible()
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I posted it" })) })
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith("/api/actions/task/applied",
+    expect.objectContaining({ body: JSON.stringify({ output_version_id: "approved-edit" }) }))
+  expect(onRefresh).toHaveBeenCalledOnce()
+})
+
+it("warns and allows cancellation before withdrawing all reports, then refreshes the task", async () => {
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ retracted: 2 }))
+  vi.stubGlobal("fetch", fetcher)
+  const view = render(report({ ...newer, posting: { ...posting, status: "posted", reportedByMe: true } }))
+  expect(screen.getByText("Posted · reported by you")).toBeVisible()
+  expect(screen.queryByText("Did you post this version?")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Correct report" }))
+  expect(screen.getByRole("alert")).toHaveTextContent("Withdraw all posting reports for this task, including earlier versions?")
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+  expect(fetcher).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole("button", { name: "Correct report" }))
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Withdraw reports" })) })
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith("/api/actions/task/applied", expect.objectContaining({ method: "DELETE" }))
+  expect(onRefresh).toHaveBeenCalledOnce()
+  view.rerender(report({ ...newer, posting: { ...posting, status: "unknown", canReport: false } }))
+  expect(screen.getByText("Posting status unknown")).toBeVisible()
+  expect(screen.queryByText("Report posting")).toBeNull()
+})
+
+it.each([["en", "Posted · reported by your team"], ["zh-HK", "已發佈 · 由團隊回報"], ["zh-TW", "已發布 · 由團隊回報"]] as const)(
+  "keeps %s attribution visible without granting a viewer a write", (locale, label) => {
+    const view = render(<StudioCampaignCard {...props} locale={locale} state={{ ...ready, command: undefined,
+      posting: { ...posting, status: "posted" } }} />)
+    expect(screen.getByText(label)).toBeVisible()
+    expect(screen.queryByRole("button")).toBeNull()
+    view.rerender(card({ ...ready, command: undefined, posting }))
+    expect(screen.queryByText("Did you post this version?")).toBeNull()
+    expect(screen.queryByRole("button")).toBeNull()
+  })
+
+it("blocks disabled and offline writes and checks posting again without starting generation", () => {
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true)
+  const state = { ...newer, posting }
+  const view = render(report(state, true))
+  expect(screen.getByRole("button", { name: "I posted it" })).toBeDisabled()
+  view.rerender(report(state))
+  online.mockReturnValue(false)
+  fireEvent(window, new Event("offline"))
+  for (const name of ["I posted it", "Not yet", "Later", "Check status"]) {
+    expect(screen.getByRole("button", { name })).toBeDisabled()
+  }
+  online.mockReturnValue(true)
+  fireEvent(window, new Event("online"))
+  fireEvent.click(screen.getByRole("button", { name: "Check status" }))
+  expect(onRefresh).toHaveBeenCalledOnce()
+  expect(props.onRetry).not.toHaveBeenCalled()
+})
+
+it("keeps the original usage check as the only Check status for an unsettled action", () => {
+  render(report({ ...newer, posting, usagePending: true }))
+  fireEvent.click(screen.getByRole("button", { name: "Check status" }))
+  expect(props.onCheck).toHaveBeenCalledOnce()
+  expect(onRefresh).not.toHaveBeenCalled()
 })

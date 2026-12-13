@@ -5,6 +5,7 @@ import { Pencil, RotateCw } from "lucide-react"
 import type { ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
+import { PostingCheck } from "@/components/workspace/copy-follow-up-card"
 import type { PrototypeLocale } from "@/lib/copy"
 import { studioCampaignCopy } from "@/lib/copy-studio-campaign"
 import type { CampaignState, CampaignVersion } from "@/lib/studio/campaign-state"
@@ -19,6 +20,7 @@ type CardProps = {
   locationSlug: string
   disabled?: boolean
   onCheck?: () => void
+  onRefresh: () => void
   onRetry?: () => void
   onRefine?: () => void
   onEditBrief?: () => void
@@ -52,7 +54,7 @@ function Wording({ version, locale }: { version: CampaignVersion; locale: Protot
 }
 
 export function StudioCampaignCard({
-  state, locale, workspaceSlug, locationSlug, disabled, onCheck, onRefine, onRetry, onEditBrief, onNewBrief,
+  state, locale, workspaceSlug, locationSlug, disabled, onCheck, onRefresh, onRefine, onRetry, onEditBrief, onNewBrief,
 }: CardProps) {
   const t = studioCampaignCopy[locale]
   const root = `/${locale}/owner/${workspaceSlug}`
@@ -90,13 +92,15 @@ export function StudioCampaignCard({
     )
   }
 
+  const { newerWork } = state
   const selected = state.latestEdit ?? state.version
-  const canRevise = command && !state.newerWork && !state.usagePending && state.canGenerate !== false
+  const posting = state.posting ?? (state.manualPosting && { ...state.manualPosting, status: "manual" as const })
+  const canRevise = command && !newerWork && !state.usagePending && state.canGenerate !== false
   function reviewLink(version: CampaignVersion, edit = false) {
     if (!command) return null
     const query = new URLSearchParams({ location: locationSlug, chat: command.conversationId, review: requestId, version: version.versionId })
     return (
-      <Button asChild size="sm" variant={edit || version !== selected ? "outline" : "default"}>
+      <Button asChild size="sm" variant={newerWork || edit || version !== selected ? "outline" : "default"}>
         <Link prefetch={false} scroll={false} href={`${root}/conversation?${query}`}>
           {edit ? <><Pencil aria-hidden="true" />{t.edit}</> : formatStudioCopy(t.reviewVersion, { n: version.versionNo })}
         </Link>
@@ -110,7 +114,7 @@ export function StudioCampaignCard({
           state.latestEdit && t.savedEdit, selected.approval === "approved" && t.approved].filter(Boolean).join(" · ")}</h3>
         <Wording version={selected} locale={locale} />
         {state.usagePending && checkButton && <div className="studio-campaign-buttons"><span role="status">{t.settling}</span>{checkButton}</div>}
-        {state.newerWork && <p className="studio-campaign-note">{t.newer} <Link prefetch={false} href={withLocation(`${actions}/${state.actionId}`, locationSlug)}>{t.tasks}</Link></p>}
+        {newerWork && <p className="studio-campaign-note">{t.newer} <Link prefetch={false} href={withLocation(`${actions}/${state.actionId}`, locationSlug)}>{t.tasks}</Link></p>}
         {state.latestEdit && (
           <details>
             <summary>{formatStudioCopy(t.original, { n: state.version.versionNo })}</summary>
@@ -124,7 +128,15 @@ export function StudioCampaignCard({
             {canRevise && reviewLink(selected, true)}
             {canRevise && onRefine && <Button size="sm" variant="outline" disabled={disabled} onClick={onRefine}>{t.refine}</Button>}
             {canRevise && editBrief}
-            {!state.newerWork && newBrief}
+            {!newerWork && newBrief}
+          </div>
+        )}
+        {posting && (command || posting.status === "posted" || posting.status === "unknown") && (
+          <div className="grid gap-2" data-testid="studio-campaign-posting">
+            <PostingCheck key={`${posting.versionId}:${posting.status}:${state.posting?.id}`}
+              surface="studio" channel={state.channel} actionId={state.actionId} target={posting} locale={locale}
+              writable={!!command} disabled={disabled} onRefresh={onRefresh}
+              checkLabel={state.usagePending && onCheck ? undefined : t.check} />
           </div>
         )}
       </div>

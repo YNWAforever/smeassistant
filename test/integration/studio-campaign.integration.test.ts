@@ -106,7 +106,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     const share = { workspaceId, actorId, conversationId: chat.id, userId: editor };
     await studio.addConversationMember({ ...share, role: "editor" });
     const scope = { workspaceId, conversationId: chat.id, locationId: chat.location_id };
-    const load = async () => (await readCampaignStates(scope, actorId, [campaign.requestId], runtime))[0];
+    const load = async (reader = actorId) => (await readCampaignStates(scope, reader, [campaign.requestId], runtime))[0];
     const repo = artifactRepository(runtime);
     const reminders = copyFollowUpRepository(runtime);
     const pending = { workspaceId, actionId, versionId, actorId, locale: "en", decision: "pending" as const };
@@ -201,6 +201,14 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     )).rows[0].id;
     const { versionId } = await createVersion(repo, { actionId, actorId: editor, authorType: "user", body: "Ordinary task" });
     await repo.approveOutputVersion(versionId, editor, null);
+    await repo.exportOutputVersion(versionId, editor, "export", randomUUID());
+    try {
+      enableCampaign(workspaceId);
+      expect(await copyFollowUpRepository(runtime).record({
+        workspaceId, actionId, versionId, actorId: editor, locale: "en", decision: "pending", mode: "export",
+      })).toEqual({ ok: false, error: "version_not_applicable" });
+      expect(await workspaceReadRepository(runtime).homeCopyFollowUp(workspaceId, null, null, actorId)).toBeNull();
+    } finally { vi.unstubAllEnvs(); }
     await repo.exportOutputVersion(versionId, editor, "copy", randomUUID());
     const record = () => copyFollowUpRepository(runtime).record({ workspaceId, actionId, versionId, actorId: editor, locale: "en", decision: "pending" });
     const saved = await record();
@@ -217,17 +225,26 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
   });
 
   it("shows a report on the approved version even if recording the reminder failed", async () => {
-    const { repo, versionId, load, report, retract } = await review();
+    const { repo, versionId, load, report, retract, studio, share, editor } = await review(true);
     await repo.approveOutputVersion(versionId, actorId, null);
+    expect(await load()).not.toHaveProperty("manualPosting");
     await repo.exportOutputVersion(versionId, actorId, "copy", randomUUID());
+    // A server receipt alone cannot prove clipboard access. No automatic question.
+    const receipt = await load();
+    expect(receipt).not.toHaveProperty("posting");
+    expect(receipt).toMatchObject({ manualPosting: { versionId, versionNo: 1, locationName: "Central" } });
+    await studio.addConversationMember({ ...share, role: "viewer" });
+    expect(await load(editor)).not.toHaveProperty("manualPosting");
     expect(await report()).toMatchObject({ ok: true });
-    expect(await load()).toMatchObject({ posting: { status: "posted", versionId, mode: "copy", id: expect.any(String) } });
+    const reported = await load();
+    expect(reported).not.toHaveProperty("manualPosting");
+    expect(reported).toMatchObject({ posting: { status: "posted", versionId, mode: "copy", id: expect.any(String), reportedByMe: true } });
     await retract();
     expect(await load()).toMatchObject({ posting: { status: "unknown", versionId } });
   });
 
   it("keeps a delivered member edit's reminder and reports separate from a newer draft", async () => {
-    const { repo, actionId, workspaceId, versionId, load, reminders, pending, report, retract } = await review();
+    const { repo, actionId, workspaceId, versionId, load, reminders, pending, report, retract, editor } = await review(true);
     const edit = (baseVersionId: string) => createVersion(repo, { actionId, actorId, authorType: "user", body: "Lunch", baseVersionId });
     const approved = await edit(versionId);
     await repo.approveOutputVersion(approved.versionId, actorId, null);
@@ -235,13 +252,16 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     const saved = await reminders.record({ ...pending, versionId: approved.versionId });
     if (!saved.ok) throw new Error("pending reminder missing");
     const latestEdit = await edit(approved.versionId);
-    const posting = { id: saved.id, versionId: approved.versionId, mode: "copy" };
+    const posting = { id: saved.id, versionId: approved.versionId, versionNo: 2, mode: "copy", locationName: "Central" };
     expect(await workspaceReadRepository(runtime).homeCopyFollowUp(workspaceId, null, null, actorId)).toMatchObject(posting);
     expect(await load()).toMatchObject({ latestEdit, posting: { ...posting, status: "pending" } });
-    expect(await report(actorId, approved.versionId)).toMatchObject({ ok: true });
-    expect(await load()).toMatchObject({ latestEdit, posting: { ...posting, status: "posted" } });
+    expect(await report(editor, approved.versionId)).toMatchObject({ ok: true });
+    const other = await load();
+    expect(other).toMatchObject({ latestEdit, posting: { ...posting, status: "posted", reportedByMe: false } });
+    expect(JSON.stringify(other)).not.toContain(editor);
+    expect(await load(editor)).toMatchObject({ posting: { ...posting, status: "posted", reportedByMe: true } });
     await retract();
-    expect(await load()).toMatchObject({ latestEdit, posting: { ...posting, status: "unknown" } });
+    expect(await load()).toMatchObject({ latestEdit, posting: { ...posting, status: "unknown", canReport: true } });
   });
 
   it("recovers a manual report and its correction without a reminder, on its own run only", async () => {
@@ -279,8 +299,8 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     expect(await load()).toMatchObject({ posting: { status: "posted", versionId } });
     expect(await second()).toMatchObject({ posting: { status: "posted", versionId: next.versionId } });
     expect(await retract()).toEqual({ retracted: 2 });
-    expect(await load()).toMatchObject({ posting: { status: "unknown", versionId } });
-    expect(await second()).toMatchObject({ posting: { status: "unknown", versionId: next.versionId } });
+    expect(await load()).toMatchObject({ posting: { status: "unknown", versionId, canReport: false } });
+    expect(await second()).toMatchObject({ posting: { status: "unknown", versionId: next.versionId, canReport: true } });
   });
 
   it.each(["later", "not_yet"] as const)("conflicts on stale %s after a teammate's report and correction", async decision => {
@@ -297,6 +317,39 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     expect(await reminders.record(answer)).toEqual(changed);
     expect((await runtime.query("SELECT id FROM audit_events WHERE entity_id=$1 AND event='action.copy_follow_up_recorded'", [actionId])).rows).toHaveLength(1);
   });
+
+  it("reuses a copy reminder after a download, including a teammate's dismissal and manual report", async () => {
+    const { workspaceId, editor, repo, versionId, reminders, pending, load, report } = await review(true);
+    const today = () => workspaceReadRepository(runtime).homeCopyFollowUp(workspaceId, null, null, actorId);
+    try {
+      enableCampaign(workspaceId);
+      await repo.approveOutputVersion(versionId, actorId, null);
+      await repo.exportOutputVersion(versionId, actorId, "copy", randomUUID());
+      const saved = await reminders.record({ ...pending, mode: "copy" });
+      if (!saved.ok) throw new Error("pending reminder missing");
+      await repo.exportOutputVersion(versionId, editor, "export", randomUUID());
+      const download = { ...pending, mode: "export" as const, actorId: editor };
+      expect(await reminders.record(download)).toEqual(saved);
+      expect(await today()).toMatchObject({ id: saved.id, mode: "copy", locationName: "Central", campaignChannel: "instagram" });
+      const dismissed = await reminders.record({ ...pending, actorId: editor, decision: "not_yet", expectedRecordId: saved.id });
+      expect(dismissed.ok).toBe(true);
+      expect(await reminders.record(download)).toEqual(dismissed);
+      expect(await today()).toBeNull();
+      expect(await load()).toMatchObject({ posting: { status: "not_yet", mode: "copy", canReport: true } });
+      expect(await report()).toMatchObject({ ok: true });
+      expect(await load(editor)).toMatchObject({ posting: { status: "posted", reportedByMe: false } });
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  function enableCampaign(workspaceId: string) {
+    vi.stubEnv("VERCEL", undefined);
+    vi.stubEnv("VERCEL_ENV", undefined);
+    vi.stubEnv("CONVERSATION_HOME_ENABLED", "true");
+    vi.stubEnv("CONVERSATION_STUDIO_ENABLED", "true");
+    vi.stubEnv("OFFER_PROMOTIONS_ENABLED", "true");
+    vi.stubEnv("STUDIO_CAMPAIGN_ENABLED", "true");
+    vi.stubEnv("STUDIO_CAMPAIGN_WORKSPACE_IDS", workspaceId);
+  }
 
   it("only prompts for a delivered campaign version and carries the mode through a shared deferral", async () => {
     const { submit, workspaceId, actionId, campaign, chat } = await scenario();
@@ -316,13 +369,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     expect(await checkCampaignApproval({ ...ready!, actorId }, runtime)).toBeNull();
     await repository.approveOutputVersion(versionId, actorId, null);
     try {
-      vi.stubEnv("VERCEL", undefined);
-      vi.stubEnv("VERCEL_ENV", undefined);
-      vi.stubEnv("CONVERSATION_HOME_ENABLED", "true");
-      vi.stubEnv("CONVERSATION_STUDIO_ENABLED", "true");
-      vi.stubEnv("OFFER_PROMOTIONS_ENABLED", "true");
-      vi.stubEnv("STUDIO_CAMPAIGN_ENABLED", "true");
-      vi.stubEnv("STUDIO_CAMPAIGN_WORKSPACE_IDS", workspaceId);
+      enableCampaign(workspaceId);
       await expect(reminders.record(input)).resolves.toEqual(reject);
       expect(await repository.exportOutputVersion(versionId, actorId, "export", randomUUID())).toMatchObject({ counted: true });
       await expect(reminders.record({ ...input, mode: "copy" })).resolves.toEqual(reject);
@@ -340,20 +387,26 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
       expect(await today()).toBeNull();
       expect(await studio()).toMatchObject({ posting: { status: "later", versionId } });
       // The audit log is append-only. Advance the comparison clock in a disposable read, never rewrite it.
-      const clock = (minutes: number) => workspaceReadRepository({
+      const clock = (minutes: number) => ({
         query: (sql: string, args: unknown[]) => runtime.query(sql.replaceAll("now()", "(now() + interval '" + minutes + " minutes')"), args)
-      } as Pick<Pool, "query">).homeCopyFollowUp(workspaceId, null, null, actorId);
-      expect(await clock(1439)).toBeNull();
-      expect(await clock(1440)).toMatchObject({ id: later.id, versionId, mode: "export" });
+      } as Pick<Pool, "query">);
+      const homeAt = (minutes: number) => workspaceReadRepository(clock(minutes)).homeCopyFollowUp(workspaceId, null, null, actorId);
+      const studioAt = async (minutes: number) => (await readCampaignStates(
+        { workspaceId, conversationId: chat.id, locationId: null }, actorId, [campaign.requestId], clock(minutes),
+      ))[0];
+      expect(await homeAt(1439)).toBeNull();
+      expect(await studioAt(1439)).toMatchObject({ posting: { status: "later", id: later.id } });
+      expect(await homeAt(1440)).toMatchObject({ id: later.id, versionId, mode: "export" });
+      expect(await studioAt(1440)).toMatchObject({ posting: { status: "pending", id: later.id, mode: "export" } });
       const applications = applicationRepository(runtime);
       const report = { workspace_id: workspaceId, action_id: actionId, output_version_id: versionId,
         source: "owner_asserted" as const, asserted_by: actorId, note: null, evidence: null };
       expect(await applications.assertApplied(report, new Date().toISOString())).toMatchObject({ ok: true });
       expect(await applications.assertApplied(report, new Date().toISOString())).toMatchObject({ ok: false, reason: "duplicate" });
       expect(await studio()).toMatchObject({ posting: { status: "posted", versionId } });
-      expect(await clock(1440)).toBeNull();
+      expect(await homeAt(1440)).toBeNull();
       await applications.retract(workspaceId, actionId, actorId, new Date().toISOString());
-      expect(await clock(1440)).toBeNull();
+      expect(await homeAt(1440)).toBeNull();
       expect(await studio()).toMatchObject({ posting: { status: "unknown", versionId } });
     } finally { vi.unstubAllEnvs(); }
   });

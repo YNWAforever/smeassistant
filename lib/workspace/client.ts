@@ -103,8 +103,17 @@ function post<T>(url: string, body: unknown): Promise<ClientResult<T>> {
   return request<T>(url, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body ?? {}) });
 }
 
-export function recordCopyFollowUp(actionId: string, command: { versionId: string; decision: "pending" | "not_yet" | "later"; mode?: "copy" | "export"; expectedRecordId?: string; locale: string }): Promise<ClientResult<{ id: string }>> {
-  return post(`/api/actions/${encodeURIComponent(actionId)}/copy-follow-up`, command);
+type FollowUpCommand = { versionId: string; locale: string } & (
+  | { decision: "pending"; mode?: ExportMode }
+  | { decision: "not_yet" | "later"; expectedRecordId: string }
+);
+
+export function recordCopyFollowUp(actionId: string, command: FollowUpCommand): Promise<ClientResult<{ id: string }>> {
+  const { versionId, decision, locale } = command;
+  return post(`/api/actions/${encodeURIComponent(actionId)}/copy-follow-up`, {
+    versionId, decision, locale,
+    ...(decision === "pending" ? { mode: command.mode } : { expectedRecordId: command.expectedRecordId }),
+  });
 }
 
 export function recordOwnerCheck(actionId: string, command: OwnerCheckCommand & { locale?: string }): Promise<ClientResult<{ record: OwnerCheckRecord; duplicate: boolean }>> {

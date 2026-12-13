@@ -601,7 +601,26 @@ describe("Studio campaign review", () => {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
     expect(screen.getByRole("status")).toHaveTextContent(/4.*12/);
     expect(screen.getByRole("status")).toHaveTextContent(/try again/i);
+    expect(screen.getByRole("status")).toHaveTextContent("One delivery counted.");
+    expect(screen.getByRole("button", { name })).toBeEnabled();
+    expect(screen.queryByText("Did you post this version?")).toBeNull();
     expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
+    expect(clientMocks.markApplied).not.toHaveBeenCalled();
+  });
+
+  it("keeps the exact task fallback after a failed reminder without repeating delivery", async () => {
+    renderLive(<CampaignReview locale="en" workspaceSlug="shop" locationSlug="central" conversationId="chat"
+      requestId="request" review={campaign({ ...edit, approval_state: "approved" })} />);
+    clientMocks.exportVersion.mockResolvedValueOnce({ ok: true, data: { counted: true, usage: { approved_deliveries: 4, allowance: 12 } } });
+    clientMocks.recordCopyFollowUp.mockResolvedValueOnce({ ok: false, status: 503, error: "unavailable" });
+    await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "Download text" })); });
+    expect(screen.getByRole("status")).toHaveTextContent("Download started. One delivery counted. Monthly usage 4 / 12");
+    expect(screen.getByRole("status")).toHaveTextContent("We couldn’t save the reminder.");
+    expect(screen.getByRole("link", { name: "Open task" })).toHaveAttribute("href",
+      "/en/owner/shop/actions/act-1?location=central&chat=chat&from=studio&version=v3");
+    expect(clientMocks.recordCopyFollowUp).toHaveBeenCalledExactlyOnceWith("act-1",
+      { versionId: "v3", decision: "pending", mode: "export", locale: "en" });
+    expect(clientMocks.exportVersion).toHaveBeenCalledOnce();
     expect(clientMocks.markApplied).not.toHaveBeenCalled();
   });
 

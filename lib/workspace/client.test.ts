@@ -14,6 +14,7 @@ import {
   inviteMember,
   mintIdempotencyKey,
   pageLocale,
+  recordCopyFollowUp,
   removeMember,
   rescanLocation,
   runAction,
@@ -50,6 +51,14 @@ afterEach(() => {
 });
 
 describe("mutation helpers", () => {
+  it("enrolls the device mode once and never overrides it on an answer", async () => {
+    const target = { versionId: "v3", locale: "en", mode: "export" as const };
+    fetchMock.mockResolvedValueOnce(reply(200, { id: "41" })).mockResolvedValueOnce(reply(200, { id: "42" }));
+    await recordCopyFollowUp("action", { ...target, decision: "pending" });
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({ ...target, decision: "pending" });
+    await recordCopyFollowUp("action", { ...target, decision: "later", expectedRecordId: "41" });
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({ versionId: "v3", locale: "en", decision: "later", expectedRecordId: "41" });
+  });
   it("sends one selected promotion and keeps the brief inside the explicit run command", async () => {
     const scope = { conversationId: "chat", expectedOfferRevision: 2 };
     fetchMock.mockResolvedValueOnce(reply(201, { actions: [] })).mockResolvedValueOnce(reply(200, { runId: "run", state: "running", replayed: true }));

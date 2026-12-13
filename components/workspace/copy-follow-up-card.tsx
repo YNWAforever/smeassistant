@@ -1,46 +1,138 @@
 "use client"
 
 import { useRouter } from "next/navigation"
-import { useRef, useState } from "react"
+import { useRef, useState, useSyncExternalStore } from "react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { copy, type PrototypeLocale } from "@/lib/copy"
 import { resolveText } from "@/lib/domain"
-import { markApplied, recordCopyFollowUp } from "@/lib/workspace/client"
-import { copyFollowUpCopy, type HomeCopyFollowUp } from "@/lib/workspace/copy-follow-up"
+import type { CampaignPosting, CampaignPostingTarget } from "@/lib/studio/campaign-state"
+import { markApplied, recordCopyFollowUp, retractApplied, type ClientResult } from "@/lib/workspace/client"
+import { campaignPostingCopy, copyFollowUpCopy, type HomeCopyFollowUp } from "@/lib/workspace/copy-follow-up"
+import { subscribeOnline } from "./action-detail/helpers"
 
-/** One simple question about the exact copied text. No owner check or verification claim. */
-export function CopyFollowUpCard({ followUp, locale, viewer = false }: { followUp: HomeCopyFollowUp; locale: PrototypeLocale; viewer?: boolean }) {
+type Decision = "posted" | "not_yet" | "later" | "withdraw"
+type Target = CampaignPosting | (CampaignPostingTarget & ({ status: "manual" } | { status: "pending"; id: string }))
+type Props = {
+  actionId: string
+  target: Target
+  locale: PrototypeLocale
+  writable: boolean
+  disabled?: boolean
+  onRefresh: () => void
+} & (
+  | { surface: "home"; followUp: HomeCopyFollowUp }
+  | { surface: "studio"; channel: "google" | "instagram"; checkLabel?: string }
+)
+
+export function CopyFollowUpCard({ followUp, locale, viewer = false, onRefresh }: {
+  followUp: HomeCopyFollowUp; locale: PrototypeLocale; viewer?: boolean; onRefresh?: () => void
+}) {
   const router = useRouter()
+  return <article className="home-v2-followup" data-testid="home-copy-followup">
+    <PostingCheck key={followUp.id} surface="home" followUp={followUp} locale={locale}
+      actionId={followUp.actionId} writable={!viewer && followUp.canRecord} onRefresh={onRefresh ?? router.refresh}
+      target={{ ...followUp, status: "pending", locationName: followUp.locationName ?? null }} />
+  </article>
+}
+
+/** Reminders and explicit reports share the same version-bound writes on both surfaces. */
+export function PostingCheck(props: Props) {
+  const { target, actionId, locale, writable, onRefresh } = props
+  const { versionId, versionNo, locationName } = target
+  const online = useSyncExternalStore(subscribeOnline, () => navigator.onLine, () => true)
   const [busy, setBusy] = useState(false)
+  const [feedback, setFeedback] = useState<string>()
+  const [confirming, setConfirming] = useState(false)
   const pending = useRef(false)
   const t = copyFollowUpCopy[locale]
-  async function answer(decision: "posted" | "not_yet" | "later") {
-    if (viewer || !followUp.canRecord || pending.current) return
+  const campaign = props.surface === "studio" ? props.channel : props.followUp.campaignChannel
+  const c = campaignPostingCopy[locale]
+  const disabled = props.disabled || busy || !online
+  const details = campaign
+    ? [locationName || c.all, c[campaign], c.version.replace("{n}", String(versionNo))].join(" · ")
+    : props.surface === "home" && `${resolveText(props.followUp.title, locale)} · ${t.body}`
+
+  async function save(decision: Decision): Promise<ClientResult<string | null>> {
+    if (decision === "posted") {
+      const result = await markApplied(actionId, { output_version_id: versionId })
+      if (!result.ok) return result
+      // A duplicate may belong to another member. Only a fresh read can say who.
+      const mine = result.data?.applicationId && !result.data.alreadyRecorded
+      return { ok: true, data: mine ? (campaign ? c.reported : t.saved) : null }
+    }
+    if (decision === "withdraw") {
+      const result = await retractApplied(actionId)
+      if (!result.ok) return result
+      return { ok: true, data: result.data?.retracted > 0 ? c.unknown : null }
+    }
+    if (target.status !== "pending") return { ok: false, status: 409, error: "follow_up_changed" }
+    const result = await recordCopyFollowUp(actionId, { versionId, expectedRecordId: target.id, decision, locale })
+    if (!result.ok) return result
+    const message = decision === "later" ? t.laterSaved : campaign ? c.dismissed : t.saved
+    return { ok: true, data: result.data?.id ? message : null }
+  }
+
+  async function answer(decision: Decision) {
+    if (!writable || disabled || pending.current || !versionId) return
     pending.current = true
     setBusy(true)
-    const result = decision === "posted"
-      ? await markApplied(followUp.actionId, { output_version_id: followUp.versionId })
-      : await recordCopyFollowUp(followUp.actionId, { versionId: followUp.versionId, expectedRecordId: followUp.id, decision, locale })
+    const result = await save(decision)
     setBusy(false)
-    pending.current = false
     if (!result.ok) {
-      toast.error(t.failed)
-      if (result.status === 409) router.refresh()
+      toast.error(campaign && result.status === 409 ? c.stale : t.failed)
+      if ([401, 403, 404, 409].includes(result.status)) {
+        setFeedback(result.status === 409 && campaign ? c.stale : t.failed)
+        onRefresh()
+      } else pending.current = false
       return
     }
-    toast.success(decision === "later" ? t.laterSaved : t.saved)
-    router.refresh()
+    setFeedback(result.data ?? c.stale)
+    if (result.data && (home || decision === "later" || decision === "not_yet")) toast.success(result.data)
+    onRefresh()
   }
-  return <article className="home-v2-followup" data-testid="home-copy-followup">
-    <div className="home-v2-section-head">
-      <div>
-        <h2>{t.title}</h2>
-        <p>{resolveText(followUp.title, locale)} · {t.body}</p>
+
+  const home = props.surface === "home"
+  const actions = home ? "home-v2-next-actions" : "studio-campaign-buttons"
+  const check = !home && props.checkLabel && writable &&
+    <Button size="sm" variant="ghost" disabled={disabled} onClick={onRefresh}>{props.checkLabel}</Button>
+  const post = <Button disabled={disabled} onClick={() => void answer("posted")}>{campaign ? c.posted : t.posted}</Button>
+  if (feedback) return <p role="status">{feedback}</p>
+  if (target.status === "pending") {
+    if (!home && !writable) return null
+    return <>
+      {home ? <div className="home-v2-section-head">
+        <div><h2>{campaign ? c.title : t.title}</h2><p>{details}</p></div>
+      </div> : <div><h3>{c.title}</h3><p className="studio-campaign-note">{details}</p></div>}
+      <div className={actions}>{!writable
+        ? <Button disabled>{copy[locale].shell.access.askOwnerAction}</Button>
+        : <>
+          {post}
+          <Button variant="outline" disabled={disabled} onClick={() => void answer("not_yet")}>{t.notYet}</Button>
+          <Button variant="ghost" disabled={disabled} onClick={() => void answer("later")}>{t.later}</Button>
+          {check}
+        </>}</div>
+    </>
+  }
+  if (target.status === "posted") return <>
+    <div><p role="status">{target.reportedByMe ? c.reported : c.team}</p><p className="studio-campaign-note">{details}</p></div>
+    {writable && (confirming ? <>
+      <p role="alert">{c.confirm}</p>
+      <div className={actions}>
+        <Button variant="destructive" disabled={disabled} onClick={() => void answer("withdraw")}>{c.withdraw}</Button>
+        <Button variant="outline" disabled={busy} onClick={() => setConfirming(false)}>{c.cancel}</Button>
       </div>
-    </div>
-    <div className="home-v2-next-actions">{viewer || !followUp.canRecord
-      ? <Button disabled>{copy[locale].shell.access.askOwnerAction}</Button>
-      : <><Button disabled={busy} onClick={() => void answer("posted")}>{t.posted}</Button><Button variant="outline" disabled={busy} onClick={() => void answer("not_yet")}>{t.notYet}</Button><Button variant="ghost" disabled={busy} onClick={() => void answer("later")}>{t.later}</Button></>}</div>
-  </article>
+    </> : <div className={actions}>
+      <Button variant="outline" disabled={disabled} onClick={() => setConfirming(true)}>{c.undo}</Button>
+      {check}
+    </div>)}
+  </>
+  return <>
+    {target.status === "unknown" && <div><p role="status">{c.unknown}</p><p className="studio-campaign-note">{details}</p></div>}
+    {writable && (target.status === "manual" || target.canReport) && <details>
+      <summary>{c.manual}</summary>
+      {target.status !== "unknown" && <p className="studio-campaign-note">{details}</p>}
+      <div className={actions}>{post}{check}</div>
+    </details>}
+  </>
 }
