@@ -18,6 +18,7 @@ type Row = {
   channel: "instagram" | "google";
   state: string;
   current_offer: boolean;
+  version_conflict: boolean;
   usage_pending: boolean;
   stranded: boolean;
   needs_input: boolean;
@@ -36,7 +37,7 @@ function versionOf(version: StoredVersion): CampaignVersion {
 function toState(row: Row): CampaignState {
   const work = { requestId: row.request_id, actionId: row.action_id, runId: row.run_id, channel: row.channel };
   const usagePending = !!row.usage_pending;
-  if (!row.current_offer) return { ...work, status: "changed", usagePending };
+  if (!row.current_offer || row.version_conflict) return { ...work, status: "changed", usagePending };
   const command = row.editable_command ? parseCampaignCommand(row.editable_command) : undefined;
   const ref = command ? { ...work, command } : work;
   if (row.state === "queued" || row.state === "running") {
@@ -46,7 +47,7 @@ function toState(row: Row): CampaignState {
     return {
       ...ref, status: "ready", version: versionOf(row.original),
       ...(row.latest_edit && { latestEdit: versionOf(row.latest_edit) }),
-      ...(row.posting && row.posting.versionId === (row.latest_edit ?? row.original).versionId && { posting: row.posting }),
+      ...(row.posting && { posting: row.posting }),
       newerWork: row.latest_id !== (row.latest_edit ?? row.original).versionId,
     };
   }
@@ -67,6 +68,7 @@ export async function readCampaignStates(
   const { rows } = await db.query<Row>(
     `SELECT r.input #>> '{campaign,requestId}' AS request_id, r.id AS run_id, r.action_id, a.offer_id, r.state,
             r.input #>> '{campaign,channel}' AS channel,
+            r.state='failed' AND r.error='version_conflict' AS version_conflict,
             CASE WHEN c.status='active' AND wm.role IN ('owner','manager')
                  AND (c.created_by=$3 OR sm.role='editor') THEN r.input->'campaign' END AS editable_command,
             r.input #>> '{provider_usage,status}' IN ('pending','unknown','partial') AS usage_pending,
@@ -77,14 +79,7 @@ export async function readCampaignStates(
               AND a.action_state NOT IN ('cancelled','dismissed','expired') AS current_offer,
             CASE WHEN v.id IS NOT NULL THEN ${projection("v")} END AS original,
             e.id AS latest_id,
-            CASE WHEN reminder.id IS NOT NULL THEN jsonb_build_object(
-              'id',reminder.id::text,'versionId',e.id,'mode',coalesce(reminder.payload->>'mode','copy'),
-              'status',CASE
-                WHEN report.posted THEN 'posted'
-                WHEN report.withdrawn THEN 'unknown'
-                WHEN reminder.payload->>'decision'='later' AND reminder.created_at<=now()-interval '24 hours' THEN 'pending'
-                ELSE reminder.payload->>'decision' END
-            ) END AS posting,
+            history.posting,
             CASE WHEN e.author_type='user' AND e.meta->>'campaign_run_id'=r.id::text
                     AND e.meta->>'offer_id'=o.id::text AND e.meta->'offer_revision'=to_jsonb(o.revision)
                  THEN ${projection("e")} END AS latest_edit
@@ -99,15 +94,39 @@ export async function readCampaignStates(
               AND v.meta->'offer_revision'=r.input #> '{campaign,expectedOfferRevision}'
        LEFT JOIN LATERAL (SELECT id,version_no,approval_state,author_type,body,meta FROM output_versions
          WHERE workspace_id=a.workspace_id AND action_id=a.id ORDER BY version_no DESC LIMIT 1) e ON true
-       LEFT JOIN LATERAL (SELECT id,payload,created_at FROM audit_events
-         WHERE workspace_id=a.workspace_id AND entity_type='action' AND entity_id=a.id
-           AND event=$7 AND location_id IS NOT DISTINCT FROM a.location_id AND payload->>'versionId'=e.id::text
-         ORDER BY created_at DESC,id DESC LIMIT 1) reminder ON e.approval_state='approved'
-           AND EXISTS (SELECT 1 FROM deliveries d WHERE d.workspace_id=a.workspace_id AND d.version_id=e.id
-             AND d.state='exported' AND d.mode=coalesce(reminder.payload->>'mode','copy'))
-       LEFT JOIN LATERAL (SELECT bool_or(retracted_at IS NULL) AS posted, bool_or(retracted_at IS NOT NULL) AS withdrawn
-         FROM action_applications p WHERE p.workspace_id=a.workspace_id AND p.action_id=a.id
-           AND p.output_version_id=e.id AND p.source='owner_asserted') report ON reminder.id IS NOT NULL
+       -- Posting belongs to the delivered version of this run, independently of the current draft.
+       LEFT JOIN LATERAL (
+         SELECT jsonb_build_object(
+           'id',coalesce(reminder.id::text,report.id::text),'versionId',sent.id,
+           'mode',coalesce(reminder.mode,delivery.mode,'copy'),
+           'status',CASE WHEN report.id IS NOT NULL THEN CASE WHEN report.retracted_at IS NULL THEN 'posted' ELSE 'unknown' END
+                         WHEN reminder.decision='later' AND reminder.created_at<=now()-interval '24 hours' THEN 'pending'
+                         ELSE reminder.decision END
+         ) AS posting
+         FROM output_versions sent
+         LEFT JOIN LATERAL (
+           SELECT p.id,p.retracted_at FROM action_applications p
+           WHERE p.workspace_id=sent.workspace_id AND p.action_id=sent.action_id
+             AND p.output_version_id=sent.id AND p.source='owner_asserted'
+           ORDER BY (p.retracted_at IS NULL) DESC,p.asserted_at DESC,p.id DESC LIMIT 1
+         ) report ON true
+         LEFT JOIN LATERAL (
+           SELECT id,created_at,payload->>'decision' AS decision,coalesce(payload->>'mode','copy') AS mode
+           FROM audit_events WHERE workspace_id=a.workspace_id AND entity_type='action' AND entity_id=a.id
+             AND event=$7 AND location_id IS NOT DISTINCT FROM a.location_id AND payload->>'versionId'=sent.id::text
+           ORDER BY created_at DESC,id DESC LIMIT 1
+         ) reminder ON true
+         LEFT JOIN LATERAL (
+           SELECT d.mode FROM deliveries d WHERE d.workspace_id=sent.workspace_id AND d.version_id=sent.id
+             AND d.state='exported' AND d.mode IN ('copy','export') AND (reminder.id IS NULL OR d.mode=reminder.mode)
+           ORDER BY d.created_at DESC,d.id DESC LIMIT 1
+         ) delivery ON true
+         WHERE sent.workspace_id=a.workspace_id AND sent.action_id=a.id AND sent.meta->>'campaign_run_id'=r.id::text
+           AND (sent.id=v.id OR sent.author_type='user') AND (sent.approval_state='approved' OR sent.approved_at IS NOT NULL)
+           AND sent.meta->>'offer_id'=o.id::text AND sent.meta->'offer_revision'=to_jsonb(o.revision)
+           AND (report.id IS NOT NULL OR (sent.approval_state='approved' AND reminder.id IS NOT NULL AND delivery.mode IS NOT NULL))
+         ORDER BY sent.version_no DESC LIMIT 1
+       ) history ON true
       WHERE c.id=$1 AND c.workspace_id=$2 AND c.location_id IS NOT DISTINCT FROM $4::uuid
         AND (c.created_by=$3 OR sm.role IN ('editor','viewer'))
         AND (wm.role IN ('owner','viewer') OR (wm.role='manager' AND (wm.location_scope IS NULL OR c.location_id=ANY(wm.location_scope))))

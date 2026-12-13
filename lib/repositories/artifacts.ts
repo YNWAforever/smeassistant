@@ -5,7 +5,8 @@ import { getPool } from '../db/client';
 import { withTransaction } from '../db/transaction';
 import type { AgentOutput } from '../agents';
 import type { LLMUsage } from '../llm';
-import type { Json } from './workflow';
+import type { Json, WorkflowRepository } from './workflow';
+import { lockCampaignVersion } from './campaign-access';
 import { workflowRepository, type CreateOutputVersionInput } from './workflow';
 import { workspaceReadRepository, SNAPSHOT_COLUMNS, DIFF_COLUMNS } from './workspace-read';
 import { rowToSnapshot, type ScanSnapshotRow, type ScanDiffRow } from '../workspace/snapshots';
@@ -103,8 +104,8 @@ export interface AssistantDraftRow {
 /**
  * Artifact persistence uses the original atomic SQL operations. A supplied
  * transaction client is used for every scope check and workflow call.
- * Membership authority remains the caller's responsibility; these checks reject
- * inconsistent persisted parent/child references before returning scope or writing.
+ * Routes authorize task access. Campaign mutations also pin current chat and
+ * workspace access for the version's persisted origin before writing.
  */
 export function artifactRepository(client?: Executor) {
  const db = () => client ?? getPool();
@@ -124,8 +125,27 @@ export function artifactRepository(client?: Executor) {
    return row ? {versionId:row.id,actionId:row.action_id,workspaceId:row.workspace_id,locationId:row.location_id,...(row.campaign && {campaign:true as const})} : null;
   });
  }
- async function requireVersion(versionId: string) {
-  if (!await versionScope(versionId)) throw new Error('version_not_found');
+ async function writeVersion<T>(scope: VersionScope | null, actor: string | null, write: (repo: WorkflowRepository) => Promise<T>) {
+  if (!scope) throw new Error('version_not_found');
+  const executor = db();
+  if (!scope.campaign) return write(workflowRepository(executor));
+
+  // Pin the offer before the action, as campaign generation does. Hold the
+  // current membership and originating chat through the existing atomic RPC,
+  // including the SQL fast paths for an idempotent save or delivery.
+  const apply = async (tx: Executor) => {
+   const locked = await tx.query(
+    `SELECT a.id FROM offers o JOIN actions a ON a.workspace_id=o.workspace_id AND a.offer_id=o.id
+      WHERE a.workspace_id=$1 AND a.id=$2 AND a.location_id IS NOT DISTINCT FROM $3::uuid
+      FOR SHARE OF o FOR UPDATE OF a`,
+    [scope.workspaceId, scope.actionId, scope.locationId],
+   );
+   if (!locked.rows.length || !await lockCampaignVersion(tx, scope, actor)) throw new Error('version_not_found');
+   return write(workflowRepository(tx));
+  };
+  if ('release' in executor) return apply(executor);
+  if (!('connect' in executor)) throw new Error('campaign_transaction_required');
+  return withTransaction(apply, executor as Pool);
  }
  async function assistantSnapshot(workspaceId: string, snapshotId: string | null, locationId: string | null) {
   return operation(async () => {
@@ -310,11 +330,15 @@ export function artifactRepository(client?: Executor) {
     const scope=await actionScope(input.actionId);
     if (!scope) throw new Error('artifact_scope_mismatch');
     let baseMeta: Record<string, unknown> | null = null;
+    let baseScope: VersionScope | null = null;
     if (input.baseVersionId) {
      const base=(await db().query<{action_id:string;meta:unknown}>('SELECT action_id,meta FROM output_versions WHERE id=$1',[input.baseVersionId])).rows[0];
      // Missing/foreign-action/stale bases keep the atomic function's conflict result.
-     if (base?.action_id === input.actionId && !await versionScope(input.baseVersionId)) throw new Error('artifact_scope_mismatch');
-     if (base?.action_id === input.actionId) baseMeta = asRecord(base.meta);
+     if (base?.action_id === input.actionId) {
+      baseScope = await versionScope(input.baseVersionId);
+      if (!baseScope) throw new Error('artifact_scope_mismatch');
+      baseMeta = asRecord(base.meta);
+     }
     }
     let campaignRunId: string | undefined;
     if(input.actionRunId) {
@@ -330,22 +354,24 @@ export function artifactRepository(client?: Executor) {
     const meta = bindOfferMeta(asRecord(input.meta), {
      actionOfferId, offerRevision: input.offerRevision, baseMeta, campaignRunId, memberEdit: input.authorType === 'user',
     });
-    return workflowRepository(db()).createOutputVersion({...input,meta:meta as Json});
+    const save = (repo: WorkflowRepository) => repo.createOutputVersion({...input,meta:meta as Json});
+    // A new campaign run already locked its own origin in checkCampaignFinish.
+    if (baseScope?.campaign && !campaignRunId) return writeVersion(baseScope, input.actor, save);
+    return save(workflowRepository(db()));
    });
   },
   approveOutputVersion(versionId: string, actor: string, comment: string | null) {
-   return operation(async () => { await requireVersion(versionId); return workflowRepository(db()).approveOutputVersion(versionId,actor,comment); });
+   return operation(async () => writeVersion(await versionScope(versionId), actor, repo => repo.approveOutputVersion(versionId,actor,comment)));
   },
   decideOutputVersion(versionId: string, actor: string, decision: string, comment: string | null) {
-   return operation(async () => { await requireVersion(versionId); return workflowRepository(db()).decideOutputVersion(versionId,actor,decision,comment); });
+   return operation(async () => writeVersion(await versionScope(versionId), actor, repo => repo.decideOutputVersion(versionId,actor,decision,comment)));
   },
   exportOutputVersion(versionId: string, actor: string, mode: string, clientKey: string) {
    return operation(async () => {
-    await requireVersion(versionId);
     // The SQL idempotency lookup is global and precedes its target lookup.
     // Bind the untrusted retry token to the authorized target and delivery mode.
     const key=createHash('sha256').update(JSON.stringify(['artifact-export',versionId,mode,clientKey])).digest('hex');
-    return workflowRepository(db()).exportOutputVersion(versionId,actor,mode,key);
+    return writeVersion(await versionScope(versionId), actor, repo => repo.exportOutputVersion(versionId,actor,mode,key));
    });
   },
  };

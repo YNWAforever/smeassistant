@@ -34,7 +34,7 @@ export async function POST(
   const comment = optionalComment(await readJson(req));
   try {
     if (auth.scope.campaign) {
-      const refusal = await checkCampaignApproval(auth.scope);
+      const refusal = await checkCampaignApproval({ ...auth.scope, actorId: auth.user.id });
       if (refusal) return json({ error: refusal }, refusal === "version_not_found" ? 404 : 409);
     }
     const result = await approveVersion(auth.repository, {

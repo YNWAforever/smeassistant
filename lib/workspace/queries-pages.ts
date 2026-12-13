@@ -814,7 +814,7 @@ export async function getHomeBrief(ctx: WorkspaceContext, scope: LocationScope):
     repository.completedActions(workspaceId, window, location?.id ?? null),
     location?.placeId ? repository.schedules(workspaceId, [location.placeId]) : Promise.resolve([]),
     repository.homeReviewCandidates(workspaceId, location?.id ?? null, allowedLocationIds),
-    repository.homeCopyFollowUp(workspaceId, location?.id ?? null, allowedLocationIds),
+    repository.homeCopyFollowUp(workspaceId, location?.id ?? null, allowedLocationIds, ctx.membership.userId),
   ]));
   const proofRow = measurements[0] ?? null;
   const drafts = draftVersions.length;

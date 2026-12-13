@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import { conflictingOfferFacts, offerDatesMissing, offerPriceMismatch, offerProhibitedHits, type OfferEvidence } from "@/lib/agents/offer-checks";
 import { getPool } from "@/lib/db/client";
 import { artifactRepository } from "@/lib/repositories/artifacts";
+import { campaignEditor } from "@/lib/repositories/campaign-access";
 import { offerRepository } from "@/lib/repositories/offers";
 import { offerEvidence } from "./runs";
 import type { VersionScope } from "./versions";
@@ -17,16 +18,14 @@ export function campaignApprovalConflict(copy: Copy, offer: OfferEvidence, prohi
 
 /** Read the immutable candidate, including a member edit, after normal task authorization.
  * Approval still runs the database's atomic revision, expiry and latest-version guards. */
-export async function checkCampaignApproval(scope: VersionScope, db: Pick<Pool, "query"> = getPool()) {
+export async function checkCampaignApproval(scope: VersionScope & { actorId: string }, db: Pick<Pool, "query"> = getPool()) {
   const row = (await db.query<Copy & { offer_id: string; revision: unknown; approval_state: string }>(
     `SELECT v.body,v.alt_text,v.approval_state,a.offer_id,v.meta->'offer_revision' AS revision
        FROM output_versions v
        JOIN actions a ON a.workspace_id=v.workspace_id AND a.id=v.action_id
-       JOIN action_runs r ON r.workspace_id=a.workspace_id AND r.action_id=a.id AND r.id::text=v.meta->>'campaign_run_id'
       WHERE v.workspace_id=$1 AND v.action_id=$2 AND v.id=$3 AND a.location_id IS NOT DISTINCT FROM $4::uuid
-        AND r.agent_key='promotion_copy' AND r.state='succeeded' AND r.input->'campaign'->>'offerId'=a.offer_id::text
-        AND v.meta->>'offer_id'=a.offer_id::text`,
-    [scope.workspaceId, scope.actionId, scope.versionId, scope.locationId],
+        AND ${campaignEditor("$5")}`,
+    [scope.workspaceId, scope.actionId, scope.versionId, scope.locationId, scope.actorId],
   )).rows[0];
   if (!row) return "version_not_found";
   if (row.approval_state === "approved") return null;

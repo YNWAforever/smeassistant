@@ -44,18 +44,21 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     fixture?.stop();
   });
 
-  async function example() {
+  async function example(atShop = false) {
     const workspaceId = (await runtime.query("INSERT INTO workspaces(slug,market,timezone) VALUES($1,'hk','Asia/Hong_Kong') RETURNING id", [randomUUID()])).rows[0].id as string;
     await runtime.query("INSERT INTO workspace_members(workspace_id,user_id,email,role,accepted_at) VALUES($1,$2,'campaign@example.test','owner',now())", [workspaceId, actorId]);
-    const chat = await studioRepository(runtime).createConversation({ workspaceId, actorId });
+    const locationId = atShop ? (await runtime.query(
+      "INSERT INTO locations(workspace_id,slug,name) VALUES($1,'central','Central') RETURNING id", [workspaceId],
+    )).rows[0].id as string : null;
+    const chat = await studioRepository(runtime).createConversation({ workspaceId, actorId, locationId });
     const offerId = (await runtime.query(
-      "INSERT INTO offers(workspace_id,title,details,valid_from,valid_until) VALUES($1,'Lunch','Soup',CURRENT_DATE - 1,CURRENT_DATE + 2) RETURNING id", [workspaceId],
+      "INSERT INTO offers(workspace_id,location_id,title,details,valid_from,valid_until) VALUES($1,$2,'Lunch','Soup',CURRENT_DATE - 1,CURRENT_DATE + 2) RETURNING id", [workspaceId, locationId],
     )).rows[0].id as string;
     await runtime.query("SELECT public.confirm_offer($1,$2,1)", [offerId, actorId]);
     const actionId = (await runtime.query(
-      `INSERT INTO actions(workspace_id,template_key,title,summary,evidence,priority,priority_score,priority_factors,effort_minutes,capability,dedupe_key,offer_id)
-       VALUES($1,'offer-instagram-post','{}','{}',$4,'low',0,'[]',5,'Beta',$2,$3) RETURNING id`,
-      [workspaceId, `offer:${offerId}:offer-instagram-post`, offerId, JSON.stringify({ offer_revision: 1 })],
+      `INSERT INTO actions(workspace_id,template_key,title,summary,evidence,priority,priority_score,priority_factors,effort_minutes,capability,dedupe_key,offer_id,location_id)
+       VALUES($1,'offer-instagram-post','{}','{}',$4,'low',0,'[]',5,'Beta',$2,$3,$5) RETURNING id`,
+      [workspaceId, `offer:${offerId}:offer-instagram-post`, offerId, JSON.stringify({ offer_revision: 1 }), locationId],
     )).rows[0].id as string;
     const campaign: CampaignCommand = { requestId: randomUUID(), conversationId: chat.id, channel: "instagram", offerId, expectedOfferRevision: 1, baseVersionId: null, voice: "warm", brief: { goal: "Lunch for colleagues" } };
     const request: QueueActionRunInput = { actionId, actorId, agentKey: "promotion_copy", input: { campaign, offer_revision: 1, offer_id: offerId, locale: "en" }, promptVersion: "fixture", model: null, now: new Date() };
@@ -70,8 +73,8 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     });
   }
 
-  async function scenario() {
-    const target = await example();
+  async function scenario(atShop = false) {
+    const target = await example(atShop);
     const { workspaceId, offerId, actionId, campaign } = target;
     const offers = offerRepository(runtime);
     const offer = await offers.get(workspaceId, offerId);
@@ -87,6 +90,214 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     return { ...target, submit, llm };
   }
 
+  async function review(atShop = false) {
+    const target = await scenario(atShop);
+    const { workspaceId, actionId, campaign, chat, submit } = target;
+    const { versionId } = await submit();
+    if (!versionId) throw new Error("no campaign version");
+    const editor = randomUUID();
+    const email = editor + "@example.test";
+    await runtime.query("INSERT INTO app_users(id,email) VALUES($1,$2)", [editor, email]);
+    await runtime.query(
+      "INSERT INTO workspace_members(workspace_id,user_id,email,role,accepted_at,location_scope) VALUES($1,$2,$3,'manager',now(),$4)",
+      [workspaceId, editor, email, chat.location_id ? [chat.location_id] : null],
+    );
+    const studio = studioRepository(runtime, work => withTransaction(work, runtime));
+    const share = { workspaceId, actorId, conversationId: chat.id, userId: editor };
+    await studio.addConversationMember({ ...share, role: "editor" });
+    const scope = { workspaceId, conversationId: chat.id, locationId: chat.location_id };
+    const load = async () => (await readCampaignStates(scope, actorId, [campaign.requestId], runtime))[0];
+    const repo = artifactRepository(runtime);
+    const reminders = copyFollowUpRepository(runtime);
+    const pending = { workspaceId, actionId, versionId, actorId, locale: "en", decision: "pending" as const };
+    const applications = applicationRepository(runtime);
+    const report = (user = actorId, version: string | null = versionId) => applications.assertApplied({
+      workspace_id: workspaceId, action_id: actionId, output_version_id: version, asserted_by: user,
+      source: "owner_asserted", note: null, evidence: null,
+    }, new Date().toISOString());
+    const retract = (user = actorId) => applications.retract(workspaceId, actionId, user, new Date().toISOString());
+    return { ...target, editor, versionId, studio, share, load, repo, reminders, pending, report, retract };
+  }
+
+  it.each(["removed", "read-only", "archived", "restricted", "viewer"] as const)(
+    "refuses campaign review and first delivery after the editor becomes %s", async change => {
+      const { repo, workspaceId, editor, share, studio, actionId, versionId } = await review();
+      const scope = { ...(await repo.versionScope(versionId))!, actorId: editor };
+      expect(await checkCampaignApproval(scope, runtime)).toBeNull();
+      if (change === "removed") await studio.removeConversationMember(share);
+      if (change === "read-only") await studio.addConversationMember({ ...share, role: "viewer" });
+      if (change === "archived") await runtime.query("UPDATE studio_conversations SET status='archived' WHERE id=$1", [share.conversationId]);
+      if (change === "restricted") await runtime.query("UPDATE workspace_members SET location_scope=$3 WHERE workspace_id=$1 AND user_id=$2", [workspaceId, editor, [randomUUID()]]);
+      if (change === "viewer") await runtime.query("UPDATE workspace_members SET role='viewer' WHERE workspace_id=$1 AND user_id=$2", [workspaceId, editor]);
+      expect(await checkCampaignApproval(scope, runtime)).toBe("version_not_found");
+      await expect(repo.approveOutputVersion(versionId, editor, null)).rejects.toThrow("version_not_found");
+      await expect(repo.decideOutputVersion(versionId, editor, "rejected", null)).rejects.toThrow("version_not_found");
+      await expect(createVersion(repo, { actionId, actorId: editor, authorType: "user", body: "Edit", baseVersionId: versionId }))
+        .rejects.toMatchObject({ code: "version_not_found" });
+      if (change === "archived") {
+        await expect(repo.approveOutputVersion(versionId, actorId, null)).rejects.toThrow("version_not_found");
+        return;
+      }
+      await repo.approveOutputVersion(versionId, actorId, null);
+      await expect(repo.exportOutputVersion(versionId, editor, "copy", randomUUID())).rejects.toThrow("version_not_found");
+      expect((await runtime.query("SELECT id FROM deliveries WHERE version_id=$1", [versionId])).rows).toEqual([]);
+    },
+  );
+
+  it("keeps scoped editor saves, review and delivery available with the campaign switch off", async () => {
+    const { repo, editor, actionId, versionId, studio, share } = await review(true);
+    vi.stubEnv("STUDIO_CAMPAIGN_ENABLED", "false");
+    try {
+      const { body } = (await repo.assistantVersion(versionId, actionId, share.workspaceId))!;
+      const edit = await createVersion(repo, { actionId, actorId: editor, authorType: "user", baseVersionId: versionId, body });
+      const scope = { ...(await repo.versionScope(edit.versionId))!, actorId: editor };
+      expect(await checkCampaignApproval(scope, runtime)).toBeNull();
+      await repo.approveOutputVersion(edit.versionId, editor, null);
+      const key = randomUUID();
+      expect(await repo.exportOutputVersion(edit.versionId, editor, "export", key)).toMatchObject({ counted: true });
+      await studio.removeConversationMember(share);
+      await expect(repo.exportOutputVersion(edit.versionId, editor, "export", key)).rejects.toThrow("version_not_found");
+      expect(await checkCampaignApproval(scope, runtime)).toBe("version_not_found");
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it.each(["removed", "restricted"])("blocks %s managers from workspace campaign reminders, reports and retraction", async change => {
+    const { repo, workspaceId, editor, share, studio, versionId, pending, reminders, report, retract } = await review();
+    await repo.approveOutputVersion(versionId, actorId, null);
+    await repo.exportOutputVersion(versionId, actorId, "copy", randomUUID());
+    if (change === "removed") await studio.removeConversationMember(share);
+    else await runtime.query("UPDATE workspace_members SET location_scope=$3 WHERE workspace_id=$1 AND user_id=$2", [workspaceId, editor, [randomUUID()]]);
+    const refused = { ok: false, error: "version_not_applicable" };
+    expect(await reminders.record({ ...pending, actorId: editor })).toEqual(refused);
+    const saved = await reminders.record(pending);
+    if (!saved.ok) throw new Error("pending reminder missing");
+    expect(await reminders.record({ ...pending, actorId: editor, decision: "not_yet", expectedRecordId: saved.id })).toEqual(refused);
+    expect(await report(editor)).toEqual({ ok: false, reason: "version_not_applicable" });
+    expect(await report(editor, null)).toEqual({ ok: false, reason: "version_not_applicable" });
+    expect(await report()).toMatchObject({ ok: true });
+    expect(await retract(editor)).toEqual({ retracted: 0 });
+    expect(await retract()).toEqual({ retracted: 1 });
+  });
+
+  it("shows a campaign reminder on Today only while the member can answer in its chat", async () => {
+    const { repo, workspaceId, versionId, pending, reminders, studio, share, editor } = await review();
+    await repo.approveOutputVersion(versionId, actorId, null);
+    await repo.exportOutputVersion(versionId, actorId, "copy", randomUUID());
+    expect(await reminders.record(pending)).toMatchObject({ ok: true });
+    const today = (userId: string) => workspaceReadRepository(runtime).homeCopyFollowUp(workspaceId, null, null, userId);
+    expect(await today(editor)).toMatchObject({ versionId });
+    await studio.removeConversationMember(share);
+    expect(await today(editor)).toBeNull();
+    expect(await today(actorId)).toMatchObject({ versionId });
+  });
+
+  it("keeps an ordinary task on the same workspace independent of campaign access", async () => {
+    const { repo, workspaceId, editor, share, studio } = await review();
+    await studio.removeConversationMember(share);
+    await runtime.query("UPDATE workspace_members SET location_scope=$3 WHERE workspace_id=$1 AND user_id=$2", [workspaceId, editor, [randomUUID()]]);
+    const actionId = (await runtime.query(
+      `INSERT INTO actions(workspace_id,template_key,title,summary,evidence,priority,priority_score,priority_factors,effort_minutes,capability,dedupe_key)
+       VALUES($1,'ig-bio','{}','{}','{}','low',0,'[]',5,'Live',$2) RETURNING id`, [workspaceId, randomUUID()],
+    )).rows[0].id;
+    const { versionId } = await createVersion(repo, { actionId, actorId: editor, authorType: "user", body: "Ordinary task" });
+    await repo.approveOutputVersion(versionId, editor, null);
+    await repo.exportOutputVersion(versionId, editor, "copy", randomUUID());
+    const record = () => copyFollowUpRepository(runtime).record({ workspaceId, actionId, versionId, actorId: editor, locale: "en", decision: "pending" });
+    const saved = await record();
+    expect(saved.ok).toBe(true);
+    const applications = applicationRepository(runtime);
+    const apply = (version: string | null) => applications.assertApplied({
+      workspace_id: workspaceId, action_id: actionId, output_version_id: version, asserted_by: editor,
+      source: "owner_asserted", note: null, evidence: null,
+    }, new Date().toISOString());
+    expect(await apply(null)).toMatchObject({ ok: true });
+    expect(await apply(versionId)).toMatchObject({ ok: true });
+    expect(await record()).toEqual(saved);
+    expect(await applications.retract(workspaceId, actionId, editor, new Date().toISOString())).toEqual({ retracted: 2 });
+  });
+
+  it("shows a report on the approved version even if recording the reminder failed", async () => {
+    const { repo, versionId, load, report, retract } = await review();
+    await repo.approveOutputVersion(versionId, actorId, null);
+    await repo.exportOutputVersion(versionId, actorId, "copy", randomUUID());
+    expect(await report()).toMatchObject({ ok: true });
+    expect(await load()).toMatchObject({ posting: { status: "posted", versionId, mode: "copy", id: expect.any(String) } });
+    await retract();
+    expect(await load()).toMatchObject({ posting: { status: "unknown", versionId } });
+  });
+
+  it("keeps a delivered member edit's reminder and reports separate from a newer draft", async () => {
+    const { repo, actionId, workspaceId, versionId, load, reminders, pending, report, retract } = await review();
+    const edit = (baseVersionId: string) => createVersion(repo, { actionId, actorId, authorType: "user", body: "Lunch", baseVersionId });
+    const approved = await edit(versionId);
+    await repo.approveOutputVersion(approved.versionId, actorId, null);
+    await repo.exportOutputVersion(approved.versionId, actorId, "copy", randomUUID());
+    const saved = await reminders.record({ ...pending, versionId: approved.versionId });
+    if (!saved.ok) throw new Error("pending reminder missing");
+    const latestEdit = await edit(approved.versionId);
+    const posting = { id: saved.id, versionId: approved.versionId, mode: "copy" };
+    expect(await workspaceReadRepository(runtime).homeCopyFollowUp(workspaceId, null, null, actorId)).toMatchObject(posting);
+    expect(await load()).toMatchObject({ latestEdit, posting: { ...posting, status: "pending" } });
+    expect(await report(actorId, approved.versionId)).toMatchObject({ ok: true });
+    expect(await load()).toMatchObject({ latestEdit, posting: { ...posting, status: "posted" } });
+    await retract();
+    expect(await load()).toMatchObject({ latestEdit, posting: { ...posting, status: "unknown" } });
+  });
+
+  it("recovers a manual report and its correction without a reminder, on its own run only", async () => {
+    const { repo, workspaceId, versionId, load, report, retract, submit, chat } = await review();
+    await repo.approveOutputVersion(versionId, actorId, null);
+    await repo.exportOutputVersion(versionId, actorId, "export", randomUUID());
+    const requestId = randomUUID();
+    await submit({ requestId, baseVersionId: versionId, refinement: "Shorter" });
+    expect(await load()).not.toHaveProperty("posting");
+    expect(await report()).toMatchObject({ ok: true });
+    expect(await load()).toMatchObject({ newerWork: true, posting: { status: "posted", versionId, mode: "export" } });
+    const [next] = await readCampaignStates({ workspaceId, conversationId: chat.id, locationId: null }, actorId, [requestId], runtime);
+    expect(next).toMatchObject({ status: "ready" });
+    expect(next).not.toHaveProperty("posting");
+    await retract();
+    expect(await load()).toMatchObject({ posting: { status: "unknown", versionId, mode: "export" } });
+  });
+
+  it("withdraws all reports together only with access to every affected chat", async () => {
+    const { repo, workspaceId, versionId, editor, studio, submit, load, report, retract } = await review();
+    await repo.approveOutputVersion(versionId, actorId, null);
+    await repo.exportOutputVersion(versionId, actorId, "copy", randomUUID());
+    const other = await studio.createConversation({ workspaceId, actorId });
+    const requestId = randomUUID();
+    const next = await submit({ conversationId: other.id, requestId, baseVersionId: versionId });
+    if (!next.versionId) throw new Error("no second campaign version");
+    expect(await report(editor)).toMatchObject({ ok: true });
+    await repo.approveOutputVersion(next.versionId, actorId, null);
+    await repo.exportOutputVersion(next.versionId, actorId, "export", randomUUID());
+    expect(await report(actorId, next.versionId)).toMatchObject({ ok: true });
+    const second = async () => (await readCampaignStates(
+      { workspaceId, conversationId: other.id, locationId: null }, actorId, [requestId], runtime,
+    ))[0];
+    expect(await retract(editor)).toEqual({ retracted: 0 });
+    expect(await load()).toMatchObject({ posting: { status: "posted", versionId } });
+    expect(await second()).toMatchObject({ posting: { status: "posted", versionId: next.versionId } });
+    expect(await retract()).toEqual({ retracted: 2 });
+    expect(await load()).toMatchObject({ posting: { status: "unknown", versionId } });
+    expect(await second()).toMatchObject({ posting: { status: "unknown", versionId: next.versionId } });
+  });
+
+  it.each(["later", "not_yet"] as const)("conflicts on stale %s after a teammate's report and correction", async decision => {
+    const { repo, editor, versionId, actionId, pending, reminders, report, retract } = await review();
+    await repo.approveOutputVersion(versionId, actorId, null);
+    await repo.exportOutputVersion(versionId, actorId, "copy", randomUUID());
+    const saved = await reminders.record(pending);
+    if (!saved.ok) throw new Error("pending reminder missing");
+    const answer = { ...pending, decision, expectedRecordId: saved.id };
+    expect(await report(editor)).toMatchObject({ ok: true });
+    const changed = { ok: false, error: "follow_up_changed" };
+    expect(await reminders.record(answer)).toEqual(changed);
+    expect(await retract(editor)).toEqual({ retracted: 1 });
+    expect(await reminders.record(answer)).toEqual(changed);
+    expect((await runtime.query("SELECT id FROM audit_events WHERE entity_id=$1 AND event='action.copy_follow_up_recorded'", [actionId])).rows).toHaveLength(1);
+  });
+
   it("only prompts for a delivered campaign version and carries the mode through a shared deferral", async () => {
     const { submit, workspaceId, actionId, campaign, chat } = await scenario();
     const studio = async () => (await readCampaignStates(
@@ -97,12 +308,12 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     const versionId = result.versionId;
     const repository = artifactRepository(runtime);
     const reminders = copyFollowUpRepository(runtime);
-    const today = () => workspaceReadRepository(runtime).homeCopyFollowUp(workspaceId, null, null);
+    const today = () => workspaceReadRepository(runtime).homeCopyFollowUp(workspaceId, null, null, actorId);
     const input = { workspaceId, actorId, actionId, versionId, locale: "en", decision: "pending" as const, mode: "export" as const };
     const reject = { ok: false, error: "version_not_applicable" };
     const ready = await repository.versionScope(versionId);
     expect(ready?.campaign).toBe(true);
-    expect(await checkCampaignApproval(ready!, runtime)).toBeNull();
+    expect(await checkCampaignApproval({ ...ready!, actorId }, runtime)).toBeNull();
     await repository.approveOutputVersion(versionId, actorId, null);
     try {
       vi.stubEnv("VERCEL", undefined);
@@ -131,7 +342,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
       // The audit log is append-only. Advance the comparison clock in a disposable read, never rewrite it.
       const clock = (minutes: number) => workspaceReadRepository({
         query: (sql: string, args: unknown[]) => runtime.query(sql.replaceAll("now()", "(now() + interval '" + minutes + " minutes')"), args)
-      } as Pick<Pool, "query">).homeCopyFollowUp(workspaceId, null, null);
+      } as Pick<Pool, "query">).homeCopyFollowUp(workspaceId, null, null, actorId);
       expect(await clock(1439)).toBeNull();
       expect(await clock(1440)).toMatchObject({ id: later.id, versionId, mode: "export" });
       const applications = applicationRepository(runtime);
@@ -171,7 +382,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     }]);
     const changed = await artifactRepository(runtime).versionScope(edit.versionId);
     expect(changed?.campaign).toBe(true);
-    expect(await checkCampaignApproval(changed!, runtime)).toBe("offer_conflict");
+    expect(await checkCampaignApproval({ ...changed!, actorId }, runtime)).toBe("offer_conflict");
     await runtime.query("UPDATE workspace_members SET role='viewer' WHERE workspace_id=$1 AND user_id=$2", [workspaceId, actorId]);
     const viewer = await load();
     expect(viewer[0]).toMatchObject({ status: "ready" });
@@ -240,13 +451,18 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
   });
 
   it("a competing edit during the model call wins and the attempt stays accounted for", async () => {
-    const { actionId, submit, llm } = await scenario();
+    const { actionId, submit, llm, workspaceId, chat, campaign } = await scenario();
     llm.mockImplementationOnce(async () => {
       await createVersion(artifactRepository(runtime), { actionId, actorId, authorType: "user", body: "Keep this" });
       return { text: JSON.stringify({ facts_needed: ["Unknown contact"] }), usage: { inputTokens: 8, outputTokens: 2 } };
     });
     const result = await submit();
     expect(result).toMatchObject({ state: "failed", error: "version_conflict" });
+    const [recovered] = await readCampaignStates(
+      { workspaceId, conversationId: chat.id, locationId: null }, actorId, [campaign.requestId], runtime,
+    );
+    expect(recovered).toMatchObject({ status: "changed", usagePending: false, runId: result.runId });
+    expect(recovered).not.toHaveProperty("command");
     expect((await runtime.query("SELECT body FROM output_versions WHERE action_id=$1", [actionId])).rows).toEqual([{ body: "Keep this" }]);
     expect((await runtime.query("SELECT input_tokens,output_tokens FROM action_runs WHERE id=$1", [result.runId])).rows[0])
       .toEqual({ input_tokens: 8, output_tokens: 2 });

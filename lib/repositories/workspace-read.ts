@@ -11,7 +11,8 @@ import type { ScanSnapshotRow, ScanDiffRow } from "../workspace/snapshots";
 import type { AeoSnapshotRow } from "../trends/aeo-trend-model";
 import { COPY_FOLLOW_UP_EVENT, type HomeCopyFollowUp } from "../workspace/copy-follow-up";
 import { studioCampaignEnabled } from "../studio/flag";
-import { campaignOrigin, copiedVersion, downloadedCampaign } from "./campaign-delivery";
+import { campaignEditor, campaignOrigin } from "./campaign-access";
+import { copiedVersion, downloadedCampaign } from "./campaign-delivery";
 import type { HomeReviewCandidate } from "../workspace/home-review-follow-up";
 import { OWNER_REVIEW_CHECK_EVENT } from "../workspace/owner-review-check";
 import type { RunRow, VersionRow, MeasurementRow, AuditEventRow, NotificationRow, IntegrationsModel, DeliveredWorkRow } from "../workspace/queries-pages";
@@ -241,7 +242,7 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
     async draftVersions(workspaceId: string, locationId?: string | null): Promise<Array<{ id: string }>> {
       return rows<{ id: string }>("SELECT v.id FROM output_versions v JOIN actions a ON a.id=v.action_id AND a.workspace_id=v.workspace_id WHERE a.workspace_id=$1 AND v.approval_state='draft' AND ($2::uuid IS NULL OR a.location_id=$2 OR a.location_id IS NULL)", [workspaceId, locationId ?? null]);
     },
-    async homeCopyFollowUp(workspaceId: string, locationId: string | null, allowedLocationIds: string[] | null): Promise<Omit<HomeCopyFollowUp, "canRecord"> | null> {
+    async homeCopyFollowUp(workspaceId: string, locationId: string | null, allowedLocationIds: string[] | null, actorId?: string): Promise<Omit<HomeCopyFollowUp, "canRecord"> | null> {
       const pilot = studioCampaignEnabled(workspaceId);
       const result = await rows<Omit<HomeCopyFollowUp, "canRecord">>(`SELECT e.id::text,a.workspace_id AS "workspaceId",a.id AS "actionId",a.location_id AS "locationId",
         v.id AS "versionId",v.version_no AS "versionNo",a.title,COALESCE(e.payload->>'mode','copy') AS mode,
@@ -257,9 +258,10 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
         AND ($2::uuid IS NULL OR a.location_id=$2 OR a.location_id IS NULL)
         AND ($3::uuid[] IS NULL OR a.location_id IS NULL OR a.location_id=ANY($3::uuid[]))
         AND CASE WHEN e.payload->>'mode'='export' THEN ${pilot ? downloadedCampaign : "false"} ELSE ${copiedVersion} END
-        AND NOT ($3::uuid[] IS NOT NULL AND a.location_id IS NULL AND ${campaignOrigin})
+        AND (NOT (v.meta ? 'campaign_run_id') OR (${actorId ? campaignEditor("$5") : "false"}
+          AND ($3::uuid[] IS NULL OR a.location_id IS NOT NULL)))
         AND NOT EXISTS(SELECT 1 FROM action_applications p WHERE p.workspace_id=a.workspace_id AND p.action_id=a.id AND p.output_version_id=v.id)
-        ORDER BY e.created_at DESC,e.id DESC LIMIT 1`, [workspaceId, locationId, allowedLocationIds, COPY_FOLLOW_UP_EVENT]);
+        ORDER BY e.created_at DESC,e.id DESC LIMIT 1`, [workspaceId, locationId, allowedLocationIds, COPY_FOLLOW_UP_EVENT, ...(actorId ? [actorId] : [])]);
       return result[0] ?? null;
     },
     async homeReviewCandidates(workspaceId: string, locationId: string | null, allowedLocationIds: string[] | null): Promise<HomeReviewCandidate[]> {

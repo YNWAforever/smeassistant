@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import { getPool } from "@/lib/db/client";
 import { withTransaction } from "@/lib/db/transaction";
 import { studioCampaignEnabled } from "@/lib/studio/flag";
+import { lockCampaignVersion } from "./campaign-access";
 import { copiedVersion, downloadedCampaign } from "./campaign-delivery";
 import { COPY_FOLLOW_UP_EVENT, type CopyFollowUpDecision } from "@/lib/workspace/copy-follow-up";
 
@@ -14,13 +15,24 @@ export function copyFollowUpRepository(pool?: Pick<Pool, "connect">) {
       const refused = { ok: false as const, error: "version_not_applicable" };
       if (input.mode === "export" && !pilot) return refused;
       return withTransaction(async conn => {
-        const version = (await conn.query<{ location_id: string | null; copied: boolean; downloaded: boolean }>(`SELECT a.location_id,
+        const version = (await conn.query<{ location_id: string | null; campaign: boolean; copied: boolean; downloaded: boolean }>(`SELECT a.location_id,
+          v.meta ? 'campaign_run_id' AS campaign,
           ${copiedVersion} AS copied, ${pilot ? downloadedCampaign : "false"} AS downloaded FROM actions a
           JOIN output_versions v ON v.workspace_id=a.workspace_id AND v.action_id=a.id
           WHERE a.workspace_id=$1 AND a.id=$2 AND v.id=$3 AND v.approval_state='approved'
           AND a.action_state NOT IN ('dismissed','cancelled','expired')
           FOR UPDATE OF a,v`, [input.workspaceId, input.actionId, input.versionId])).rows[0];
-        if (!version) return { ok: false as const, error: "version_not_applicable" };
+        if (!version || (version.campaign && !await lockCampaignVersion(conn, input, input.actorId))) return refused;
+        // Take a fresh snapshot after the action lock. Even a withdrawn report
+        // retires the prompt. Keep ordinary clipboard enrollment idempotent.
+        if (version.campaign || input.decision !== "pending") {
+          const reported = await conn.query(
+            `SELECT 1 FROM action_applications WHERE workspace_id=$1 AND action_id=$2
+               AND output_version_id=$3 AND source='owner_asserted' LIMIT 1`,
+            [input.workspaceId, input.actionId, input.versionId],
+          );
+          if (reported.rows.length) return { ok: false as const, error: "follow_up_changed" };
+        }
         const previous = (await conn.query<{ id: string; decision: CopyFollowUpDecision; can_answer: boolean; mode: string | null }>(`SELECT id::text,payload->>'decision' AS decision, payload->>'mode' AS mode,
           (payload->>'decision'='pending' OR payload->>'decision'='later' AND created_at<=now()-interval '24 hours') AS can_answer FROM audit_events
           WHERE workspace_id=$1 AND entity_type='action' AND entity_id=$2 AND event=$3
