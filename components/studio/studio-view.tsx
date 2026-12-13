@@ -3,7 +3,7 @@
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { ArrowLeft, Download, FileText, Menu, MoreHorizontal, PanelRight, Plus, Share2 } from "lucide-react"
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition } from "react"
 
 import { Button } from "@/components/ui/button"
 import type { PrototypeLocale } from "@/lib/copy"
@@ -218,6 +218,8 @@ function StudioReader({
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   const [loadingConversation, setLoadingConversation] = useState(false)
   const [locationSlug, setLocationSlug] = useState(initialLocationSlug)
+  const [awaitingReader, setAwaitingReader] = useState(false)
+  const [routing, startNavigation] = useTransition()
   const [verified, setVerified] = useState<StudioCitationRef[] | null>(null)
   const [optimisticUser, setOptimisticUser] = useState<StudioMessage | null>(null)
   const [pending, setPending] = useState<{ stage: StudioStreamStage | null; text: string } | null>(null)
@@ -246,6 +248,7 @@ function StudioReader({
   const listRequest = useRef(0)
   const [listFailed, setListFailed] = useState(false)
   const operationRef = useRef(0)
+  const draftRevision = useRef(0)
   const turnRef = useRef<TurnRecord | null>(null)
   const recheckTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -333,6 +336,7 @@ function StudioReader({
   }
 
   function setDraftText(text: string | ((current: string) => string), conversationId = activeId) {
+    draftRevision.current += 1
     const target = { ...slot, conversationId }
     session.update(target, { message: typeof text === "string" ? text : text(session.read(target).message) })
   }
@@ -361,10 +365,15 @@ function StudioReader({
 
   function syncUrl(chat: string | null, slug = locationSlug) {
     const href = studioUrl(slug, chat)
-    // A branch change needs a new server briefing. Do not remount the shell
-    // with old page props by changing history before this navigation commits.
-    if (slug !== locationSlug) router.replace(href, { scroll: false })
-    else window.history.replaceState(null, "", href)
+    if (slug !== locationSlug || awaitingReader || routing) {
+      // While a replacement is outstanding, route every selection through
+      // Next. Only the exact original branch AND chat can reuse this reader.
+      // A different pair mounts a fresh StudioAccess with its own reader.
+      setAwaitingReader(slug !== initialLocationSlug || chat !== initialActiveId)
+      startNavigation(() => router.replace(href, { scroll: false }))
+    } else {
+      window.history.replaceState(null, "", href)
+    }
   }
 
   async function readConversationInterval(conversationId: string, afterSeq: number, operation: number): Promise<IntervalRead> {
@@ -538,6 +547,7 @@ function StudioReader({
     setStreaming(true)
     setSending(false)
     setDraftText("", conversationId)
+    const clearedRevision = draftRevision.current
 
     const controller = new AbortController()
     abortRef.current = controller
@@ -640,7 +650,9 @@ function StudioReader({
     // Preserve this unsent message before awaiting the independent chat read.
     if (!savedUserId && result.status === 404 && evidence.length > 0) {
       setOptimisticUser(null)
-      setDraftText(text, conversationId)
+      // Stop can reopen the composer before headers arrive. Even an edit
+      // back to an empty message belongs to the owner, not this request.
+      if (draftRevision.current === clearedRevision) setDraftText(text, conversationId)
       setRecovering(true)
       const status = await readStudioConversation(workspaceId, conversationId, { limit: 1 })
       if (operation !== operationRef.current) return
@@ -920,7 +932,7 @@ function StudioReader({
   const composerDisabled = streaming || sending || recovering || loadingConversation || readOnly || checkingEvidence
   // The outgoing reader will abort any turn when the new server page mounts.
   // Allow edits to the destination slot but wait for that page before sending.
-  const submitDisabled = composerDisabled || initialLocationSlug !== locationSlug
+  const submitDisabled = composerDisabled || awaitingReader || routing
   const homeHref = `/${locale}/owner/${workspaceSlug}?location=${encodeURIComponent(locationSlug)}`
   const notesHref = `/${locale}/owner/${workspaceSlug}/conversation/notes?location=${encodeURIComponent(locationSlug)}`
 

@@ -344,6 +344,60 @@ describe("StudioView ??rail and continuity", () => {
     expect(composer()).toHaveValue("Unrelated new draft")
   })
 
+  it.each(["My newer question", ""])("keeps the edit made after Stop when an evidence 404 arrives late (%j)", async edit => {
+    let finish!: (response: Response) => void
+    let statusReads = 0
+    installFetch((url, init) => {
+      if (url.includes("/documents?")) return jsonResponse({ versions: statusReads ? [] : [{ id: "menu", title: "Menu", truncated: false }] })
+      if (url.includes("/search?")) return jsonResponse({ records: [] })
+      if (url.includes("/messages") && init.method === "POST") return new Promise<Response>(resolve => { finish = resolve })
+      if (url.includes(branch.id) && init.method === "GET") {
+        statusReads++
+        return jsonResponse({ conversation: branch, messages: [], hasMore: false })
+      }
+      return jsonResponse({ error: "unavailable" }, 503)
+    })
+    render(<StudioView {...baseProps({ locations, locationSlug: "tin-hau", conversations: [branch], activeConversationId: branch.id })} />)
+    fireEvent.click(screen.getByRole("button", { name: t.evidence.title }))
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Menu" }))
+    fireEvent.change(composer(), { target: { value: "Original question" } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    fireEvent.click(await screen.findByRole("button", { name: t.composer.stop }))
+    expect(composer()).toBeEnabled()
+    fireEvent.change(composer(), { target: { value: "Editing my next question" } })
+    fireEvent.change(composer(), { target: { value: edit } })
+    await act(async () => finish(jsonResponse({ error: "not_found" }, 404)))
+    await waitFor(() => expect(composer()).toBeEnabled())
+    expect(statusReads).toBe(1)
+    expect(composer()).toHaveValue(edit)
+    expect(screen.queryByRole("button", { name: `${t.evidence.remove}: Menu` })).toBeNull()
+    expect(fetchMock.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1)
+  })
+
+  it("waits for the exact saved chat after a rapid branch to All and back transition", async () => {
+    const first = { ...conversationA, locationId: "loc-1" }
+    const second = { ...conversationB, locationId: "loc-1" }
+    const messages = [assistantMessage(1, "Second chat in Yik Yam", [], second)]
+    installFetch(url => {
+      if (url.includes("/messages")) return jsonResponse({ error: "conversation_busy" }, 409)
+      if (url.includes(second.id)) return jsonResponse({ conversation: second, messages, hasMore: false })
+      return jsonResponse({ conversations: [first, second] })
+    })
+    const props = baseProps({ locations, locationSlug: "yik-yam", conversations: [first, second], activeConversationId: first.id })
+    const view = render(<StudioView {...props} />)
+    switchTo("all")
+    fireEvent.click(await screen.findByRole("button", { name: second.title }))
+    await screen.findByText("Second chat in Yik Yam")
+    expect(screen.getByRole("combobox", { name: t.context.location })).toHaveValue("yik-yam")
+    fireEvent.change(composer(), { target: { value: "Unsent in the second chat" } })
+    fireEvent.keyDown(composer(), { key: "Enter" })
+    expect(fetchMock.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(0)
+    expect(screen.getByRole("button", { name: t.composer.send })).toBeDisabled()
+    view.rerender(<StudioView {...props} activeConversationId={second.id} initialMessages={messages} />)
+    expect(composer()).toHaveValue("Unsent in the second chat")
+    expect(screen.getByRole("button", { name: t.composer.send })).toBeEnabled()
+  })
+
   it.each(["location", "rail"] as const)("blocks submit during delayed %s navigation until the server scope commits", async source => {
     installFetch(url => {
       if (url.includes("/messages")) return jsonResponse({ error: "conversation_busy" }, 409)
