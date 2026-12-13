@@ -138,7 +138,7 @@ const ZH_OFFER_EDIT = /(?:更改|修改|改|調整|提高|降低|延長|縮短|�
 
 // 別 can end a noun or adverb (級別, 類別, 分別). Treat it as a prohibition
 // only at a phrase boundary or following a common imperative cue.
-const ZH_EDIT_NEGATION = /(?:唔好|唔使|唔需要|不用|無需|毋須|不要|不必|不需(?:要)?|不得|不可|不能|勿|咪|不|唔|(?:^|[\s\p{P}]|請|千萬|記得|但|先|也)別)\s*(?:再|去|把|將)?\s*$/u;
+const ZH_EDIT_NEGATION = /(?:唔好|唔使|唔需要|不用|無需|毋須|不要|不必|不需(?:要)?|不得|不可|不能|勿|咪|不|唔|(?:^|[\s\p{P}]|請(?:你|您)?|千萬|記得|但|先|也)別)\s*(?:再|去|把|將)?\s*$/u;
 
 /** A negation applies only to the immediately following edit. Check explicit
  * values independently, including when a different clause asks to preserve them. */
