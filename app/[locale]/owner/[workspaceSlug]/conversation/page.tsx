@@ -136,7 +136,10 @@ export default async function StudioPage(props: OwnerPageProps) {
     const marker = messages.findLast(message => message.conversationId === active.id && message.role === "user" &&
       message.parts.some(part => part.kind === "campaign"))?.parts.find(part => part.kind === "campaign");
     if (marker) {
-      const [state] = await readCampaignStates(scope, actorId, [marker.requestId]).catch(() => []);
+      const [state] = await readCampaignStates(scope, actorId, [marker.requestId]).catch(() => {
+        console.error("[studio] campaign resume lookup failed", { category: "workspace_query_failed" });
+        return [];
+      });
       if (state && state.status !== "unavailable" && state.runId === marker.runId && state.actionId === marker.actionId &&
           state.command?.conversationId === active.id && state.command.requestId === marker.requestId) {
         campaignResume = state.command;

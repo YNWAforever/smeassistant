@@ -154,6 +154,25 @@ it("only resumes a campaign with a matching authorized command at the saved conv
   expect(mocks.offers).toHaveBeenCalledOnce();
 });
 
+it("logs only a sanitized diagnostic for a failed resume read and stays quiet on denial", async () => {
+  pilot();
+  mocks.get.mockResolvedValue(chat);
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    mocks.messages.mockResolvedValueOnce([turn]).mockResolvedValueOnce([turn]);
+    mocks.states.mockResolvedValueOnce([{ requestId: marker.requestId, status: "unavailable" }])
+      .mockRejectedValueOnce(new Error(`Private brief text: ${marker.requestId}`));
+    await open({ chat: chat.id });
+    expect(log).not.toHaveBeenCalled();
+    const view = await open({ chat: chat.id });
+    expect(view.props).toMatchObject({ activeConversationId: chat.id, campaignInputs: null, campaignResume: undefined });
+    expect(mocks.offers).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledExactlyOnceWith("[studio] campaign resume lookup failed", { category: "workspace_query_failed" });
+  } finally {
+    log.mockRestore();
+  }
+});
+
 it("opens the saved chat at its actual branch", async () => {
   mocks.get.mockResolvedValue(chat);
   const view = await open({ location: a.slug, chat: chat.id });

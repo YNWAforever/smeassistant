@@ -7,12 +7,14 @@ import type { PrototypeLocale } from "@/lib/copy"
 import { studioText } from "@/lib/studio/copy"
 import type { StudioCitationRef } from "@/lib/studio/types"
 
+type BriefEdits = Readonly<Record<string, string>>
+
 export type StudioDraft = {
   message: string
   evidence: StudioCitationRef[]
-  // Future campaign controls update just their own field. Sending an ordinary
-  // message must never clear or submit either of these inputs.
-  brief?: Readonly<Record<string, string>>
+  // A chat may contain several requests. Keep their edits in the same
+  // conversation slot so losing access clears them all together.
+  brief?: ReadonlyMap<string, BriefEdits>
   refinement?: { versionId: string; text: string }
 }
 

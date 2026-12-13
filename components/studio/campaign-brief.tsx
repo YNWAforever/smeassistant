@@ -48,7 +48,10 @@ export function StudioCampaignBrief({
   const t = studioCampaignCopy[locale]
   const { offers, locationSlug, aiStatus, status } = campaign
   const actions = `/${locale}/owner/${workspaceSlug}/actions`
-  const saved = draft.brief
+  // Persisted request IDs are UUIDs. An unsent brief has a separate key even
+  // after the new-draft slot is bound to a conversation.
+  const requestKey = resume?.requestId ?? "new"
+  const saved = draft.brief?.get(requestKey)
   const offerId = resume?.offerId ?? saved?.offerId ?? (offers.length === 1 ? offers[0].id : undefined)
   const revision = resume?.expectedOfferRevision ?? saved?.revision
   const offer = offers.find(row => row.id === offerId && (revision === undefined || String(row.revision) === String(revision)))
@@ -63,11 +66,13 @@ export function StudioCampaignBrief({
 
   function update(patch: Record<string, string>) {
     // Pin the chosen revision with the first edit, including a single auto-selected offer.
-    session.update(slot, { brief: {
-      ...session.read(slot).brief,
+    const brief = new Map(session.read(slot).brief)
+    brief.set(requestKey, {
+      ...brief.get(requestKey),
       ...(offer && { offerId: offer.id, revision: String(offer.revision) }),
       ...patch,
-    } })
+    })
+    session.update(slot, { brief })
   }
 
   const selection: StudioCampaignSelection | null = offer && channel && voice && goal && !fields.some(invalid)

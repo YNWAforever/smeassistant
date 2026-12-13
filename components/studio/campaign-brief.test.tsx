@@ -22,7 +22,7 @@ const campaign: StudioCampaignInputs = {
 function brief(overrides: Partial<StudioCampaignBriefProps> = {}) {
   return (
     <StudioDraftProvider locale="en" workspaceSlug="cafe">
-      <StudioCampaignBrief slot={slot} workspaceSlug="cafe" locationName="Central" campaign={campaign}
+      <StudioCampaignBrief key={overrides.resume?.requestId} slot={slot} workspaceSlug="cafe" locationName="Central" campaign={campaign}
         onPlanInChat={vi.fn()} onSwitchScope={vi.fn()} {...overrides} />
     </StudioDraftProvider>
   )
@@ -102,6 +102,41 @@ it.each(["paused", "unconfigured"] as const)("keeps the brief editable with AI %
   expect(goal()).toHaveValue("Bring in regulars")
   fireEvent.click(prepare())
   expect(onPrepare).toHaveBeenCalledExactlyOnceWith({ offer, channel: "instagram", voice: "warm", brief: { goal: "Bring in regulars" } })
+})
+
+it("isolates edited fields across campaign requests in the same conversation", () => {
+  const onPrepare = vi.fn()
+  const other = { ...offer, id: "tea", title: "Tea set" }
+  const props = {
+    slot: { ...slot, conversationId: "chat" }, onPrepare,
+    campaign: { ...campaign, voice: null, offers: [offer, other], offerCount: 2 },
+  }
+  const first = { conversationId: "chat", requestId: "first", baseVersionId: null, offerId: "set",
+    expectedOfferRevision: 3, channel: "instagram" as const, brief: { goal: "Lunch" } }
+  const second = { ...first, requestId: "second", offerId: "tea", brief: { goal: "Afternoon tea" }, voice: "direct" as const }
+  const booking = () => screen.getByLabelText(/Booking instruction/)
+  const voice = () => screen.getByRole("combobox", { name: "Brand voice" })
+  const view = render(brief({ ...props, resume: first }))
+  fireEvent.change(goal(), { target: { value: "Lunch regulars" } })
+  fireEvent.change(booking(), { target: { value: "Book at the counter" } })
+  fireEvent.change(voice(), { target: { value: "playful" } })
+
+  view.rerender(brief({ ...props, resume: second }))
+  expect(screen.getByText("Tea set")).toBeInTheDocument()
+  expect(goal()).toHaveValue("Afternoon tea")
+  expect(booking()).toHaveValue("")
+  expect(voice()).toHaveValue("direct")
+  fireEvent.change(screen.getByLabelText(/Who is it for/), { target: { value: "Neighbours" } })
+  fireEvent.click(prepare())
+  expect(onPrepare).toHaveBeenCalledExactlyOnceWith({
+    offer: other, channel: "instagram", voice: "direct", brief: { goal: "Afternoon tea", audience: "Neighbours" },
+  })
+
+  view.rerender(brief({ ...props, resume: first }))
+  expect(goal()).toHaveValue("Lunch regulars")
+  expect(booking()).toHaveValue("Book at the counter")
+  expect(voice()).toHaveValue("playful")
+  expect(screen.getByLabelText(/Who is it for/)).toHaveValue("")
 })
 
 it("restores only the linked offer and channel on resume without submitting", () => {
