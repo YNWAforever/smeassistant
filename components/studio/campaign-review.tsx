@@ -1,19 +1,37 @@
 "use client"
 
 import { ArrowUpRight, X } from "lucide-react"
-import dynamic from "next/dynamic"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useId, useLayoutEffect, useRef, useState } from "react"
+import { Component, lazy, Suspense, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import type { ActionDetailViewProps } from "@/components/workspace/action-detail-view"
 import { campaignReviewCopy } from "@/components/workspace/action-detail/campaign-copy"
 import type { PrototypeLocale } from "@/lib/copy"
 import { studioCampaignCopy } from "@/lib/copy-studio-campaign"
+import { useRevokeStudioReview } from "./draft-session"
 import { useStudioOverlay } from "./use-studio-overlay"
 import styles from "./campaign-review.module.css"
 
-const ActionDetailPanel = dynamic(() => import("@/components/workspace/action-detail-panel").then(m => m.ActionDetailPanel))
+const ActionDetailPanel = lazy(async () => ({
+  default: (await import("@/components/workspace/action-detail-panel")).ActionDetailPanel,
+}))
+
+const editorUnavailable = {
+  en: "The editor couldn’t load. Open the task to review this version.",
+  "zh-HK": "載入唔到編輯器。請開啟任務核對呢個版本。",
+  "zh-TW": "無法載入編輯器。請開啟任務確認這個版本。",
+}
+
+/** Keep navigation outside both the pending and failed editor trees. */
+class ReviewEditorBoundary extends Component<{ locale: PrototypeLocale; children: ReactNode }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  render() {
+    if (this.state.failed) return <p className="p-4" role="alert">{editorUnavailable[this.props.locale]}</p>
+    return <Suspense fallback={null}>{this.props.children}</Suspense>
+  }
+}
 
 type Props = {
   locale: PrototypeLocale
@@ -26,8 +44,13 @@ type Props = {
 
 export function CampaignReview({ locale, workspaceSlug, locationSlug, conversationId, requestId, review: authorized }: Props) {
   const router = useRouter()
+  const revoke = useRevokeStudioReview()
   const [revoked, setRevoked] = useState(false)
-  const review = revoked ? null : authorized
+  // The fallback link is outside the editor and needs the same exact target.
+  const review = !revoked && requestId && authorized?.inScope && authorized.role !== "viewer" &&
+    authorized.initialVersionId && authorized.detail.versions.some(version =>
+      version.id === authorized.initialVersionId && version.action_id === authorized.detail.action.id)
+    ? authorized : null
   const rootRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
   const returnFocusRef = useRef<HTMLElement>(null)
@@ -111,17 +134,22 @@ export function CampaignReview({ locale, workspaceSlug, locationSlug, conversati
           <Button ref={closeRef} variant="ghost" size="icon" aria-label={t.close} onClick={close}><X /></Button>
         </header>
         {review && requestId
-          ? <ActionDetailPanel {...review} campaignReview reviewActions={{
-            onDirtyChange(value) { dirty.current = value },
-            onRevoked() { setRevoked(true) },
-            onSaved(version) {
-              if (!rootRef.current || leaving.current) return
-              // Re-read the exact new version through the page. Task 5 also
-              // refreshes the originating card on version and review changes.
-              const params = new URLSearchParams({ ...scope, review: requestId, version })
-              router.replace(`${base}/conversation?${params}`, { scroll: false })
-            },
-          }} />
+          ? <ReviewEditorBoundary key={review.initialVersionId} locale={locale}>
+            <ActionDetailPanel {...review} campaignReview reviewActions={{
+              onDirtyChange(value) { dirty.current = value },
+              onRevoked() {
+                if (revoke) revoke()
+                else setRevoked(true)
+              },
+              onSaved(version) {
+                if (!rootRef.current || leaving.current) return
+                // Re-read the exact new version through the page. Task 5 also
+                // refreshes the originating card on version and review changes.
+                const params = new URLSearchParams({ ...scope, review: requestId, version })
+                router.replace(`${base}/conversation?${params}`, { scroll: false })
+              },
+            }} />
+          </ReviewEditorBoundary>
           : <p className="p-4" role="alert">{t.unavailable}</p>}
       </section>
     </div>

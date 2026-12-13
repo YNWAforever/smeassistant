@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { createContext, useContext, useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react"
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react"
 
 import type { PrototypeLocale } from "@/lib/copy"
 import { studioText } from "@/lib/studio/copy"
@@ -198,9 +198,32 @@ export function useStudioDraft(slot: DraftSlot) {
   return { session, draft }
 }
 
+const RevokeReview = createContext<(() => void) | null>(null)
+
+/** A review and its chat share one access decision. Dismissing a review
+ * normally unmounts this boundary without clearing the workspace drafts. */
+export function StudioReviewBoundary({ children, locale, workspaceSlug }: {
+  children: ReactNode; locale: PrototypeLocale; workspaceSlug: string
+}) {
+  const [revoked, setRevoked] = useState(false)
+  const revoke = useCallback(() => setRevoked(true), [])
+  if (revoked) return <StudioUnavailable locale={locale} workspaceSlug={workspaceSlug} />
+  return <RevokeReview.Provider value={revoke}>{children}</RevokeReview.Provider>
+}
+
+export function useRevokeStudioReview() {
+  return useContext(RevokeReview)
+}
+
 export function StudioUnavailable({ locale, workspaceSlug }: { locale: PrototypeLocale; workspaceSlug: string }) {
   const session = useContext(DraftContext)
-  useLayoutEffect(() => { session?.clear() }, [session])
+  const revoke = useRevokeStudioReview()
+  useLayoutEffect(() => {
+    // The shared fallback outside the provider clears the session once,
+    // after both the reader and the editor have been removed.
+    if (revoke) revoke()
+    else session?.clear()
+  }, [revoke, session])
   const t = studioText(locale)
   return (
     <section className="studio-main">

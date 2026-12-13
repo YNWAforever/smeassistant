@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 
 import { StudioView } from "@/components/studio/studio-view";
 import { CampaignReview } from "@/components/studio/campaign-review";
-import { StudioUnavailable } from "@/components/studio/draft-session";
+import { StudioReviewBoundary, StudioUnavailable } from "@/components/studio/draft-session";
 import { canAccessStudioLocation, resolveStudioScope } from "@/lib/studio/active-scope";
 import { studioRepository, toStudioConversation, toStudioMessage } from "@/lib/repositories/studio";
 import { readCampaignStates } from "@/lib/repositories/studio-campaign-state";
@@ -214,10 +214,10 @@ export default async function StudioPage(props: OwnerPageProps) {
       return null;
     });
   }
-  return <>
+  return <StudioReviewBoundary key={`${workspaceId}:${actorId}:${conversation.id}`} locale={locale} workspaceSlug={page.workspaceSlug}>
     {studio}
-    <CampaignReview key={`${workspaceId}:${actorId}:${conversation.id}:${requestId}`}
+    <CampaignReview key={requestId}
       locale={locale} workspaceSlug={page.workspaceSlug} locationSlug={scope.locationSlug}
       conversationId={conversation.id} requestId={requestId} review={review} />
-  </>;
+  </StudioReviewBoundary>;
 }
