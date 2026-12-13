@@ -1,5 +1,33 @@
 # Neon deployment and acceptance procedure
 
+## Owner Studio guided promotion pilot
+
+Keep the pilot disabled outside an approved cohort. The campaign uses existing Studio message parts, action runs, immutable versions, delivery receipts and activity events. No new schema migration is introduced. Check that the selected target has the candidate’s existing migration journal and runtime grants before enabling.
+
+| Server setting | Required in the protected pilot |
+| --- | --- |
+| `CONVERSATION_HOME_ENABLED` | `true` in a supported environment |
+| `CONVERSATION_STUDIO_ENABLED` | `true` |
+| `OFFER_PROMOTIONS_ENABLED` | `true` after the existing offer readiness checks |
+| `STUDIO_CAMPAIGN_ENABLED` | `true` |
+| `STUDIO_CAMPAIGN_WORKSPACE_IDS` | Comma-separated approved workspace UUIDs only. Empty values, malformed entries and wildcards disable the cohort. |
+
+1. Run the [implementation plan’s local checks](../superpowers/plans/2026-12-13-owner-studio-guided-campaign.md). For the local Chromium suite, set `CONVERSATION_STUDIO_ENABLED=true` for the test process. The harness generates disposable workspace IDs. Other merchants must still see the ordinary Today page. Never pass hosted IDs or provider credentials to fixture tests.
+2. With separate authorization, use an isolated database, Auth target and protected preview of the exact candidate. Recheck the two test shops, approved workspace list, current offers and server switches. Leave publishing, outgoing mail, billing and live scans off. Start with AI paused. An eligible owner can edit the brief and open Tasks but cannot generate. Check an unlisted workspace, a branch-restricted manager, a workspace viewer and a read-only chat. Revoke access during review and verify the content clears and the next read and write fail. A mismatched link must resolve to the authorized chat’s branch or stop.
+3. Check `en`, `zh-HK` and `zh-TW` at 390 and 1440 px. Verify keyboard navigation in both directions and focus after closing review. On a physical phone, check typing with the software keyboard open, including Chinese composition. The active field, next action and close control must stay reachable.
+4. Only with a separately approved, bounded model allowance, run one generation and one revision per market. Start at Today, reload the saved conversation, refine, review and approve the exact version. For HK$88 on Google Business, copy twice then download. For NT$180 on Instagram, download twice then copy. Compare the approved body, clipboard text and file body, checking the branch, dates, terms and booking instruction. Expect zero deliveries charged through approval and one after all three exports.
+5. A delivery leaves posting unknown. Confirm one shared question on Studio and Today. Exercise **Later** (24 hours), **Not yet** (dismiss), a manual report and withdrawal. Verify version and reporter attribution, unknown status after withdrawal and unchanged usage. In a separate fixture check, block clipboard access after the receipt. Expect the actual count, a recovery option and no new reminder. A failed reminder must never replay delivery.
+
+### Recovery and rollback
+
+- Using fixtures, reconfirm the offer in another session both before submission and during generation. Save a competing edit in another tab. Require a fresh review and preserve the newer work. Interrupt the client after a committed submission. Use **Check status** before retrying. Verify one request, one provider attempt and one version for that submission. Keep an unresolved provider outcome blocked.
+- On the separately authorized preview, keep a brief open and set `STUDIO_CAMPAIGN_ENABLED=false` for the next deployment. Leave ordinary Studio and Offers enabled. Verify that Today loses the starter, the open brief can no longer submit, and new pilot download reminders stop. Authorized members must still be able to review and export existing versions from Tasks. Verify that versions, audit history, receipts, usage and reports remain intact.
+- In the restricted rehearsal record, capture the candidate revision, dates, role and rollback results, request and version references, provider attempts, delivery counts and redacted timings. Keep owner text, credentials and operational identifiers out of source control.
+
+Stop enrolment on a wrong-shop result, a fabricated commercial claim, unintended external action, duplicate charge or unresolved provider cost. Disable the pilot and reconcile the affected operation before resuming. Use the [study protocol and blank workbook](../implementation/owner-platform-v1/STUDIO-CAMPAIGN-PILOT.md) after a successful protected rehearsal. Local test results do not establish live market readiness.
+
+## Neon readiness record
+
 **Task 16 local gates and independent review: approved. Task 17: preparation and recovery rehearsal independently approved after source-record and fixture-cleanup fixes. Hosted actions: NOT READY / NOT RUN.** Target project, region, branch, database, stable origin, accounts and operators remain NOT CHOSEN. The authoritative active procedure is [NEON-CUTOVER.md](NEON-CUTOVER.md); record outcomes in [LAUNCH-REPORT.md](LAUNCH-REPORT.md).
 
 1. Complete the release worksheet and source/configuration map in NEON-CUTOVER. Reviewed source candidate is `214884c78ba0e4b1cf7e24fbbebca20f459ae1a4`; it is an eight-file Task 17 documentation/env-comment/focused-test commit after runtime source `853bdee87031cd1d1b2282969ab1b238c498d147`. The prior full-gate evidence remains attributed to that runtime source plus the protected unstaged owner-shell delta. A later closure commit may record review/source identity only; neither source record selects a hosted target, authorizes deployment, proves remote CI, or creates a new full-gate epoch.

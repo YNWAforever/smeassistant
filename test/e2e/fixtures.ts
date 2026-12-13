@@ -100,7 +100,9 @@ export async function signIn(page: Page, env: AcceptanceEnvironment, merchant: M
   // In either engine a successful completion POST may precede a cold workspace
   // RSC render. Require the intended authorized workspace before asserting the
   // final URL; do not bypass completion or infer access from a successful POST.
-  await expect(page.locator(".workspace-shell")).toBeVisible({ timeout: 30_000 });
+  // The first owner visit compiles the signed-in route on the owned Next dev
+  // server. Keep the actual shell and workspace identity assertions.
+  await expect(page.locator(".workspace-shell")).toBeVisible({ timeout: 75_000 });
   await expect(page.locator(`.workspace-shell a[href="/en/owner/${merchant.slug}"]`).first())
     .toBeAttached({ timeout: 30_000 });
   await expect(page).toHaveURL(new RegExp(`/en/owner/${merchant.slug}`));

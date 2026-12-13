@@ -22,7 +22,7 @@ import { sql, type AcceptanceEnvironment } from "../../test/e2e/environment";
  */
 
 const STUDIO_ENABLED = process.env.CONVERSATION_STUDIO_ENABLED === "true";
-const AUTHORITY_ROUTE = /\/api\/(versions|actions\/[^/]+\/(approve|export|applied)|webhooks|publish)/;
+const AUTHORITY_ROUTE = /\/api\/(versions|actions\/[^/]+\/(approve|export|applied|copy-follow-up|run)|offers\/[^/]+\/promotions|webhooks|publish)/;
 
 const ANSWER = "Start with the unanswered reviews. They are the highest-priority open action.";
 const TITLE = "Review replies first";
@@ -398,6 +398,8 @@ test.describe("Conversation Studio", () => {
     await page.goto(`/en/owner/${merchant.slug}`);
     await waitForHydration(page);
     await expect(page).not.toHaveURL(/\/conversation/);
+    // Ordinary merchants remain outside the campaign cohort on the shared fixture server.
+    await expect(page.getByRole("link", { name: "Promote an offer", exact: true })).toHaveCount(0);
     // Kinnso is a primary destination, discoverable from Today.
     const conversationEntry = page.locator("[data-slot='sidebar-menu'] a").filter({ hasText: "Kinnso" });
     await expect(conversationEntry).toBeVisible();
@@ -454,8 +456,8 @@ test.describe("Conversation Studio", () => {
     await expect(page.locator(".studio-message-assistant").last()).toContainText("Start with the unanswered reviews");
     await expect(page.getByLabel("Message Kinnso")).toBeVisible();
 
-    // 6. The Studio never offers approve/publish/authority routes. The only
-    //    export is the read-only transcript download.
+    // 6. An ordinary answer never starts a campaign or asks about posting.
+    await expect(thread.getByRole("heading", { name: "Did you post this version?" })).toHaveCount(0);
     for (const name of [/approve/i, /publish/i]) {
       await expect(thread.getByRole("button", { name })).toHaveCount(0);
       await expect(thread.getByRole("link", { name })).toHaveCount(0);

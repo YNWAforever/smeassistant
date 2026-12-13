@@ -1892,6 +1892,36 @@
     padding: 10px 12px 6px;
   }
 
+  .studio-header-actions {
+    min-width: 0;
+    flex: 1 1 336px;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  .studio-location {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .studio-location select {
+    width: 100%;
+    min-height: 44px;
+    text-overflow: ellipsis;
+  }
+
+  .studio-header-actions .studio-new-chat,
+  .studio-header-actions .studio-icon-button {
+    flex: none;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  @media (max-width: 480px) {
+    /* Keep the branch name readable. The + control retains its localized accessible name. */
+    .studio-new-chat span { display: none; }
+  }
+
   .studio-header-subtitle {
     padding: 0 12px 8px;
   }

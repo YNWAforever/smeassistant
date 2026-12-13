@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import { campaignFixtureIds } from "./campaign-cohort";
 
 export function assertLocalOrigin(value: string): string {
   const url = new URL(value);
@@ -9,6 +10,10 @@ export function assertLocalOrigin(value: string): string {
 export function isolatedEnv(input: { app: string; api: string; llm: string; databaseUrl: string; identitySecret: string }): NodeJS.ProcessEnv {
   for (const url of [input.app, input.api, input.llm]) assertLocalOrigin(url);
   const env: NodeJS.ProcessEnv = { NODE_ENV: "development" };
+  if (process.env.CONVERSATION_STUDIO_ENABLED === "true") {
+    env.STUDIO_CAMPAIGN_ENABLED = "true";
+    env.STUDIO_CAMPAIGN_WORKSPACE_IDS = campaignFixtureIds;
+  }
   for (const key of ["PATH", "Path", "SystemRoot", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"]) if (process.env[key]) env[key] = process.env[key];
   return { ...env, NODE_ENV: "development", NEXT_TELEMETRY_DISABLED: "1", SCAN_SOURCES: "fixture", SCAN_FIXTURE: "unavailable-ig", NEXT_PUBLIC_SITE_URL: input.app, APP_ORIGIN: input.app, DATABASE_URL: input.databaseUrl, SME_TEST_IDENTITY: "owned-local", SME_TEST_IDENTITY_URL: input.api, SME_TEST_IDENTITY_SECRET: input.identitySecret, NODE_OPTIONS: `--require=${process.cwd().replaceAll("\\", "/")}/test/e2e/transport-guard.cjs`, RATE_LIMIT_SECRET: randomUUID(), LLM_BASE_URL: `${input.llm}/v1`, LLM_API_KEY: "local-fixture-only", LLM_MODEL: "fixture", WORKSPACE_CLAIM_VIA_OAUTH_ENABLED: "false", OFFER_PROMOTIONS_ENABLED: "true", WORK_PACKS_ENABLED: "true", CONTEXTUAL_ASSISTANT_ENABLED: "true", PREVIEW_DRAFT_ENABLED: "true", ACTION_BULK_ASSIGN_ENABLED: "true", STOCK_PHOTOS: "off", ...(process.env.CONVERSATION_STUDIO_ENABLED === "true" ? { CONVERSATION_HOME_ENABLED: "true", CONVERSATION_STUDIO_ENABLED: "true" } : {}) };
 }
