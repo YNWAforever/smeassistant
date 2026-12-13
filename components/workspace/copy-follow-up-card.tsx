@@ -1,7 +1,7 @@
 "use client"
 
 import { useRouter } from "next/navigation"
-import { useRef, useState, useSyncExternalStore } from "react"
+import { useRef, useState, useSyncExternalStore, useTransition } from "react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { copy, type PrototypeLocale } from "@/lib/copy"
@@ -42,13 +42,14 @@ export function PostingCheck(props: Props) {
   const { versionId, versionNo, locationName } = target
   const online = useSyncExternalStore(subscribeOnline, () => navigator.onLine, () => true)
   const [busy, setBusy] = useState(false)
+  const [checking, startCheck] = useTransition()
   const [feedback, setFeedback] = useState<string>()
   const [confirming, setConfirming] = useState(false)
   const pending = useRef(false)
   const t = copyFollowUpCopy[locale]
   const campaign = props.surface === "studio" ? props.channel : props.followUp.campaignChannel
   const c = campaignPostingCopy[locale]
-  const disabled = props.disabled || busy || !online
+  const disabled = props.disabled || busy || checking || !online
   const details = campaign
     ? [locationName || c.all, c[campaign], c.version.replace("{n}", String(versionNo))].join(" · ")
     : props.surface === "home" && `${resolveText(props.followUp.title, locale)} · ${t.body}`
@@ -73,6 +74,13 @@ export function PostingCheck(props: Props) {
     return { ok: true, data: result.data?.id ? message : null }
   }
 
+  function reconcile() {
+    // A refresh may return the same actionable reminder. Only lock it for
+    // the duration of the read when the write could not be confirmed.
+    pending.current = false
+    startCheck(onRefresh)
+  }
+
   async function answer(decision: Decision) {
     if (!writable || disabled || pending.current || !versionId) return
     pending.current = true
@@ -81,14 +89,13 @@ export function PostingCheck(props: Props) {
     setBusy(false)
     if (!result.ok) {
       toast.error(campaign && result.status === 409 ? c.stale : t.failed)
-      if ([401, 403, 404, 409].includes(result.status)) {
-        setFeedback(result.status === 409 && campaign ? c.stale : t.failed)
-        onRefresh()
-      } else pending.current = false
+      if ([401, 403, 404, 409].includes(result.status)) reconcile()
+      else pending.current = false
       return
     }
-    setFeedback(result.data ?? c.stale)
-    if (result.data && (home || decision === "later" || decision === "not_yet")) toast.success(result.data)
+    if (!result.data) return reconcile()
+    setFeedback(result.data)
+    if (home || decision === "later" || decision === "not_yet") toast.success(result.data)
     onRefresh()
   }
 
@@ -97,7 +104,7 @@ export function PostingCheck(props: Props) {
   const check = !home && props.checkLabel && writable &&
     <Button size="sm" variant="ghost" disabled={disabled} onClick={onRefresh}>{props.checkLabel}</Button>
   const post = <Button disabled={disabled} onClick={() => void answer("posted")}>{campaign ? c.posted : t.posted}</Button>
-  if (feedback) return <p role="status">{feedback}</p>
+  if (feedback || checking) return <p role="status">{feedback ?? c.stale}</p>
   if (target.status === "pending") {
     if (!home && !writable) return null
     return <>

@@ -180,18 +180,17 @@ export function createEditorActions(state: EditorState) {
    * rejects it with 409 version_not_applicable.
    */
   async function markApplied() {
-    if (!canEdit || applied) return
+    if (!state.canMarkApplied || mutationPending.current) return
+    mutationPending.current = true
     setBusy("applied")
-    // `versions` is ordered newest-first (v.version_no DESC), so the first
-    // approved entry is the latest approved version -- not necessarily
-    // action.latestVersion, which is whatever version is newest overall and
-    // may be a later unapproved draft. Asserting about that draft would send
-    // a version nobody approved, which the route already refuses (409
-    // version_not_applicable); this picks the one that is actually eligible.
-    const latestApproved = versions.find((v) => v.approval_state === "approved")?.id ?? null
-    const result = await markAppliedRequest(action.id, latestApproved ? { output_version_id: latestApproved } : {})
+    const { assertionVersionId } = state
+    const result = await markAppliedRequest(action.id, assertionVersionId ? { output_version_id: assertionVersionId } : {})
+    mutationPending.current = false
     setBusy(null)
-    if (!result.ok) return failureToast(result)
+    if (!result.ok) {
+      if (selectedVersion?.campaign && [401, 403, 404, 409].includes(result.status)) router.refresh()
+      return failureToast(result)
+    }
     toast.success(t(locale, "applied.markedToast"))
     router.refresh()
   }
@@ -366,7 +365,18 @@ export function createEditorActions(state: EditorState) {
     const result = await exportVersion(selectedVersion.id, mode)
     // Access or the selected review may have changed during the server read.
     if (campaignReview && !state.reviewActive.current) return
-    if (result.ok && campaignReview) {
+    // Full tasks retain their Markdown export. Studio sheets download plain text.
+    const download = () => {
+      const name = `${action.templateKey}-v${selectedVersion.version_no}`
+      if (campaignReview) return downloadText(`${name}.txt`, selectedVersion.body)
+      // Preserve implementation instructions and acceptance criteria for legacy tasks.
+      const text = buildExportText({
+        body: selectedVersion.body, altText: selectedVersion.alt_text, templateKey: action.templateKey,
+        acceptanceCriteria: selectedVersion.acceptanceCriteria, locale,
+      })
+      downloadText(`${name}.md`, text, "text/markdown;charset=utf-8")
+    }
+    if (result.ok && (campaignReview || selectedVersion.campaign === "pilot")) {
       // The server receipt is authoritative even if the device refuses access.
       // Keep both controls locked through the device operation and reminder.
       const t = campaignReviewCopy[locale]
@@ -377,21 +387,25 @@ export function createEditorActions(state: EditorState) {
       try {
         if (mode === "copy") initiated = await copyToClipboard(selectedVersion.body)
         else {
-          downloadText(`${action.templateKey}-v${selectedVersion.version_no}.txt`, selectedVersion.body)
+          download()
           initiated = true
         }
       } catch {
         // A browser can reject the blob or the synthetic download click.
       }
-      if (!state.reviewActive.current) return
+      if (campaignReview && !state.reviewActive.current) return
       const outcome = initiated ? (mode === "copy" ? t.copied : t.started) : (mode === "copy" ? t.copyFailed : t.downloadFailed)
-      state.setCampaignReceipt(`${outcome} ${receipt}`)
+      const message = `${outcome} ${receipt}`
+      if (campaignReview) state.setCampaignReceipt(message)
+      else if (initiated) toast.success(message)
+      else toast.error(message)
       if (initiated) {
         const reminder = await recordCopyFollowUp(action.id, { versionId: selectedVersion.id, decision: "pending", mode, locale })
-        if (!state.reviewActive.current) return
+        if (campaignReview && !state.reviewActive.current) return
         if (!reminder.ok) {
-          if ([401, 403, 404].includes(reminder.status)) reviewActions?.onRevoked?.()
-          else state.setCampaignReceipt(`${outcome} ${receipt} · ${t.reminderFailed}`)
+          if (!campaignReview) toast.message(t.reminderFailed)
+          else if ([401, 403, 404].includes(reminder.status)) reviewActions?.onRevoked?.()
+          else state.setCampaignReceipt(`${message} · ${t.reminderFailed}`)
         }
       }
       setAllowanceBlocked(null)
@@ -412,20 +426,8 @@ export function createEditorActions(state: EditorState) {
       return
     }
     setAllowanceBlocked(null)
-    // P2.2/item 13: the FAQ and website-basics exports must carry implementation
-    // instructions and an explicit "not applied" statement -- exporting a draft
-    // is not a claim the website changed. buildExportText appends them (from
-    // the agent's own acceptance_criteria, already persisted, never read back
-    // before this) only for the two templates that need them.
     if (mode === "export") {
-      const text = buildExportText({
-        body: selectedVersion.body,
-        altText: selectedVersion.alt_text,
-        templateKey: action.templateKey,
-        acceptanceCriteria: selectedVersion.acceptanceCriteria,
-        locale,
-      })
-      downloadText(`${action.templateKey}-v${selectedVersion.version_no}.md`, text, "text/markdown;charset=utf-8")
+      download()
     } else {
       const copied = await copyToClipboard(selectedVersion.body)
       if (!copied) {

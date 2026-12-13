@@ -131,6 +131,8 @@ export interface ActionListResult {
 
 export interface VersionRow {
   id: string;
+  /** Server-resolved campaign provenance for this exact task version, including member edits. */
+  campaign?: "pilot" | "inactive" | "restricted";
   action_id: string;
   version_no: number;
   body: string;
@@ -975,7 +977,7 @@ export async function getAction(ctx: WorkspaceContext, actionId: string): Promis
   await reapStrandedRuns(ctx.workspace.id, [actionId]);
   const repository = workspaceReadRepository();
   const [versions, runs, measurements, scanInputs] = await read("action detail", () => Promise.all([
-    repository.versions(ctx.workspace.id, [actionId]),
+    repository.versions(ctx.workspace.id, [actionId], ctx.membership.userId),
     repository.runs(ctx.workspace.id, [actionId]),
     repository.measurements(ctx.workspace.id, actionId),
     loadScanInputEvidence(ctx.membership, ctx.workspace.id, row),

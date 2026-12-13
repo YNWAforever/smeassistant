@@ -264,6 +264,41 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     expect(await load()).toMatchObject({ latestEdit, posting: { ...posting, status: "unknown", canReport: true } });
   });
 
+  it("keeps a live V2 report and correction alongside a V3 receipt without a reminder on the same run", async () => {
+    const { repo, actionId, versionId, load, reminders, pending, report, retract } = await review(true);
+    const edit = (baseVersionId: string, body: string) =>
+      createVersion(repo, { actionId, actorId, authorType: "user", body, baseVersionId });
+    const v2 = await edit(versionId, "Lunch for two");
+    await repo.approveOutputVersion(v2.versionId, actorId, null);
+    await repo.exportOutputVersion(v2.versionId, actorId, "copy", randomUUID());
+    expect(await reminders.record({ ...pending, versionId: v2.versionId, mode: "copy" })).toMatchObject({ ok: true });
+    const v3 = await edit(v2.versionId, "Lunch for friends");
+    expect(await report(actorId, v2.versionId)).toMatchObject({ ok: true });
+    await repo.approveOutputVersion(v3.versionId, actorId, null);
+    // Clipboard denial after the server receipt leaves V3 without a reminder.
+    await repo.exportOutputVersion(v3.versionId, actorId, "copy", randomUUID());
+    const manualPosting = { versionId: v3.versionId, versionNo: 3, locationName: "Central" };
+    const history = { versionId: v2.versionId, versionNo: 2, canReport: false };
+    expect(await load()).toMatchObject({ manualPosting, posting: { ...history, status: "posted", reportedByMe: true } });
+    expect(await retract()).toEqual({ retracted: 1 });
+    expect(await load()).toMatchObject({ manualPosting, posting: { ...history, status: "unknown" } });
+  });
+
+  it("derives task campaign access from each version's origin, pilot and current chat permissions", async () => {
+    const { repo, actionId, workspaceId, versionId, editor, studio, share } = await review(true);
+    const edit = await createVersion(repo, { actionId, actorId, authorType: "user", body: "Lunch", baseVersionId: versionId });
+    const versions = () => workspaceReadRepository(runtime).versions(workspaceId, [actionId], editor);
+    try {
+      enableCampaign(workspaceId);
+      expect(await versions()).toMatchObject([{ id: edit.versionId, campaign: "pilot" }, { id: versionId, campaign: "pilot" }]);
+      vi.stubEnv("STUDIO_CAMPAIGN_ENABLED", "false");
+      expect(await versions()).toMatchObject([{ campaign: "inactive" }, { campaign: "inactive" }]);
+      vi.stubEnv("STUDIO_CAMPAIGN_ENABLED", "true");
+      await studio.removeConversationMember(share);
+      expect(await versions()).toMatchObject([{ campaign: "restricted" }, { campaign: "restricted" }]);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("recovers a manual report and its correction without a reminder, on its own run only", async () => {
     const { repo, workspaceId, versionId, load, report, retract, submit, chat } = await review();
     await repo.approveOutputVersion(versionId, actorId, null);

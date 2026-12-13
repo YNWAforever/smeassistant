@@ -47,12 +47,19 @@ describe("one copy question", () => {
   it("rechecks an unreadable success before claiming a posting report", async () => {
     calls.markApplied.mockResolvedValue({ ok: true, data: null });
     const onRefresh = vi.fn();
-    render(<CopyFollowUpCard locale="en" onRefresh={onRefresh} followUp={{ ...followUp, campaignChannel: "instagram" }} />);
+    const current = { ...followUp, campaignChannel: "instagram" as const };
+    const view = render(<CopyFollowUpCard locale="en" onRefresh={onRefresh} followUp={current} />);
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "I posted it" })));
     expect(onRefresh).toHaveBeenCalledOnce();
     expect(calls.refresh).not.toHaveBeenCalled();
     expect(toast.success).not.toHaveBeenCalled();
     expect(screen.queryByText("Posted · reported by you")).toBeNull();
+    view.rerender(<CopyFollowUpCard locale="en" onRefresh={onRefresh} followUp={{ ...current }} />);
+    calls.recordCopyFollowUp.mockResolvedValue({ ok: true, data: { id: "42" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Later" })));
+    expect(calls.recordCopyFollowUp).toHaveBeenCalledExactlyOnceWith("action",
+      { versionId: "copied-v2", expectedRecordId: "41", decision: "later", locale: "en" });
+    expect(calls.markApplied).toHaveBeenCalledOnce();
   });
   it("records Posted against the copied immutable version, independent of any newer draft", async () => {
     calls.markApplied.mockResolvedValue({ ok: true, data: { applicationId: "1" } });

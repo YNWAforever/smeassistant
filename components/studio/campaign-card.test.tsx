@@ -129,6 +129,34 @@ it.each(["later", "not_yet", "unknown", "no reminder"] as const)("keeps an expli
   expect(onRefresh).toHaveBeenCalledOnce()
 })
 
+it("keeps review secondary while the selected approval has a pending posting question", () => {
+  const latestEdit = { ...version, ...target, approval: "approved" }
+  const view = render(report({ ...ready, latestEdit, posting }))
+  expect(screen.getByRole("link", { name: "Review version 2" })).toHaveAttribute("data-variant", "outline")
+  expect(screen.getByRole("button", { name: "I posted it" })).toHaveAttribute("data-variant", "default")
+  expect(screen.getByRole("link", { name: "Edit text" })).toBeVisible()
+  view.rerender(report({ ...newer, posting }))
+  expect(screen.getByRole("link", { name: "Review version 3" })).toHaveAttribute("data-variant", "default")
+})
+
+it("keeps V2 correctable while a V3 receipt permits only manual reporting", async () => {
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ applicationId: "v3-report" }, { status: 201 }))
+  vi.stubGlobal("fetch", fetcher)
+  render(report({ ...newer, latestEdit: { ...newer.latestEdit, approval: "approved" },
+    posting: { ...posting, status: "posted", reportedByMe: true, canReport: false },
+    manualPosting: { ...target, versionNo: 3, versionId: "new-draft" } }))
+  expect(screen.getByText("Posted · reported by you")).toBeVisible()
+  expect(screen.getByText("Central · Instagram · Version 2")).toBeVisible()
+  expect(screen.getByRole("button", { name: "Correct report" })).toBeEnabled()
+  expect(screen.queryByText("Did you post this version?")).toBeNull()
+  fireEvent.click(screen.getByText("Report posting"))
+  expect(screen.getByText("Central · Instagram · Version 3")).toBeVisible()
+  expect(screen.getAllByRole("button", { name: "Check status" })).toHaveLength(1)
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I posted it" })) })
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith("/api/actions/task/applied",
+    expect.objectContaining({ method: "POST", body: JSON.stringify({ output_version_id: "new-draft" }) }))
+})
+
 it("warns and allows cancellation before withdrawing all reports, then refreshes the task", async () => {
   const fetcher = vi.fn().mockResolvedValue(Response.json({ retracted: 2 }))
   vi.stubGlobal("fetch", fetcher)

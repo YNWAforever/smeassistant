@@ -94,13 +94,16 @@ export function StudioCampaignCard({
 
   const { newerWork } = state
   const selected = state.latestEdit ?? state.version
-  const posting = state.posting ?? (state.manualPosting && { ...state.manualPosting, status: "manual" as const })
+  const { posting, manualPosting } = state
+  const awaitingAnswer = selected.approval === "approved" && posting?.status === "pending" && posting.versionId === selected.versionId
+  const showPosting = posting && (command || posting.status === "posted" || posting.status === "unknown")
+  const checkLabel = state.usagePending && onCheck ? undefined : t.check
   const canRevise = command && !newerWork && !state.usagePending && state.canGenerate !== false
   function reviewLink(version: CampaignVersion, edit = false) {
     if (!command) return null
     const query = new URLSearchParams({ location: locationSlug, chat: command.conversationId, review: requestId, version: version.versionId })
     return (
-      <Button asChild size="sm" variant={newerWork || edit || version !== selected ? "outline" : "default"}>
+      <Button asChild size="sm" variant={newerWork || awaitingAnswer || edit || version !== selected ? "outline" : "default"}>
         <Link prefetch={false} scroll={false} href={`${root}/conversation?${query}`}>
           {edit ? <><Pencil aria-hidden="true" />{t.edit}</> : formatStudioCopy(t.reviewVersion, { n: version.versionNo })}
         </Link>
@@ -131,12 +134,15 @@ export function StudioCampaignCard({
             {!newerWork && newBrief}
           </div>
         )}
-        {posting && (command || posting.status === "posted" || posting.status === "unknown") && (
+        {(showPosting || (command && manualPosting)) && (
           <div className="grid gap-2" data-testid="studio-campaign-posting">
-            <PostingCheck key={`${posting.versionId}:${posting.status}:${state.posting?.id}`}
+            {showPosting && <PostingCheck key={`${posting.versionId}:${posting.status}:${posting.id}`}
               surface="studio" channel={state.channel} actionId={state.actionId} target={posting} locale={locale}
-              writable={!!command} disabled={disabled} onRefresh={onRefresh}
-              checkLabel={state.usagePending && onCheck ? undefined : t.check} />
+              writable={!!command} disabled={disabled} onRefresh={onRefresh} checkLabel={checkLabel} />}
+            {command && manualPosting && <PostingCheck key={manualPosting.versionId}
+              surface="studio" channel={state.channel} actionId={state.actionId} locale={locale}
+              target={{ ...manualPosting, status: "manual" }} writable disabled={disabled} onRefresh={onRefresh}
+              checkLabel={posting?.status === "posted" ? undefined : checkLabel} />}
           </div>
         )}
       </div>

@@ -202,9 +202,17 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
   const versionName = selectedVersion ? versionLabel(selectedVersion.version_no) : ac.noVersion
   const approvalText = (state: VersionRow["approval_state"] | null) => (state ? stateLabel(state, locale) : ac.noVersion)
   const canAssert = inScope && effectiveRole !== "viewer"
-  const canEdit = hydrated && !offline && inScope && effectiveRole !== "viewer" && busy === null && pendingSelect === null
+  const canEdit = hydrated && !offline && inScope && effectiveRole !== "viewer" && busy === null && pendingSelect === null &&
+    selectedVersion?.campaign !== "restricted"
   const canApprove = canEdit && selectedVersion !== null
   const isApprovedCurrent = approval === "approved" && !dirty
+  // Legacy tasks can name their latest approval or make a checklist assertion.
+  // Never substitute that approval for the selected campaign version, or vice versa.
+  const latestApproved = versions.find(v => v.approval_state === "approved")
+  const campaignBound = selectedVersion?.campaign || latestApproved?.campaign
+  const assertionVersionId = campaignBound ? selectedVersion?.id : latestApproved?.id
+  const canMarkApplied = canEdit && !applied && (!campaignBound ||
+    (!!selectedVersion?.campaign && selectedVersion.action_id === action.id && !!assertionVersionId && isApprovedCurrent))
   // While the stale-offer banner shows, the server refuses approve and export; the controls say so too.
   const latest = (campaignReview ? campaignHistory?.[0] : undefined) ?? versions[0]
   const isLatest = selectedVersion?.id === latest?.id
@@ -276,7 +284,7 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
   return {
     campaignReview, campaignHistory, reviewActions, reviewActive, isLatest, offerConflict, setOfferConflict, campaignReceipt, setCampaignReceipt,
     ac, action, allowanceBlocked, altText, applied, appliedOn, approval, approvalText, approvedAssets, base,
-    businessContext, busy, canApprove, canApproveCurrent, canAssert, canDeliver, canEdit, canGenerate, checklistCopy,
+    businessContext, busy, canApprove, canApproveCurrent, canAssert, canDeliver, canEdit, canGenerate, canMarkApplied, assertionVersionId, checklistCopy,
     checklistSteps, comment, comparing, conflict, content, delivery, dirty, effectiveRole, embedded, exported,
     editingVersionId, setEditingVersionId, confirmOpen, setConfirmOpen,
     answersNotInProfile, faqQuestionByKey, guardrailBadge, profile, savedAnswers, guardrailFlags, hydrated, inputs, inputValues, inScope, isApprovedCurrent,

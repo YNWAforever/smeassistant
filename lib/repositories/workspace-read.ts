@@ -166,15 +166,24 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
     // now that delivery_state can also read publishing/published/cancelled
     // (P4.6). Deliberately not `first_published_at`: that is a 0014 column,
     // and this query runs on every action page with the publish flag off.
-    async versions(workspaceId: string, actionIds: string[]): Promise<VersionRow[]> {
+    async versions(workspaceId: string, actionIds: string[], actorId?: string): Promise<VersionRow[]> {
       if (!actionIds.length) return [];
+      // Only task detail needs per-version campaign access. Avoid Studio tables for
+      // legacy workspaces and preserve exact-version reporting after a rollback.
+      const pilot = actorId && studioCampaignEnabled(workspaceId);
+      const access = pilot ? `WHEN ${campaignEditor("$3")} THEN 'pilot'` : `WHEN ${campaignOrigin} THEN 'inactive'`;
+      const campaign = actorId ? `, CASE WHEN v.meta ? 'campaign_run_id' THEN
+        CASE ${access} ELSE 'restricted' END END AS campaign` : "";
       const raw = await rows<Omit<VersionRow, "origin" | "agentKey" | "checked" | "guardrails" | "agentNotes" | "acceptanceCriteria" | "offerRevision"> & { meta: unknown }>(
         `SELECT v.id, v.action_id, v.version_no, v.body, v.alt_text, v.author_type,
         v.author_user_id, v.approval_state, v.delivery_state, v.approved_at::text, v.reviewer_comment, v.created_at::text,
-        v.first_exported_at::text, v.meta
+        v.first_exported_at::text, v.meta${campaign}
         FROM output_versions v JOIN actions a ON a.id=v.action_id AND a.workspace_id=v.workspace_id
-        WHERE a.workspace_id=$1 AND v.action_id=ANY($2::uuid[]) ORDER BY v.version_no DESC`, [workspaceId, actionIds]);
-      return raw.map(({ meta, ...version }) => ({ ...version, ...parseVersionMeta(meta, version.author_type) }));
+        WHERE a.workspace_id=$1 AND v.action_id=ANY($2::uuid[]) ORDER BY v.version_no DESC`,
+        [workspaceId, actionIds, ...(pilot ? [actorId] : [])]);
+      return raw.map(({ meta, campaign, ...version }) => ({
+        ...version, ...(campaign && { campaign }), ...parseVersionMeta(meta, version.author_type),
+      }));
     },
     async latestConnection(workspaceId: string): Promise<{ status: IntegrationsModel["google"]["status"]; expires_at: string | null; updated_at: string | null; created_at: string } | null> {
       const [row] = await rows<{ status: IntegrationsModel["google"]["status"]; expires_at: string | null; updated_at: string | null; created_at: string }>(

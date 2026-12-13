@@ -189,7 +189,7 @@ function AppliedAssertion({ ed }: { ed: ActionEditor }) {
         </div>
       ) : (
         <div className="draft-editor-actions">
-          <Button onClick={() => void markApplied()} disabled={!canEdit}>{busy === "applied" ? <LoaderCircle className="animate-spin" /> : <CheckCircle2 />} {locale === "zh-HK" ? "我做完" : t(locale, "applied.markButton")}</Button>
+          <Button onClick={() => void markApplied()} disabled={!ed.canMarkApplied}>{busy === "applied" ? <LoaderCircle className="animate-spin" /> : <CheckCircle2 />} {locale === "zh-HK" ? "我做完" : t(locale, "applied.markButton")}</Button>
           <p className="limitation-note">{t(locale, "applied.markHint")}</p>
         </div>
       )}

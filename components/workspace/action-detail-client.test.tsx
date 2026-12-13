@@ -1880,6 +1880,87 @@ describe("offer promotion actions (P4.1)", () => {
   beforeEach(() => { clientMocks.approveVersion.mockReset(); toastMocks.error.mockReset(); });
   afterEach(cleanup);
 
+  describe("campaign task fallback", () => {
+    const selected = versionRow({ id: "v2", version_no: 2, approval_state: "approved", offerRevision: 2,
+      campaign: "pilot", author_type: "user", body: "Member edit" });
+    const latest = versionRow({ id: "v3", version_no: 3, approval_state: "draft", offerRevision: 2, campaign: "pilot" });
+    const mark = () => screen.getByRole("button", { name: appliedCopy.markButton });
+    beforeEach(() => {
+      vi.clearAllMocks();
+      clientMocks.markApplied.mockResolvedValue({ ok: true, data: { applicationId: "a" } });
+      clientMocks.exportVersion.mockResolvedValue({ ok: true, data: { counted: true, usage: { approved_deliveries: 2, allowance: 10 } } });
+      clientMocks.recordCopyFollowUp.mockResolvedValue({ ok: true, data: { id: "1" } });
+      downloadMocks.copyToClipboard.mockResolvedValue(true);
+    });
+
+    it("records only the displayed approved edit after its reminder failed", async () => {
+      mountOffer({ initialVersionId: "v2", versions: [latest, { ...selected, delivery_state: "exported" }] });
+      await act(async () => { fireEvent.click(mark()); });
+      expect(clientMocks.markApplied).toHaveBeenCalledExactlyOnceWith("act-1", { output_version_id: "v2" });
+    });
+
+    it.each(["pilot", "inactive"] as const)("refuses a superseded campaign target instead of applying V3 (%s)", campaign => {
+      mountOffer({ initialVersionId: "v2", versions: [
+        { ...latest, campaign, approval_state: "approved" }, { ...selected, campaign, approval_state: "superseded" },
+      ] });
+      expect(mark()).toBeDisabled();
+      fireEvent.click(mark());
+      expect(clientMocks.markApplied).not.toHaveBeenCalled();
+    });
+
+    it("never sends a versionless report for an unapproved campaign selection", () => {
+      mountOffer({ initialVersionId: "v3", versions: [latest] });
+      expect(mark()).toBeDisabled();
+      fireEvent.click(mark());
+      expect(clientMocks.markApplied).not.toHaveBeenCalled();
+    });
+
+    it("does not substitute another approval for a missing campaign version", () => {
+      mountOffer({ initialVersionId: "missing", versions: [selected] });
+      expect(screen.getByTestId("invalid-action-version")).toBeVisible();
+      expect(screen.queryByRole("button", { name: appliedCopy.markButton })).toBeNull();
+    });
+
+    it("does not offer writes for a campaign version without current chat access", () => {
+      mountOffer({ versions: [{ ...selected, campaign: "restricted" }] });
+      openWhy();
+      expect(screen.getByRole("button", { name: "Download text file" })).toBeDisabled();
+      expect(mark()).toBeDisabled();
+    });
+
+    it.each([["Download text file", "export"], ["Copy text", "copy"]] as const)(
+      "enrolls a selected pilot edit only after %s succeeds on the full task", async (label, mode) => {
+        mountOffer({ initialVersionId: "v2", versions: [{ ...latest, campaign: undefined }, selected] });
+        openWhy();
+        await act(async () => { fireEvent.click(pageButton(new RegExp("^" + label))); });
+        expect(clientMocks.exportVersion).toHaveBeenCalledExactlyOnceWith("v2", mode);
+        const device = mode === "copy" ? downloadMocks.copyToClipboard : downloadMocks.downloadText;
+        expect(device).toHaveBeenCalledOnce();
+        expect(clientMocks.recordCopyFollowUp).toHaveBeenCalledExactlyOnceWith("act-1",
+          { versionId: "v2", decision: "pending", mode, locale: "en" });
+        expect(device.mock.invocationCallOrder[0]).toBeLessThan(clientMocks.recordCopyFollowUp.mock.invocationCallOrder[0]);
+        expect(clientMocks.markApplied).not.toHaveBeenCalled();
+      });
+
+    it("keeps real usage but skips enrollment when the task download cannot start", async () => {
+      mountOffer({ versions: [selected] });
+      openWhy();
+      downloadMocks.downloadText.mockImplementationOnce(() => { throw new Error("denied"); });
+      await act(async () => { fireEvent.click(pageButton(/^Download text file/)); });
+      expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
+      expect(toastMocks.error).toHaveBeenCalledWith(expect.stringMatching(/could not start.*One delivery counted.*2 \/ 10/i));
+      expect(pageButton(/^Download text file/)).toBeEnabled();
+    });
+
+    it.each([undefined, "inactive"] as const)("keeps ordinary task downloads outside the pilot (%s)", async campaign => {
+      mountOffer({ initialVersionId: "v2", versions: [latest, { ...selected, campaign }] });
+      openWhy();
+      await act(async () => { fireEvent.click(pageButton(/^Download text file/)); });
+      expect(downloadMocks.downloadText).toHaveBeenCalledExactlyOnceWith("offer-instagram-post-v2.md", "Member edit", "text/markdown;charset=utf-8");
+      expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
+    });
+  });
+
   it("shows the offer card beside the evidence: title, price, validity and revision", () => {
     mountOffer({ latestVersionOfferRevision: 2, versions: [versionRow({ id: "ver-1", version_no: 1, approval_state: "draft", offerRevision: 2 })] });
     const card = screen.getByTestId("offer-card");
