@@ -1,10 +1,13 @@
 import type { LocalizedText } from "@/lib/domain";
 import type { AuditEvent } from "./audit";
 
-/** A successful clipboard copy, never an assertion that it was posted. */
+/** A successful copy or an initiated pilot download. Only the owner reports posting. */
 export const COPY_FOLLOW_UP_EVENT = "action.copy_follow_up_recorded" satisfies AuditEvent;
 export type CopyFollowUpDecision = "pending" | "not_yet" | "later";
 export interface HomeCopyFollowUp {
+  mode?: "copy" | "export";
+  campaignChannel?: "instagram" | "google" | null;
+  locationName?: string | null;
   id: string;
   workspaceId: string;
   actionId: string;

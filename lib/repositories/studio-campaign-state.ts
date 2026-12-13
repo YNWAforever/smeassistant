@@ -2,7 +2,8 @@ import "server-only";
 import type { PoolClient } from "pg";
 import { getPool } from "../db/client";
 import type { ActiveScope } from "../studio/active-scope";
-import type { CampaignState, CampaignVersion } from "../studio/campaign-state";
+import type { CampaignPosting, CampaignState, CampaignVersion } from "../studio/campaign-state";
+import { COPY_FOLLOW_UP_EVENT } from "../workspace/copy-follow-up";
 import { parseCampaignCommand } from "../studio/campaign-command";
 import { STUDIO_MESSAGE_PAGE } from "../studio/types";
 import { RUN_STALE_AFTER_MS } from "../workspace/run-stale";
@@ -24,6 +25,7 @@ type Row = {
   original: StoredVersion | null;
   latest_edit: StoredVersion | null;
   latest_id: string | null;
+  posting: CampaignPosting | null;
 };
 
 function versionOf(version: StoredVersion): CampaignVersion {
@@ -44,6 +46,7 @@ function toState(row: Row): CampaignState {
     return {
       ...ref, status: "ready", version: versionOf(row.original),
       ...(row.latest_edit && { latestEdit: versionOf(row.latest_edit) }),
+      ...(row.posting && row.posting.versionId === (row.latest_edit ?? row.original).versionId && { posting: row.posting }),
       newerWork: row.latest_id !== (row.latest_edit ?? row.original).versionId,
     };
   }
@@ -74,6 +77,14 @@ export async function readCampaignStates(
               AND a.action_state NOT IN ('cancelled','dismissed','expired') AS current_offer,
             CASE WHEN v.id IS NOT NULL THEN ${projection("v")} END AS original,
             e.id AS latest_id,
+            CASE WHEN reminder.id IS NOT NULL THEN jsonb_build_object(
+              'id',reminder.id::text,'versionId',e.id,'mode',coalesce(reminder.payload->>'mode','copy'),
+              'status',CASE
+                WHEN report.posted THEN 'posted'
+                WHEN report.withdrawn THEN 'unknown'
+                WHEN reminder.payload->>'decision'='later' AND reminder.created_at<=now()-interval '24 hours' THEN 'pending'
+                ELSE reminder.payload->>'decision' END
+            ) END AS posting,
             CASE WHEN e.author_type='user' AND e.meta->>'campaign_run_id'=r.id::text
                     AND e.meta->>'offer_id'=o.id::text AND e.meta->'offer_revision'=to_jsonb(o.revision)
                  THEN ${projection("e")} END AS latest_edit
@@ -88,6 +99,15 @@ export async function readCampaignStates(
               AND v.meta->'offer_revision'=r.input #> '{campaign,expectedOfferRevision}'
        LEFT JOIN LATERAL (SELECT id,version_no,approval_state,author_type,body,meta FROM output_versions
          WHERE workspace_id=a.workspace_id AND action_id=a.id ORDER BY version_no DESC LIMIT 1) e ON true
+       LEFT JOIN LATERAL (SELECT id,payload,created_at FROM audit_events
+         WHERE workspace_id=a.workspace_id AND entity_type='action' AND entity_id=a.id
+           AND event=$7 AND location_id IS NOT DISTINCT FROM a.location_id AND payload->>'versionId'=e.id::text
+         ORDER BY created_at DESC,id DESC LIMIT 1) reminder ON e.approval_state='approved'
+           AND EXISTS (SELECT 1 FROM deliveries d WHERE d.workspace_id=a.workspace_id AND d.version_id=e.id
+             AND d.state='exported' AND d.mode=coalesce(reminder.payload->>'mode','copy'))
+       LEFT JOIN LATERAL (SELECT bool_or(retracted_at IS NULL) AS posted, bool_or(retracted_at IS NOT NULL) AS withdrawn
+         FROM action_applications p WHERE p.workspace_id=a.workspace_id AND p.action_id=a.id
+           AND p.output_version_id=e.id AND p.source='owner_asserted') report ON reminder.id IS NOT NULL
       WHERE c.id=$1 AND c.workspace_id=$2 AND c.location_id IS NOT DISTINCT FROM $4::uuid
         AND (c.created_by=$3 OR sm.role IN ('editor','viewer'))
         AND (wm.role IN ('owner','viewer') OR (wm.role='manager' AND (wm.location_scope IS NULL OR c.location_id=ANY(wm.location_scope))))
@@ -98,7 +118,7 @@ export async function readCampaignStates(
         AND EXISTS (SELECT 1 FROM studio_messages m WHERE m.workspace_id=c.workspace_id AND m.conversation_id=c.id
           AND m.role='user' AND m.author_id=r.requested_by AND m.parts @> jsonb_build_array(jsonb_build_object(
           'kind','campaign','requestId',r.input #>> '{campaign,requestId}','runId',r.id,'actionId',a.id)))`,
-    [scope.conversationId, scope.workspaceId, actorId, scope.locationId, requestIds, RUN_STALE_AFTER_MS],
+    [scope.conversationId, scope.workspaceId, actorId, scope.locationId, requestIds, RUN_STALE_AFTER_MS, COPY_FOLLOW_UP_EVENT],
   );
   const states = new Map(rows.map(row => [row.request_id, toState(row)]));
   return requestIds.map(requestId => states.get(requestId) ?? { requestId, status: "unavailable" });

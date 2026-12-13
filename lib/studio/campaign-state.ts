@@ -9,6 +9,12 @@ export interface CampaignVersion {
 }
 
 type Identified = { requestId: string };
+export interface CampaignPosting {
+  id: string;
+  versionId: string;
+  mode: "copy" | "export";
+  status: "pending" | "later" | "not_yet" | "posted" | "unknown";
+}
 type Work = Identified & {
   actionId: string;
   runId: string;
@@ -22,6 +28,7 @@ export type CampaignState =
   | (Work & { status: "pending" | "needs_input" | "failed" | "changed"; usagePending: boolean })
   | (Work & {
       status: "ready";
+      posting?: CampaignPosting;
       version: CampaignVersion;
       /** Only when the latest version is a member edit descended from this run. */
       latestEdit?: CampaignVersion;

@@ -10,6 +10,10 @@ import { studioRepository } from "../../lib/repositories/studio";
 import { offerRepository } from "../../lib/repositories/offers";
 import { hasActiveCampaign, lockCampaignChat } from "../../lib/repositories/studio-campaign-run";
 import { readCampaignStates } from "../../lib/repositories/studio-campaign-state";
+import { applicationRepository } from "../../lib/repositories/applications";
+import { workspaceReadRepository } from "../../lib/repositories/workspace-read";
+import { copyFollowUpRepository } from "../../lib/repositories/copy-follow-up";
+import { checkCampaignApproval } from "../../lib/workspace/campaign-approval";
 import { STUDIO_TURN_LOCK_NAMESPACE } from "../../lib/studio/turn-lock";
 import type { CampaignCommand } from "../../lib/studio/types";
 import { runAgentForAction } from "../../lib/workspace/runs";
@@ -83,6 +87,66 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     return { ...target, submit, llm };
   }
 
+  it("only prompts for a delivered campaign version and carries the mode through a shared deferral", async () => {
+    const { submit, workspaceId, actionId, campaign, chat } = await scenario();
+    const studio = async () => (await readCampaignStates(
+      { workspaceId, conversationId: chat.id, locationId: null }, actorId, [campaign.requestId], runtime,
+    ))[0];
+    const result = await submit();
+    if (!result.versionId) throw new Error("no campaign version");
+    const versionId = result.versionId;
+    const repository = artifactRepository(runtime);
+    const reminders = copyFollowUpRepository(runtime);
+    const today = () => workspaceReadRepository(runtime).homeCopyFollowUp(workspaceId, null, null);
+    const input = { workspaceId, actorId, actionId, versionId, locale: "en", decision: "pending" as const, mode: "export" as const };
+    const reject = { ok: false, error: "version_not_applicable" };
+    const ready = await repository.versionScope(versionId);
+    expect(ready?.campaign).toBe(true);
+    expect(await checkCampaignApproval(ready!, runtime)).toBeNull();
+    await repository.approveOutputVersion(versionId, actorId, null);
+    try {
+      vi.stubEnv("VERCEL", undefined);
+      vi.stubEnv("VERCEL_ENV", undefined);
+      vi.stubEnv("CONVERSATION_HOME_ENABLED", "true");
+      vi.stubEnv("CONVERSATION_STUDIO_ENABLED", "true");
+      vi.stubEnv("OFFER_PROMOTIONS_ENABLED", "true");
+      vi.stubEnv("STUDIO_CAMPAIGN_ENABLED", "true");
+      vi.stubEnv("STUDIO_CAMPAIGN_WORKSPACE_IDS", workspaceId);
+      await expect(reminders.record(input)).resolves.toEqual(reject);
+      expect(await repository.exportOutputVersion(versionId, actorId, "export", randomUUID())).toMatchObject({ counted: true });
+      await expect(reminders.record({ ...input, mode: "copy" })).resolves.toEqual(reject);
+      const pending = await reminders.record(input);
+      if (!pending.ok) throw new Error("expected a pending follow-up");
+      expect(await today()).toMatchObject({ id: pending.id, versionId, mode: "export" });
+      expect(await studio()).toMatchObject({ posting: { status: "pending", id: pending.id, versionId, mode: "export" } });
+      vi.stubEnv("STUDIO_CAMPAIGN_ENABLED", "false");
+      expect(await today()).toBeNull();
+      vi.stubEnv("STUDIO_CAMPAIGN_ENABLED", "true");
+      expect(await repository.exportOutputVersion(versionId, actorId, "copy", randomUUID())).toMatchObject({ counted: false });
+      expect(await reminders.record({ ...input, mode: "copy" })).toEqual(pending);
+      const later = await reminders.record({ workspaceId, actorId, actionId, versionId, locale: "en", decision: "later", expectedRecordId: pending.id });
+      if (!later.ok) throw new Error("expected a deferred reminder");
+      expect(await today()).toBeNull();
+      expect(await studio()).toMatchObject({ posting: { status: "later", versionId } });
+      // The audit log is append-only. Advance the comparison clock in a disposable read, never rewrite it.
+      const clock = (minutes: number) => workspaceReadRepository({
+        query: (sql: string, args: unknown[]) => runtime.query(sql.replaceAll("now()", "(now() + interval '" + minutes + " minutes')"), args)
+      } as Pick<Pool, "query">).homeCopyFollowUp(workspaceId, null, null);
+      expect(await clock(1439)).toBeNull();
+      expect(await clock(1440)).toMatchObject({ id: later.id, versionId, mode: "export" });
+      const applications = applicationRepository(runtime);
+      const report = { workspace_id: workspaceId, action_id: actionId, output_version_id: versionId,
+        source: "owner_asserted" as const, asserted_by: actorId, note: null, evidence: null };
+      expect(await applications.assertApplied(report, new Date().toISOString())).toMatchObject({ ok: true });
+      expect(await applications.assertApplied(report, new Date().toISOString())).toMatchObject({ ok: false, reason: "duplicate" });
+      expect(await studio()).toMatchObject({ posting: { status: "posted", versionId } });
+      expect(await clock(1440)).toBeNull();
+      await applications.retract(workspaceId, actionId, actorId, new Date().toISOString());
+      expect(await clock(1440)).toBeNull();
+      expect(await studio()).toMatchObject({ posting: { status: "unknown", versionId } });
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("recovers the exact draft, distinguishes a manual edit and rechecks access on every read", async () => {
     const { workspaceId, chat, actionId, campaign, submit } = await scenario();
     const { requestId } = campaign;
@@ -105,6 +169,9 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
       status: "ready", version: { versionId: result.versionId }, newerWork: false,
       latestEdit: { versionId: edit.versionId, versionNo: 2, body: "A lunch invitation" },
     }]);
+    const changed = await artifactRepository(runtime).versionScope(edit.versionId);
+    expect(changed?.campaign).toBe(true);
+    expect(await checkCampaignApproval(changed!, runtime)).toBe("offer_conflict");
     await runtime.query("UPDATE workspace_members SET role='viewer' WHERE workspace_id=$1 AND user_id=$2", [workspaceId, actorId]);
     const viewer = await load();
     expect(viewer[0]).toMatchObject({ status: "ready" });
