@@ -31,7 +31,10 @@ const EVIDENCE_FENCE = "-----BEGIN UNTRUSTED EVIDENCE-----";
 const EVIDENCE_FENCE_END = "-----END UNTRUSTED EVIDENCE-----";
 
 function evidenceBlock(spec: AgentSpec, ctx: AgentContext): string {
-  const evidence = {
+  const evidence = spec.key === "promotion_copy" && ctx.campaign ? {
+    offer: ctx.evidence.offer,
+    campaign: ctx.campaign,
+  } : {
     action: {
       template: ctx.action.templateKey,
       title: ctx.action.title,

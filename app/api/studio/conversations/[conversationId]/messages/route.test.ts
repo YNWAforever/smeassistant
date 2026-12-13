@@ -143,6 +143,7 @@ beforeEach(() => {
   mocks.checkAiBudget.mockResolvedValue({ allowed: true });
   mocks.aiSpend24h.mockResolvedValue({ globalUsd: 0, workspaceUsd: 0 });
   mocks.getConversation.mockResolvedValue(row);
+  mocks.executor.query.mockResolvedValue({ rows: [] });
   mocks.studioRepository.mockReturnValue({ getConversation: mocks.getConversation });
   mocks.buildStudioBriefing.mockResolvedValue(briefingStub);
   mocks.acquireStudioTurnLock.mockResolvedValue(async () => {});
@@ -346,6 +347,28 @@ describe("pre-stream failures are JSON with the assistant route's status mapping
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: "archived" });
     expect(mocks.acquireStudioTurnLock).not.toHaveBeenCalled();
+  });
+
+  it("releases the acquired session and returns 409 while a campaign is live", async () => {
+    const release = vi.fn(async () => {});
+    mocks.acquireStudioTurnLock.mockResolvedValue(release);
+    mocks.executor.query.mockResolvedValueOnce({ rows: [{ id: "campaign" }] });
+    const res = await send(body());
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "conversation_busy" });
+    expect(mocks.executor.query).toHaveBeenCalledWith(expect.stringContaining("action_runs"), [WORKSPACE_ID, CONVERSATION_ID, 300000]);
+    expect(release).toHaveBeenCalledOnce();
+    expect(mocks.listenForCancel).not.toHaveBeenCalled();
+    expect(mocks.runStudioTurn).not.toHaveBeenCalled();
+  });
+
+  it("fails closed and releases the turn when the campaign check fails", async () => {
+    const release = vi.fn(async () => {});
+    mocks.acquireStudioTurnLock.mockResolvedValue(release);
+    mocks.executor.query.mockRejectedValueOnce(new Error("unavailable"));
+    expect((await send(body())).status).toBe(503);
+    expect(release).toHaveBeenCalledOnce();
+    expect(mocks.runStudioTurn).not.toHaveBeenCalled();
   });
 
   it("returns 409 conversation_busy when the turn lock is already held", async () => {

@@ -1,4 +1,6 @@
 import { POST } from "./route";
+import { CampaignError } from "@/lib/studio/campaign-command";
+import { CampaignReplay } from "@/lib/repositories/studio-campaign-run";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ACTION_ID,
@@ -10,6 +12,7 @@ import {
 } from "@/app/api/actions/_shared/test-db";
 
 const mocks = vi.hoisted(() => ({
+  campaignEnabled: vi.fn(),
   sendDraftFailedNotice: vi.fn(),
   authorizeWorkspaceRequest: vi.fn(),
   llmComplete: vi.fn(),
@@ -18,6 +21,9 @@ const mocks = vi.hoisted(() => ({
     typeof import("@/app/api/actions/_shared/test-db").makeDb
   > | null,
 }));
+
+vi.mock("@/lib/studio/flag", () => ({ studioCampaignEnabled: mocks.campaignEnabled }));
+vi.mock("@/lib/workspace/offers-flag", () => ({ offerPromotionsEnabled: () => true }));
 
 vi.mock("@/lib/auth", async (original) => ({
   ...(await original<typeof import("@/lib/auth")>()),
@@ -119,6 +125,7 @@ const post = (body: unknown = {}) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.campaignEnabled.mockReturnValue(true);
   actionRow = action;
   mocks.db = makeDb(respond);
   mocks.db.rpc.mockResolvedValue({
@@ -140,6 +147,76 @@ beforeEach(() => {
       facts_needed: [],
     }),
     usage: { inputTokens: 50, outputTokens: 20 },
+  });
+});
+
+describe("guided campaign run", () => {
+  const campaign = {
+    requestId: "34a2a51d-0097-410a-b978-86762f56345f", conversationId: "11b8ef01-8963-482f-b532-711be49b29b9",
+    offerId: "9d743336-c7e0-4517-aedd-be4e59ec37b2", channel: "google", expectedOfferRevision: 2,
+    baseVersionId: null, brief: { goal: "  Lunch  " }, voice: "direct",
+  };
+  const prepareCampaign = vi.fn();
+  beforeEach(() => {
+    actionRow = { ...action, template_key: "offer-google-post", offer_id: campaign.offerId };
+    Object.assign(mocks.db!, { prepareCampaign });
+    prepareCampaign.mockResolvedValue({
+      offer: {
+        workspaceId: WORKSPACE_ID, locationId: LOCATION_ID, id: campaign.offerId, revision: 2, status: "confirmed",
+        confirmedAt: "2026-10-01", title: "Soup", details: "Soup", terms: "", claims: [], prohibitedTerms: [],
+        priceAmount: null, currency: null, validFrom: "2026-10-01", validUntil: "2026-10-10", expired: false,
+      },
+      baseBody: null,
+    });
+  });
+
+  it("selects the promotion agent from the authorized action and returns its only version", async () => {
+    mocks.llmComplete.mockResolvedValueOnce({
+      text: JSON.stringify({ title: "Soup", body: "Soup, 2026-10-01 to 2026-10-10." }), usage: { inputTokens: 12, outputTokens: 8 },
+    });
+    const response = await post({ campaign });
+    expect(await response.json()).toEqual({ state: "succeeded", runId: "run-1", versionId: "v-1", versionNo: 1 });
+    expect(mocks.campaignEnabled).toHaveBeenCalledWith(WORKSPACE_ID);
+    expect(prepareCampaign).toHaveBeenCalledWith({ actionId: ACTION_ID, actorId: "user-1", command: { ...campaign, brief: { goal: "Lunch" } } });
+    expect(mocks.llmComplete.mock.calls[0][0]).toContain("Google Business post");
+    expect(mocks.db!.rpc).toHaveBeenCalledOnce();
+  });
+
+  it.each([{ campaign: null }, { campaign: {} }, { campaign, inputs: {} }, { campaign, agentKey: null }, { campaign, model: "other" },
+    { campaign: { ...campaign, brief: { goal: "Lunch", terms: "free" } } },
+  ])("never falls through to the ordinary run for %j", async body => {
+    actionRow = action;
+    const response = await post(body);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "invalid_campaign" });
+    expect(mocks.llmComplete).not.toHaveBeenCalled();
+  });
+
+  it("keeps the campaign behind the workspace switch", async () => {
+    actionRow = action;
+    mocks.campaignEnabled.mockReturnValueOnce(false);
+    expect((await post({ campaign })).status).toBe(404);
+    expect(prepareCampaign).not.toHaveBeenCalled();
+    expect(mocks.llmComplete).not.toHaveBeenCalled();
+  });
+
+  it.each([["conversation_busy", 409], ["offer_changed", 409], ["request_conflict", 409],
+    ["version_conflict", 409], ["conversation_unavailable", 404], ["forbidden", 403]] as const)(
+    "maps %s without dispatch", async (code, status) => {
+      prepareCampaign.mockRejectedValueOnce(new CampaignError(code));
+      const response = await post({ campaign });
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual({ error: code });
+      expect(mocks.llmComplete).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not send another failure notice or retry a paid run on replay", async () => {
+    prepareCampaign.mockRejectedValueOnce(new CampaignReplay("prior", "failed"));
+    const response = await post({ campaign });
+    expect(await response.json()).toMatchObject({ state: "failed", runId: "prior", replayed: true });
+    expect(mocks.llmComplete).not.toHaveBeenCalled();
+    expect(mocks.sendDraftFailedNotice).not.toHaveBeenCalled();
   });
 });
 

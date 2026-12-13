@@ -5,6 +5,8 @@ import {
   readJson,
 } from "@/app/api/actions/_shared/mutation";
 import { logPauseRefusal, pauseState } from "@/lib/budgets/pause";
+import { CampaignError, parseCampaignCommand } from "@/lib/studio/campaign-command";
+import { studioCampaignEnabled } from "@/lib/studio/flag";
 import { RunError, runAgentForAction } from "@/lib/workspace/runs";
 import { sendDraftFailedNotice } from "@/lib/workspace/run-notices";
 import { after } from "next/server";
@@ -50,21 +52,25 @@ export async function POST(
       : undefined;
 
   try {
+    const isCampaign = body !== null && "campaign" in body;
+    if (isCampaign && !studioCampaignEnabled(auth.scope.workspaceId)) return json({ error: "not_found" }, 404);
+    if (isCampaign && Object.keys(body).length !== 1) throw new CampaignError("invalid_campaign");
+    const command = isCampaign ? { campaign: parseCampaignCommand(body.campaign) } : { agentKey, inputs };
     const result = await runAgentForAction(auth.repository, {
       actionId,
       actorId: auth.user.id,
       membership: auth.membership,
-      agentKey,
-      inputs,
+      ...command,
       locale: localeFrom(req, body),
       ipHash: auth.ipHash,
       deferUsageSettlement: work => after(() => work.then(() => undefined)),
     });
-    if (result.state === "failed") {
+    if (result.state === "failed" && !result.replayed) {
       await sendDraftFailedNotice({ workspaceId: auth.scope.workspaceId, actionId, userId: auth.user.id });
     }
     return json(result);
   } catch (error) {
+    if (error instanceof CampaignError) return json({ error: error.code }, error.status);
     if (error instanceof RunError) {
       if (error.code === "forbidden") return json({ error: "forbidden" }, 403);
       if (error.code === "ai_paused") return json({ error: "ai_paused" }, 503);

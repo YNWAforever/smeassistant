@@ -515,6 +515,16 @@ export function parseStudioParts(value: unknown): StudioMessagePart[] {
         if (artifact) parts.push(artifact);
         break;
       }
+      case "campaign": {
+        // This is just a reference. A card must resolve its contents under current access.
+        const { requestId, runId, actionId } = record;
+        if (typeof requestId === "string" && isUuid(requestId) &&
+            typeof runId === "string" && isUuid(runId) &&
+            typeof actionId === "string" && isUuid(actionId)) {
+          parts.push({ kind: "campaign", requestId, runId, actionId });
+        }
+        break;
+      }
       case "next_step": {
         const step = parseNextStep(record.step);
         if (step) parts.push({ kind: "next_step", step });

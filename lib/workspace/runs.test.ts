@@ -11,6 +11,8 @@ import { scannedReviewKey } from "./evidence-inputs";
 import { TASK_RUN_LLM_OPTIONS } from "@/lib/agents";
 import { AGENT_RUN_BUDGET_MS, offerSatisfied, runAgentForAction, snapshotEvidence } from "./runs";
 import type { Offer } from "./offers";
+import { CampaignError } from "@/lib/studio/campaign-command";
+import { CampaignReplay } from "@/lib/repositories/studio-campaign-run";
 const action = {
   id: "act-1",
   workspace_id: "ws-1",
@@ -1041,6 +1043,94 @@ describe("offer-backed promotion runs (spec §2.2)", () => {
   const promo = (body = "Autumn set dinner for two, HK$1,280. Valid 2026-10-05 to 2026-10-19.") =>
     good({ title: "Autumn set dinner", body });
   const offersOf = (offer: Offer | null) => ({ get: vi.fn(async () => offer) });
+
+  describe("Studio campaigns", () => {
+    const campaign = {
+      requestId: "fcaa419e-5315-4d60-8481-dc35f085f3b3", conversationId: "96665c73-fab9-4800-9951-bfb16babe577",
+      offerId: "12667bd7-ca3c-45a7-8fa2-41658a55514c", channel: "instagram", expectedOfferRevision: 3,
+      baseVersionId: "3187e306-c496-4813-9785-ac2dacacc25e", brief: { goal: "Group bookings", audience: "Teams", bookingInstruction: "Ask at reception" },
+      voice: "playful", refinement: "Shorter please",
+    };
+    const offer = { ...confirmed, id: campaign.offerId };
+    const prepareCampaign = vi.fn();
+    const llm = vi.fn(async (_prompt: string) => promo());
+    const submit = (over: Record<string, unknown> = {}) => run({
+      campaign, offers: offersOf(offer), persistence: { ...persistence, prepareCampaign }, llm, ...over,
+    });
+    beforeEach(() => {
+      row = offerRow({ offer_id: campaign.offerId, provided_inputs: { approved_claim: "Prior task claim" }, evidence: { value: "Old evidence" } });
+      prepareCampaign.mockReset().mockResolvedValue({ offer, baseBody: "Authorized last edit" });
+    });
+
+    it("stale offer costs zero preflight calls to the provider or budget", async () => {
+      prepareCampaign.mockRejectedValueOnce(new CampaignError("offer_changed"));
+      await expect(submit()).rejects.toMatchObject({ code: "offer_changed" });
+      expect(aiSpend24h).not.toHaveBeenCalled();
+      expect(queue).not.toHaveBeenCalled();
+      expect(llm).not.toHaveBeenCalled();
+    });
+
+    it("rejects mismatched channel, offer or template before any effects", async () => {
+      for (const command of [{ ...campaign, channel: "google" }, { ...campaign, offerId: campaign.requestId }]) {
+        await expect(submit({ campaign: command })).rejects.toMatchObject({ code: "forbidden" });
+      }
+      row = action;
+      await expect(submit()).rejects.toMatchObject({ code: "forbidden" });
+      expect(prepareCampaign).not.toHaveBeenCalled();
+      expect(llm).not.toHaveBeenCalled();
+    });
+
+    it("keeps the one-time brief and server base inside the evidence fence and out of reusable inputs", async () => {
+      expect(await submit()).toMatchObject({ versionId: "v-1" });
+      const prompt = llm.mock.calls[0][0];
+      const [before, rest] = prompt.split("-----BEGIN UNTRUSTED EVIDENCE-----");
+      const [evidence, after] = rest.split("-----END UNTRUSTED EVIDENCE-----");
+      expect(JSON.parse(evidence)).toMatchObject({ offer: { title: "Autumn set dinner" }, campaign: {
+        brief: campaign.brief, baseBody: "Authorized last edit", voice: "playful", refinement: campaign.refinement,
+      } });
+      expect(after).toContain("bookingInstruction");
+      for (const text of ["Authorized last edit", campaign.brief.goal, campaign.refinement]) expect(before + after).not.toContain(text);
+      for (const text of ["Prior task claim", "Old evidence", "gbp.response_rate_pct", campaign.requestId, campaign.conversationId]) {
+        expect(prompt).not.toContain(text);
+      }
+      expect(queue).toHaveBeenCalledWith(expect.objectContaining({ agentKey: "promotion_copy", input: expect.objectContaining({ campaign }) }));
+      expect(queue).not.toHaveBeenCalledWith(expect.objectContaining({ providedInputs: expect.anything() }));
+      expect(finish.mock.calls[0][0].offerRevision).toBe(3);
+    });
+
+    it("replays a queued request without start, finish or provider calls", async () => {
+      queue.mockRejectedValueOnce(new CampaignReplay("existing", "queued"));
+      expect(await submit()).toEqual({ runId: "existing", state: "queued", replayed: true });
+      expect(start).not.toHaveBeenCalled();
+      expect(finish).not.toHaveBeenCalled();
+      expect(llm).not.toHaveBeenCalled();
+    });
+
+    it.each(["change the price", "改價錢", "調整價格", "Make it HK$99", "Extend the dates", "Remove the terms", "Ends 2026-10-28"])(
+      "refers commercial changes to Offers without spending or creating a version for %s", async refinement => {
+        const result = await submit({ campaign: { ...campaign, refinement } });
+        expect(result).toMatchObject({ state: "succeeded", factsNeeded: ["offer_change_required"] });
+        expect(result.versionId).toBeUndefined();
+        expect(finish.mock.calls[0][0]).toMatchObject({ offerRevision: 3, costUsd: 0, output: null });
+        expect(llm).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["HK$99, 2026-10-05 to 2026-10-19.", "HK$1,280 today.", "Cheapest HK$1,280, 2026-10-05 to 2026-10-19.",
+      "HK$1,280, 2026-10-05 to 2026-10-19. Extension until 2026-11-01."])(
+      "blocks a conflicting promotion without losing usage for %s", async body => {
+        const result = await submit({ llm: async () => promo(body) });
+        expect(result).toMatchObject({ state: "failed", error: "offer_conflict" });
+        expect(finish.mock.calls[0][0]).toMatchObject({ usage: { inputTokens: 100, outputTokens: 50 }, output: null });
+      },
+    );
+
+    it("passes unresolved provider facts through without treating the empty body as a price conflict", async () => {
+      const result = await submit({ llm: async () => good({ body: "", facts_needed: ["Booking method"] }) });
+      expect(result).toMatchObject({ state: "succeeded", factsNeeded: ["Booking method"] });
+      expect(result.versionId).toBeUndefined();
+    });
+  });
 
   beforeEach(() => vi.stubEnv("OFFER_PROMOTIONS_ENABLED", "true"));
   afterEach(() => vi.unstubAllEnvs());

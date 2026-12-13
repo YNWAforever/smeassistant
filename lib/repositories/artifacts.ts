@@ -13,6 +13,8 @@ import type { ActionState } from '../domain';
 import type { ActionScope, VersionScope } from '../workspace/versions';
 import { bindOfferMeta } from '../workspace/offer-binding';
 import { RUN_STALE_AFTER_MS } from '../workspace/run-stale';
+import { CampaignError, parseCampaignCommand } from '../studio/campaign-command';
+import { admitCampaign, appendCampaignMarker, CampaignReplay, checkCampaignFinish, prepareCampaign, type RunTarget } from './studio-campaign-run';
 import { beginProviderUsage, providerUsageFromInput, settleProviderUsage, type ProviderUsageObservation, type ProviderUsageRecord } from '../workspace/provider-usage';
 
 type Executor = Pick<Pool | PoolClient, 'query'>;
@@ -314,12 +316,20 @@ export function artifactRepository(client?: Executor) {
      if (base?.action_id === input.actionId && !await versionScope(input.baseVersionId)) throw new Error('artifact_scope_mismatch');
      if (base?.action_id === input.actionId) baseMeta = asRecord(base.meta);
     }
+    let campaignRunId: string | undefined;
     if(input.actionRunId) {
-     const run=await db().query('SELECT id FROM action_runs WHERE id=$1 AND action_id=$2 AND workspace_id=$3',[input.actionRunId,input.actionId,scope.workspaceId]);
-     if(!run.rows.length) throw new Error('artifact_scope_mismatch');
+     const run = (await db().query<{ campaign_run_id: string | null }>(
+      `SELECT CASE WHEN agent_key='promotion_copy' AND input ? 'campaign' THEN id END AS campaign_run_id
+       FROM action_runs WHERE id=$1 AND action_id=$2 AND workspace_id=$3`,
+      [input.actionRunId, input.actionId, scope.workspaceId],
+     )).rows[0];
+     if (!run) throw new Error('artifact_scope_mismatch');
+     if (input.authorType === 'agent') campaignRunId = run.campaign_run_id ?? undefined;
     }
     const actionOfferId=(await db().query<{offer_id:string|null}>('SELECT offer_id FROM actions WHERE id=$1',[input.actionId])).rows[0]?.offer_id ?? null;
-    const meta=bindOfferMeta(asRecord(input.meta),{actionOfferId,offerRevision:input.offerRevision,baseMeta});
+    const meta = bindOfferMeta(asRecord(input.meta), {
+     actionOfferId, offerRevision: input.offerRevision, baseMeta, campaignRunId, memberEdit: input.authorType === 'user',
+    });
     return workflowRepository(db()).createOutputVersion({...input,meta:meta as Json});
    });
   },
@@ -417,7 +427,8 @@ export function actionRunRepository(transaction: RunTransaction = withTransactio
     }
    });
   } catch(error) {
-   if(error instanceof ActionRunInFlightError || error instanceof ActionRunUsageUncertainError) throw error;
+   if(error instanceof ActionRunInFlightError || error instanceof ActionRunUsageUncertainError ||
+      error instanceof CampaignReplay || error instanceof CampaignError) throw error;
    throw new Error('artifact_run_operation_failed');
   }
  }
@@ -464,9 +475,23 @@ export function actionRunRepository(transaction: RunTransaction = withTransactio
   return row;
  }
  return {
+  prepareCampaign(input: RunTarget) {
+   return atomic(client => prepareCampaign(client, input));
+  },
   queue(input:QueueActionRunInput):Promise<string> {
    return atomic(async client => {
-    await client.query('SELECT id FROM actions WHERE id=$1 FOR UPDATE',[input.actionId]);
+    const campaign = input.input.campaign === undefined ? null : {
+     actionId: input.actionId, actorId: input.actorId, command: parseCampaignCommand(input.input.campaign),
+    };
+    if (campaign) {
+     if (input.agentKey !== 'promotion_copy' || input.providedInputs ||
+         input.input.offer_revision !== campaign.command.expectedOfferRevision || input.input.offer_id !== campaign.command.offerId)
+      throw new CampaignError('invalid_campaign');
+     await admitCampaign(client, campaign);
+     input = { ...input, input: { ...input.input, campaign: campaign.command } };
+    } else {
+     await client.query('SELECT id FROM actions WHERE id=$1 FOR UPDATE',[input.actionId]);
+    }
     const scope=await artifactRepository(client).actionScope(input.actionId);
     if(!scope) throw new Error('artifact_scope_mismatch');
     // Read under the action row lock above, so two concurrent requests
@@ -481,6 +506,7 @@ export function actionRunRepository(transaction: RunTransaction = withTransactio
     const row=(await client.query<{id:string}>(`INSERT INTO action_runs(workspace_id,action_id,agent_key,state,input,prompt_version,model,requested_by,created_at)
      VALUES($1,$2,$3,'queued',$4,$5,$6,$7,$8) RETURNING id`,[scope.workspaceId,input.actionId,input.agentKey,JSON.stringify(input.input),input.promptVersion,input.model,input.actorId,input.now])).rows[0];
     if(!row) throw new Error('run_insert_failed');
+    if (campaign) await appendCampaignMarker(client, campaign, scope.workspaceId, row.id, input.input.locale);
     return row.id;
    });
   },
@@ -539,21 +565,47 @@ export function actionRunRepository(transaction: RunTransaction = withTransactio
   },
   finish(input:FinishActionRunInput):Promise<ActionRunCompletion> {
    return atomic(async client => {
+    const campaign = input.offerRevision === undefined ? null : await checkCampaignFinish(client, input.runId, input.actorId);
     const row=await loadRun(client,input,'running');
+    if (row.input?.campaign && (!campaign || input.offerRevision !== campaign.command.expectedOfferRevision || campaign.refusal)) {
+     const reason = campaign?.refusal ?? "offer_changed";
+     input = { ...input, output: null, factsNeeded: [], reason, error: reason };
+    }
     const factsNeeded=input.output?.facts_needed.length ? input.output.facts_needed : input.factsNeeded ?? [];
     if(!input.error && !input.output && !factsNeeded.length) throw new Error('missing_run_output');
     let version: {version_id:string;version_no:number} | undefined;
     if(!input.error && !factsNeeded.length && input.output) {
      const output=input.output;
-     version=await artifactRepository(client).createOutputVersion({actionId:row.action_id,actor:input.actorId,authorType:'agent',actionRunId:row.id,
-      body:output.body,alt:output.alt_text ?? null,meta:{title:output.title,acceptance_criteria:output.acceptance_criteria,warnings:output.warnings,facts_used:output.facts_used,agent_key:row.agent_key,prompt_version:row.prompt_version} as Json,baseVersionId:null,offerRevision:input.offerRevision ?? null});
+     const create = () => artifactRepository(client).createOutputVersion({actionId:row.action_id,actor:input.actorId,authorType:'agent',actionRunId:row.id,
+      body:output.body,alt:output.alt_text ?? null,meta:{title:output.title,acceptance_criteria:output.acceptance_criteria,warnings:output.warnings,facts_used:output.facts_used,agent_key:row.agent_key,prompt_version:row.prompt_version} as Json,
+      baseVersionId:campaign?.command.baseVersionId ?? null,offerRevision:input.offerRevision ?? null});
+     if (!campaign) {
+      version = await create();
+     } else {
+      // A server-side conflict aborts the statement's transaction. Undo only
+      // version creation, keeping the terminal run and measured usage writable.
+      await client.query('SAVEPOINT campaign_version');
+      try {
+       version = await create();
+      } catch (error) {
+       if (!(error instanceof Error) || error.message !== 'version_conflict') throw error;
+       await client.query('ROLLBACK TO SAVEPOINT campaign_version');
+       input = { ...input, output: null, reason: 'version_conflict', error: 'version_conflict' };
+      }
+      await client.query('RELEASE SAVEPOINT campaign_version');
+     }
     }
     const state=input.error?'failed':'succeeded';
     await client.query('UPDATE action_runs SET state=$2,output=$3,error=$4,input_tokens=$5,output_tokens=$6,cost_usd=$7,finished_at=$8 WHERE id=$1',
      [row.id,state,JSON.stringify(input.output ?? (factsNeeded.length?{facts_needed:factsNeeded}:null)),input.error ?? null,input.usage.inputTokens,input.usage.outputTokens,input.costUsd,input.finishedAt]);
     await restoreRecordedUsage(client,row);
     if(!input.error) await client.query('UPDATE actions SET action_state=$2,updated_at=$3 WHERE id=$1',[row.action_id,factsNeeded.length?'needs_input':'in_progress',input.finishedAt]);
-    await audit(client,row,input,input.error?'run.failed':'run.succeeded',input.error?{reason:input.reason ?? 'unknown'}:version?{version_id:version.version_id,version_no:version.version_no,warnings:input.output?.warnings ?? []}:{facts_needed:factsNeeded});
+    // Provider warnings and missing-fact questions can quote the private brief.
+    const payload = input.error ? { reason: input.reason ?? 'unknown' }
+     : version ? { version_id: version.version_id, version_no: version.version_no,
+        ...(campaign ? {} : { warnings: input.output?.warnings ?? [] }) }
+     : campaign ? { facts_needed_count: factsNeeded.length } : { facts_needed: factsNeeded };
+    await audit(client,row,input,input.error?'run.failed':'run.succeeded',payload);
     const usageStatus=providerUsageFromInput(asRecord(row.input))?.status;
     if(input.error) return {runId:row.id,state:'failed',error:input.error,
      ...(['pending','unknown','partial'].includes(usageStatus ?? '')?{usagePending:true}:{})};

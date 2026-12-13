@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { PrototypeLocale } from "@/lib/copy";
 import type { ActionOverview } from "@/lib/workspace/overview";
 import type { WorkspaceAgentKey } from "@/lib/workspace/templates";
+import type { CampaignCommand } from "@/lib/studio/types";
 
 /**
  * Agent contracts (CLAUDE.md §3.7). Every agent produces the same JSON shape
@@ -53,6 +54,8 @@ export interface AgentContext {
   action: ActionOverview;
   /** Snapshot metrics, module states, website checks and the action's own evidence, already bounded. */
   evidence: Record<string, unknown>;
+  /** One-time wording preferences and the server-validated base. No IDs or chat history. */
+  campaign?: Pick<CampaignCommand, "brief" | "voice" | "refinement"> & { baseBody?: string };
   /** Which surface asked for this draft. The Studio can request planning material. */
   surface?: string;
   providedInputs: Record<string, unknown>;

@@ -125,6 +125,22 @@ export function offerDatesMissing(body: string, offer: OfferEvidence): boolean {
   return ![start,end].every(boundary => dates.some(date => sameDay(date,boundary) && (date.year === boundary.year || (!crossYear && date.year == null))));
 }
 
+/** A brief need not state a price or both dates, but cannot supply different ones. */
+export function conflictingOfferFacts(text: string, offer: OfferEvidence): boolean {
+  if (priceValues(text).length && offerPriceMismatch(text, offer)) return true;
+  const boundaries = [dateParts(offer.valid_from), dateParts(offer.valid_until)];
+  return dateMentions(text).some(date => !boundaries.some(boundary => boundary &&
+    date.month === boundary.month && date.day === boundary.day && (date.year === null || date.year === boundary.year)));
+}
+
+/** Catch explicit edit requests even when they give no replacement value.
+ * The output checks and human approval still apply to every generated post. */
+export function requestsOfferChange(text: string, offer: OfferEvidence): boolean {
+  return conflictingOfferFacts(text, offer) ||
+    /\b(?:change|edit|set|update|replace|remove|extend|shorten|raise|lower|reduce|alter|drop|increase|decrease)\s+(?:(?:the|our|offer|validity|end|start|expiry)\s+){0,3}(?:price|pricing|dates?|terms|conditions|currency|validity|expiry|eligibility)\b/i.test(text) ||
+    /(?:更改|修改|改|調整|提高|降低|延長|縮短|取消|刪除|更換|改變|更新)\s*(?:優惠)?(?:價錢|價格|售價|價|金額|幣別|貨幣|日期|有效期|期限|條款|條件|資格)|(?:價格|價錢|日期|條款|期限)\s*(?:改為|改做|改成|調整為)/u.test(text);
+}
+
 /** The listed prohibited terms that appear in the body, case-insensitively, as listed. */
 export function offerProhibitedHits(body: string, terms: string[]): string[] {
   const haystack = body.toLowerCase();
