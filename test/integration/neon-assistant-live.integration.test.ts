@@ -92,7 +92,7 @@ describe.runIf(process.env.NEON_INTEGRATION==='1')('Neon live assistant authorit
  it('records a draft whose model returned nothing as a failed run with a null cost, never a guessed zero',async()=>{
   const req=request();req.llm.mockResolvedValue(null);
   const result=await runLiveAssistant({...req});
-  expect(result.output).toBeUndefined();expect(result.warnings).toContain('AI drafting unavailable');
+  expect(result.output).toBeUndefined();expect(result.warnings).toContain('The AI returned no text. No new draft was saved.');
   expect((await runtime.query('SELECT state,error,input_tokens,output_tokens,cost_usd FROM action_runs WHERE workspace_id=$1',[workspace])).rows).toEqual([{state:'failed',error:'no_model_output',input_tokens:null,output_tokens:null,cost_usd:null}]);
   expect((await req.repository.aiSpend24h(workspace)).workspaceUsd).toBe(0);
  });
