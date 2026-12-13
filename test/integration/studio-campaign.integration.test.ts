@@ -8,6 +8,7 @@ import { actionRunRepository, artifactRepository, type QueueActionRunInput } fro
 import { studioRepository } from "../../lib/repositories/studio";
 import { offerRepository } from "../../lib/repositories/offers";
 import { hasActiveCampaign } from "../../lib/repositories/studio-campaign-run";
+import { readCampaignStates } from "../../lib/repositories/studio-campaign-state";
 import { STUDIO_TURN_LOCK_NAMESPACE } from "../../lib/studio/turn-lock";
 import type { CampaignCommand } from "../../lib/studio/types";
 import { runAgentForAction } from "../../lib/workspace/runs";
@@ -79,6 +80,36 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     });
     return { ...target, submit, llm };
   }
+
+  it("recovers the exact draft, distinguishes a manual edit and rechecks access on every read", async () => {
+    const { workspaceId, chat, actionId, campaign, submit } = await scenario();
+    const { requestId } = campaign;
+    const scope = { workspaceId, conversationId: chat.id, locationId: null };
+    const other = await studioRepository(runtime).createConversation({ workspaceId, actorId });
+    const load = (conversationId = chat.id) => readCampaignStates({ ...scope, conversationId }, actorId, [requestId], runtime);
+    const unavailable = [{ requestId, status: "unavailable" }];
+    const result = await submit();
+    expect(result.state).toBe("succeeded");
+    expect(await load()).toMatchObject([{
+      requestId, status: "ready", command: campaign, actionId, runId: result.runId, newerWork: false,
+      version: { versionId: result.versionId, versionNo: 1 },
+    }]);
+    expect(await load(other.id)).toEqual(unavailable);
+    expect(await readCampaignStates(scope, randomUUID(), [requestId], runtime)).toEqual(unavailable);
+    const edit = await createVersion(artifactRepository(runtime), {
+      actionId, actorId, authorType: "user", baseVersionId: result.versionId, body: "A lunch invitation",
+    });
+    expect(await load()).toMatchObject([{
+      status: "ready", version: { versionId: result.versionId }, newerWork: false,
+      latestEdit: { versionId: edit.versionId, versionNo: 2, body: "A lunch invitation" },
+    }]);
+    await runtime.query("UPDATE workspace_members SET role='viewer' WHERE workspace_id=$1 AND user_id=$2", [workspaceId, actorId]);
+    const viewer = await load();
+    expect(viewer[0]).toMatchObject({ status: "ready" });
+    expect(viewer[0]).not.toHaveProperty("command");
+    await runtime.query("UPDATE workspace_members SET accepted_at=NULL WHERE workspace_id=$1 AND user_id=$2", [workspaceId, actorId]);
+    expect(await load()).toEqual(unavailable);
+  });
 
   it("same request returns the committed version, even with simultaneous provider submissions", async () => {
     const { submit, llm, chat, actionId, campaign } = await scenario();

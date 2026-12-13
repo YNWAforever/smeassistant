@@ -1,0 +1,105 @@
+import "server-only";
+import type { PoolClient } from "pg";
+import { getPool } from "../db/client";
+import type { ActiveScope } from "../studio/active-scope";
+import type { CampaignState, CampaignVersion } from "../studio/campaign-state";
+import { parseCampaignCommand } from "../studio/campaign-command";
+import { STUDIO_MESSAGE_PAGE } from "../studio/types";
+import { RUN_STALE_AFTER_MS } from "../workspace/run-stale";
+
+type Scope = Pick<ActiveScope, "workspaceId" | "locationId" | "conversationId">;
+type StoredVersion = Omit<CampaignVersion, "warnings"> & { warnings: unknown };
+type Row = {
+  request_id: string;
+  run_id: string;
+  action_id: string;
+  offer_id: string;
+  channel: "instagram" | "google";
+  state: string;
+  current_offer: boolean;
+  usage_pending: boolean;
+  stranded: boolean;
+  needs_input: boolean;
+  editable_command: unknown;
+  original: StoredVersion | null;
+  latest_edit: StoredVersion | null;
+  latest_id: string | null;
+};
+
+function versionOf(version: StoredVersion): CampaignVersion {
+  const { warnings } = version;
+  return { ...version, warnings: Array.isArray(warnings) ? warnings.filter((w): w is string => typeof w === "string") : [] };
+}
+
+function toState(row: Row): CampaignState {
+  const work = { requestId: row.request_id, actionId: row.action_id, runId: row.run_id, channel: row.channel };
+  const usagePending = !!row.usage_pending;
+  if (!row.current_offer) return { ...work, status: "changed", usagePending };
+  const command = row.editable_command ? parseCampaignCommand(row.editable_command) : undefined;
+  const ref = command ? { ...work, command } : work;
+  if (row.state === "queued" || row.state === "running") {
+    return { ...ref, status: row.stranded ? "failed" : "pending", usagePending: usagePending || row.stranded };
+  }
+  if (row.state === "succeeded" && row.original) {
+    return {
+      ...ref, status: "ready", version: versionOf(row.original),
+      ...(row.latest_edit && { latestEdit: versionOf(row.latest_edit) }),
+      newerWork: row.latest_id !== (row.latest_edit ?? row.original).versionId,
+    };
+  }
+  return { ...ref, status: row.needs_input ? "needs_input" : "failed", usagePending };
+}
+
+// Only fixed aliases are accepted. Neither the provider output JSON nor version metadata leaves this query.
+const projection = (v: "v" | "e") => `jsonb_build_object('versionId',${v}.id,'versionNo',${v}.version_no,
+  'approval',${v}.approval_state,'body',${v}.body,'warnings',${v}.meta->'warnings')`;
+
+/** One query per visible page. The persisted marker, current permissions and the run
+ * must still agree. A request ID alone never grants access to an action or draft. */
+export async function readCampaignStates(
+  scope: Scope, actorId: string, requestIds: string[], db: Pick<PoolClient, "query"> = getPool(),
+): Promise<CampaignState[]> {
+  if (!scope.conversationId || !requestIds.length) return [];
+  if (requestIds.length > STUDIO_MESSAGE_PAGE) throw new Error("campaign_page_too_large");
+  const { rows } = await db.query<Row>(
+    `SELECT r.input #>> '{campaign,requestId}' AS request_id, r.id AS run_id, r.action_id, a.offer_id, r.state,
+            r.input #>> '{campaign,channel}' AS channel,
+            CASE WHEN c.status='active' AND wm.role IN ('owner','manager')
+                 AND (c.created_by=$3 OR sm.role='editor') THEN r.input->'campaign' END AS editable_command,
+            r.input #>> '{provider_usage,status}' IN ('pending','unknown','partial') AS usage_pending,
+            COALESCE(r.started_at,r.created_at) <= now()-($6::double precision * interval '1 millisecond') AS stranded,
+            jsonb_typeof(r.output->'facts_needed')='array' AND r.output->'facts_needed' <> '[]'::jsonb AS needs_input,
+            o.status='confirmed' AND o.confirmed_at IS NOT NULL AND NOT public.offer_is_expired(o.valid_until,o.workspace_id)
+              AND r.input #> '{campaign,expectedOfferRevision}'=to_jsonb(o.revision)
+              AND a.action_state NOT IN ('cancelled','dismissed','expired') AS current_offer,
+            CASE WHEN v.id IS NOT NULL THEN ${projection("v")} END AS original,
+            e.id AS latest_id,
+            CASE WHEN e.author_type='user' AND e.meta->>'campaign_run_id'=r.id::text
+                    AND e.meta->>'offer_id'=o.id::text AND e.meta->'offer_revision'=to_jsonb(o.revision)
+                 THEN ${projection("e")} END AS latest_edit
+       FROM studio_conversations c
+       JOIN workspace_members wm ON wm.workspace_id=c.workspace_id AND wm.user_id=$3 AND wm.accepted_at IS NOT NULL
+       LEFT JOIN studio_conversation_members sm ON sm.workspace_id=c.workspace_id AND sm.conversation_id=c.id AND sm.user_id=$3
+       JOIN action_runs r ON r.workspace_id=c.workspace_id AND r.input #>> '{campaign,conversationId}'=c.id::text
+       JOIN actions a ON a.id=r.action_id AND a.workspace_id=c.workspace_id AND a.location_id IS NOT DISTINCT FROM c.location_id
+       JOIN offers o ON o.id=a.offer_id AND o.workspace_id=c.workspace_id AND o.location_id IS NOT DISTINCT FROM c.location_id
+       LEFT JOIN output_versions v ON v.workspace_id=a.workspace_id AND v.action_id=a.id AND v.action_run_id=r.id
+              AND v.author_type='agent' AND v.meta->>'offer_id'=o.id::text
+              AND v.meta->'offer_revision'=r.input #> '{campaign,expectedOfferRevision}'
+       LEFT JOIN LATERAL (SELECT id,version_no,approval_state,author_type,body,meta FROM output_versions
+         WHERE workspace_id=a.workspace_id AND action_id=a.id ORDER BY version_no DESC LIMIT 1) e ON true
+      WHERE c.id=$1 AND c.workspace_id=$2 AND c.location_id IS NOT DISTINCT FROM $4::uuid
+        AND (c.created_by=$3 OR sm.role IN ('editor','viewer'))
+        AND (wm.role IN ('owner','viewer') OR (wm.role='manager' AND (wm.location_scope IS NULL OR c.location_id=ANY(wm.location_scope))))
+        AND r.agent_key='promotion_copy' AND r.input #>> '{campaign,requestId}'=ANY($5::text[])
+        AND r.input #>> '{campaign,offerId}'=o.id::text
+        AND ((a.template_key='offer-instagram-post' AND r.input #>> '{campaign,channel}'='instagram')
+          OR (a.template_key='offer-google-post' AND r.input #>> '{campaign,channel}'='google'))
+        AND EXISTS (SELECT 1 FROM studio_messages m WHERE m.workspace_id=c.workspace_id AND m.conversation_id=c.id
+          AND m.role='user' AND m.author_id=r.requested_by AND m.parts @> jsonb_build_array(jsonb_build_object(
+          'kind','campaign','requestId',r.input #>> '{campaign,requestId}','runId',r.id,'actionId',a.id)))`,
+    [scope.conversationId, scope.workspaceId, actorId, scope.locationId, requestIds, RUN_STALE_AFTER_MS],
+  );
+  const states = new Map(rows.map(row => [row.request_id, toState(row)]));
+  return requestIds.map(requestId => states.get(requestId) ?? { requestId, status: "unavailable" });
+}
