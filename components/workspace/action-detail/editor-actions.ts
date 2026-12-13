@@ -433,7 +433,9 @@ export function createEditorActions(state: EditorState) {
       if (initiated) {
         const reminder = await recordCopyFollowUp(action.id, { versionId: selectedVersion.id, decision: "pending", mode, locale }, ...actor)
         if (campaignReview && !state.reviewActive.current) return
-        if (!reminder.ok) {
+        // A prior posting report permanently retires this version's automatic reminder, even after withdrawal.
+        const retired = !reminder.ok && reminder.status === 409 && reminder.error === "follow_up_changed"
+        if (!reminder.ok && !retired) {
           if (!campaignReview) toast.message(t.reminderFailed)
           else if ([401, 403, 404].includes(reminder.status)) reviewActions?.onRevoked?.()
           else state.setCampaignReceipt(`${message} · ${t.reminderFailed}`)

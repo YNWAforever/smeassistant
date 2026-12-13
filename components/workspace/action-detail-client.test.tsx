@@ -686,21 +686,37 @@ describe("Studio campaign review", () => {
     expect(clientMocks.markApplied).not.toHaveBeenCalled();
   });
 
-  it("keeps the exact task fallback after a failed reminder without repeating delivery", async () => {
-    renderLive(<CampaignReview locale="en" workspaceSlug="shop" locationSlug="central" conversationId="chat"
-      requestId="request" review={campaign({ ...edit, approval_state: "approved" })} />);
-    clientMocks.exportVersion.mockResolvedValueOnce({ ok: true, data: { counted: true, usage: { approved_deliveries: 4, allowance: 12 } } });
-    clientMocks.recordCopyFollowUp.mockResolvedValueOnce({ ok: false, status: 503, error: "unavailable" });
-    await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "Download text" })); });
-    expect(screen.getByRole("status")).toHaveTextContent("Download started. One delivery counted. Monthly usage 4 / 12");
-    expect(screen.getByRole("status")).toHaveTextContent("We couldn’t save the reminder.");
-    expect(screen.getByRole("link", { name: "Open task" })).toHaveAttribute("href",
-      "/en/owner/shop/actions/act-1?location=central&chat=chat&from=studio&version=v3");
-    expect(clientMocks.recordCopyFollowUp).toHaveBeenCalledExactlyOnceWith("act-1",
-      { versionId: "v3", decision: "pending", mode: "export", locale: "en" });
-    expect(clientMocks.exportVersion).toHaveBeenCalledOnce();
-    expect(clientMocks.markApplied).not.toHaveBeenCalled();
-  });
+  it.each([["Copy", "Text copied."], ["Download text", "Download started."]] as const)(
+    "keeps the %s receipt without a warning when a prior report retired the reminder", async (label, outcome) => {
+      renderLive(<CampaignReview locale="en" workspaceSlug="shop" locationSlug="central" conversationId="chat"
+        requestId="request" review={campaign({ ...edit, approval_state: "approved" })} />);
+      clientMocks.exportVersion.mockResolvedValueOnce({ ok: true, data: { counted: false, usage: { approved_deliveries: 2, allowance: 3 } } });
+      clientMocks.recordCopyFollowUp.mockResolvedValueOnce({ ok: false, status: 409, error: "follow_up_changed" });
+      const button = await screen.findByRole("button", { name: label });
+      await act(async () => { fireEvent.click(button); });
+      expect(screen.getByRole("status").textContent).toBe(`${outcome} No additional delivery counted. Monthly usage 2 / 3`);
+      expect(clientMocks.exportVersion).toHaveBeenCalledOnce();
+      expect(clientMocks.recordCopyFollowUp).toHaveBeenCalledOnce();
+      expect(clientMocks.markApplied).not.toHaveBeenCalled();
+    });
+
+  it.each([[503, "unavailable"], [409, "version_not_applicable"]] as const)(
+    "keeps the exact task fallback after a failed reminder (%i %s) without repeating delivery", async (status, error) => {
+      renderLive(<CampaignReview locale="en" workspaceSlug="shop" locationSlug="central" conversationId="chat"
+        requestId="request" review={campaign({ ...edit, approval_state: "approved" })} />);
+      clientMocks.exportVersion.mockResolvedValueOnce({ ok: true, data: { counted: true, usage: { approved_deliveries: 4, allowance: 12 } } });
+      clientMocks.recordCopyFollowUp.mockResolvedValueOnce({ ok: false, status, error });
+      const button = await screen.findByRole("button", { name: "Download text" });
+      await act(async () => { fireEvent.click(button); });
+      expect(screen.getByRole("status")).toHaveTextContent("Download started. One delivery counted. Monthly usage 4 / 12");
+      expect(screen.getByRole("status")).toHaveTextContent("We couldn’t save the reminder.");
+      expect(screen.getByRole("link", { name: "Open task" })).toHaveAttribute("href",
+        "/en/owner/shop/actions/act-1?location=central&chat=chat&from=studio&version=v3");
+      expect(clientMocks.recordCopyFollowUp).toHaveBeenCalledExactlyOnceWith("act-1",
+        { versionId: "v3", decision: "pending", mode: "export", locale: "en" });
+      expect(clientMocks.exportVersion).toHaveBeenCalledOnce();
+      expect(clientMocks.markApplied).not.toHaveBeenCalled();
+    });
 
   it.each([["copy", "export"], ["export", "copy"]] as const)("delivers %s then %s only for the selected approved body", async (first, second) => {
     renderLive(<ActionDetailClient {...campaign({ ...edit, approval_state: "approved" })} />);
@@ -2036,6 +2052,15 @@ describe("offer promotion actions (P4.1)", () => {
         expect(device.mock.invocationCallOrder[0]).toBeLessThan(clientMocks.recordCopyFollowUp.mock.invocationCallOrder[0]);
         expect(clientMocks.markApplied).not.toHaveBeenCalled();
       });
+
+    it("keeps the successful copy toast when a prior report retired the reminder", async () => {
+      mountOffer({ versions: [selected] });
+      openWhy();
+      clientMocks.recordCopyFollowUp.mockResolvedValueOnce({ ok: false, status: 409, error: "follow_up_changed" });
+      await act(async () => { fireEvent.click(pageButton(/^Copy text/)); });
+      expect(toastMocks.success).toHaveBeenCalledWith(expect.stringContaining("Text copied."));
+      expect(toastMocks.message).not.toHaveBeenCalled();
+    });
 
     it("keeps real usage but skips enrollment when the task download cannot start", async () => {
       mountOffer({ versions: [selected] });
