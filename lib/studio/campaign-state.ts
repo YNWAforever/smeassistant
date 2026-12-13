@@ -39,12 +39,13 @@ export type CampaignState =
       usagePending: boolean;
       canStartBrief?: boolean;
       retryable?: boolean;
-      inputHint?: "brand_voice" | "offer_change_required" | "offer_conflict";
+      inputHint?: "brand_voice" | "offer_change_required" | "offer_conflict" | "booking_method" | "target_audience" | "promotion_goal";
     })
   | (Work & {
       status: "ready";
       usagePending?: boolean;
       posting?: CampaignPosting;
+      earlierReports?: CampaignPosting[];
       /** A delivery receipt alone permits manual reporting, never an automatic question. */
       manualPosting?: CampaignPostingTarget;
       version: CampaignVersion;

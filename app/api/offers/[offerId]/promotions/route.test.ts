@@ -67,10 +67,11 @@ function offer(overrides: Partial<Offer> = {}): Offer {
   };
 }
 
-const post = (body?: unknown, params = ctx) =>
+const post = (body?: unknown, params = ctx, expected: string | null = "user-1") =>
   import("./route").then(({ POST }) =>
     POST(
       new Request("https://app.test/api/offers/x/promotions", {
+        headers: expected ? { "x-sme-expected-actor": expected } : {},
         method: "POST",
         ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
       }),
@@ -109,6 +110,14 @@ const rowFor = (templateKey: string) =>
 describe("POST /api/offers/[offerId]/promotions", () => {
   const campaign = { channels: ["instagram"], expectedOfferRevision: 3, conversationId: L2 };
   const chat = { created_by: "user-1", location_id: LOCATION_ID };
+
+  it.each([null, "other-user"])("rejects scoped promotion with missing or stale actor (%s)", async expected => {
+    mocks.client.query.mockResolvedValue({ rows: [chat] });
+    const response = await post(campaign, ctx, expected);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "actor_changed" });
+    expect(mocks.actions.createObjective).not.toHaveBeenCalled();
+  });
 
   it("previews only the current offer revision in a scoped resume", async () => {
     mocks.actions.createObjective.mockResolvedValueOnce({ id: "act-1", created: false });

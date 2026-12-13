@@ -22,7 +22,7 @@ import type { EditorState } from "@/components/workspace/action-detail/use-actio
  */
 export function createEditorActions(state: EditorState) {
   const {
-    ac, action, altText, answersNotInProfile, applied, canApprove, savedAnswers, setInputValues, workspaceId, canApproveCurrent, canDeliver, canEdit, canGenerate, checklistSteps, comment,
+    ac, action, actor, altText, answersNotInProfile, applied, canApprove, savedAnswers, setInputValues, workspaceId, canApproveCurrent, canDeliver, canEdit, canGenerate, checklistSteps, comment,
     conflict, content, dirty, inputValues, locale, mutationPending, neededKeys, needsRunReconciliation, offersCopy,
     reviewEvidence, router, saveBeforeGenerationMessage, scanInputCopy, selectedReviews, selectedVersion,
     setAllowanceBlocked, setAltText, setBusy, setComment, setComparing, setConflict, setContent, setFactsNeeded,
@@ -77,7 +77,7 @@ export function createEditorActions(state: EditorState) {
     mutationPending.current = true
     setBusy("run")
     setLastRunError(null)
-    const result = await runAction(action.id, extraInputs ? { inputs: extraInputs } : {})
+    const result = await runAction(action.id, extraInputs ? { inputs: extraInputs } : {}, ...actor)
     mutationPending.current = false
     setBusy(null)
     if (!result.ok) {
@@ -151,7 +151,7 @@ export function createEditorActions(state: EditorState) {
       return
     }
     setBusy("inputs")
-    const patched = await updateAction(action.id, { provided_inputs: provided })
+    const patched = await updateAction(action.id, { provided_inputs: provided }, ...actor)
     setBusy(null)
     if (!patched.ok) return failureToast(patched)
     // A checklist template has no agent to hand these to. Calling generate()
@@ -184,7 +184,7 @@ export function createEditorActions(state: EditorState) {
     mutationPending.current = true
     setBusy("applied")
     const { assertionVersionId } = state
-    const result = await markAppliedRequest(action.id, assertionVersionId ? { output_version_id: assertionVersionId } : {})
+    const result = await markAppliedRequest(action.id, assertionVersionId ? { output_version_id: assertionVersionId } : {}, ...actor)
     mutationPending.current = false
     setBusy(null)
     if (!result.ok) {
@@ -196,13 +196,18 @@ export function createEditorActions(state: EditorState) {
   }
 
   async function retractApplied() {
-    if (!canEdit || !applied) return
+    if (!canEdit || !applied || mutationPending.current) return
+    mutationPending.current = true
     setBusy("applied")
-    const result = await retractAppliedRequest(action.id)
-    setBusy(null)
-    if (!result.ok) return failureToast(result)
-    toast.success(t(locale, "applied.retractedToast"))
-    router.refresh()
+    try {
+      const result = await retractAppliedRequest(action.id, ...actor)
+      if (!result.ok) return failureToast(result)
+      toast.success(t(locale, "applied.retractedToast"))
+      router.refresh()
+    } finally {
+      mutationPending.current = false
+      setBusy(null)
+    }
   }
 
   /**
@@ -227,7 +232,7 @@ export function createEditorActions(state: EditorState) {
     const previous = selectedReviews
     setSelectedReviews(next)
     setBusy("inputs")
-    const patched = await updateAction(action.id, { provided_inputs: { selected_reviews: next } })
+    const patched = await updateAction(action.id, { provided_inputs: { selected_reviews: next } }, ...actor)
     setBusy(null)
     if (!patched.ok) { setSelectedReviews(previous); return failureToast(patched) }
   }
@@ -238,7 +243,7 @@ export function createEditorActions(state: EditorState) {
     const value = (inputValues.reviews_without_response ?? "").trim()
     if (!value) return
     setBusy("inputs")
-    const patched = await updateAction(action.id, { provided_inputs: { reviews_without_response: value } })
+    const patched = await updateAction(action.id, { provided_inputs: { reviews_without_response: value } }, ...actor)
     setBusy(null)
     if (!patched.ok) return failureToast(patched)
     toast.message(ac.toasts.ownerReviewRecorded)
@@ -257,7 +262,7 @@ export function createEditorActions(state: EditorState) {
     const result = await saveVersion(action.id, {
       body: content, base_version_id: selectedVersion?.id ?? null,
       ...(!campaignReview && { alt_text: altText || undefined }),
-    })
+    }, ...actor)
     if (campaignReview && !state.reviewActive.current) return
     mutationPending.current = false
     setBusy(null)
@@ -290,7 +295,7 @@ export function createEditorActions(state: EditorState) {
     mutationPending.current = true
     setBusy("save")
     setSaveFailed(false)
-    const result = await saveAssistantVersion(action.id, { assistant_run_id: run.draftRunId, base_version_id: selectedVersion?.id ?? null })
+    const result = await saveAssistantVersion(action.id, { assistant_run_id: run.draftRunId, base_version_id: selectedVersion?.id ?? null }, ...actor)
     mutationPending.current = false
     setBusy(null)
     if (!result.ok) {
@@ -328,7 +333,7 @@ export function createEditorActions(state: EditorState) {
     if (!canApproveCurrent || !selectedVersion) { toast.error(ac.toasts.saveBeforeApprove); return }
     mutationPending.current = true
     setBusy("approve")
-    const result = await approveVersion(selectedVersion.id, comment.trim() || undefined)
+    const result = await approveVersion(selectedVersion.id, comment.trim() || undefined, ...actor)
     if (campaignReview && !state.reviewActive.current) return
     mutationPending.current = false
     setBusy(null)
@@ -348,7 +353,7 @@ export function createEditorActions(state: EditorState) {
   async function setDecision(decision: "changes_requested" | "rejected") {
     if (!canApprove || dirty || !selectedVersion) return
     setBusy("decide")
-    const result = await decideVersion(selectedVersion.id, decision, comment.trim() || undefined)
+    const result = await decideVersion(selectedVersion.id, decision, comment.trim() || undefined, ...actor)
     setBusy(null)
     if (!result.ok) return failureToast(result)
     toast.message(decision === "changes_requested" ? ac.toasts.changesRequested : ac.toasts.rejected)
@@ -362,9 +367,25 @@ export function createEditorActions(state: EditorState) {
     mutationPending.current = true
     setBusy(mode)
     if (campaignReview) state.setCampaignReceipt(null)
-    const result = await exportVersion(selectedVersion.id, mode)
+    try {
+      await deliverVersion(mode, selectedVersion)
+    } finally {
+      mutationPending.current = false
+      setBusy(null)
+    }
+  }
+
+  async function deliverVersion(mode: "export" | "copy", selectedVersion: NonNullable<EditorState["selectedVersion"]>) {
+    const result = await exportVersion(selectedVersion.id, mode, ...actor).catch(() =>
+      ({ ok: false, error: "invalid_receipt", status: 0 } as const))
     // Access or the selected review may have changed during the server read.
     if (campaignReview && !state.reviewActive.current) return
+    if (!result.ok && (result.error === "invalid_receipt" || result.error === "network")) {
+      const message = campaignReviewCopy[locale].receiptUnknown
+      if (campaignReview) state.setCampaignReceipt(message)
+      else toast.error(message)
+      return
+    }
     // Full tasks retain their Markdown export. Studio sheets download plain text.
     const download = () => {
       const name = `${action.templateKey}-v${selectedVersion.version_no}`
@@ -400,7 +421,7 @@ export function createEditorActions(state: EditorState) {
       else if (initiated) toast.success(message)
       else toast.error(message)
       if (initiated) {
-        const reminder = await recordCopyFollowUp(action.id, { versionId: selectedVersion.id, decision: "pending", mode, locale })
+        const reminder = await recordCopyFollowUp(action.id, { versionId: selectedVersion.id, decision: "pending", mode, locale }, ...actor)
         if (campaignReview && !state.reviewActive.current) return
         if (!reminder.ok) {
           if (!campaignReview) toast.message(t.reminderFailed)
@@ -409,13 +430,9 @@ export function createEditorActions(state: EditorState) {
         }
       }
       setAllowanceBlocked(null)
-      mutationPending.current = false
-      setBusy(null)
       router.refresh()
       return
     }
-    mutationPending.current = false
-    setBusy(null)
     if (!result.ok) {
       if (result.error === "allowance_exceeded") { setAllowanceBlocked({ approvedDeliveries: null, allowance: null }); return }
       if (result.error === "not_approved") {
@@ -436,7 +453,7 @@ export function createEditorActions(state: EditorState) {
         // up; a repeat must not then claim "Approved text copied" over the error.
         router.refresh(); return
       }
-      const followUp = await recordCopyFollowUp(action.id, { versionId: selectedVersion.id, decision: "pending", locale })
+      const followUp = await recordCopyFollowUp(action.id, { versionId: selectedVersion.id, decision: "pending", locale }, ...actor)
       if (!followUp.ok) toast.message(copyFollowUpCopy[locale].unavailable)
     }
     toast.success(result.data.counted ? ac.toasts.counted : (mode === "copy" ? ac.toasts.copiedAgain : ac.toasts.exportedAgain))

@@ -162,7 +162,7 @@ export function StudioView(props: StudioViewProps) {
   // Server navigation replaces the entire reader, including pending operations.
   // The workspace draft provider deliberately outlives that reader.
   return (
-    <StudioDraftBoundary locale={locale} workspaceSlug={workspaceSlug}>
+    <StudioDraftBoundary locale={locale} workspaceSlug={workspaceSlug} userId={userId} workspaceId={workspaceId}>
       <StudioAccess key={scope} {...props} />
     </StudioDraftBoundary>
   )
@@ -575,14 +575,15 @@ function StudioReader({
     const gap = pendingGapRef.current
     const from = gap?.conversationId === chat ? Math.min(afterSeq, gap.afterSeq) : afterSeq
     const interval = await readConversationInterval(chat, from, operation)
-    if (interval.kind === "stale" || operation !== operationRef.current) return
+    if (interval.kind === "stale" || operation !== operationRef.current) return false
     if (interval.kind === "failed") {
-      if (accessLost(interval)) return revoke()
-      pendingGapRef.current = { conversationId: chat, afterSeq: from }
-      return
+      if (accessLost(interval)) revoke()
+      else pendingGapRef.current = { conversationId: chat, afterSeq: from }
+      return false
     }
     pendingGapRef.current = null
     mergeInterval(interval)
+    return true
   }
 
   async function send(text: string) {
@@ -596,7 +597,7 @@ function StudioReader({
 
     let conversationId = activeId
     if (!conversationId) {
-      const created = await createStudioConversation(workspaceId, locationId)
+      const created = await createStudioConversation(workspaceId, locationId, undefined, userId)
       if (operation !== operationRef.current) return
       if (!created.ok) {
         if (accessLost(created)) return revoke()
@@ -641,7 +642,7 @@ function StudioReader({
       },
       {
         signal: controller.signal,
-        locale,
+        locale, userId,
         onAccepted: () => {
           turn.accepted = true
           // A Stop pressed before the turn was listening is delivered now.

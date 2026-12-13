@@ -10,6 +10,8 @@ import type { PrototypeLocale } from "@/lib/copy"
 import { studioCampaignCopy } from "@/lib/copy-studio-campaign"
 import type { CampaignState, CampaignVersion } from "@/lib/studio/campaign-state"
 import { formatStudioCopy, studioText } from "@/lib/studio/copy"
+import { classifyGuardrailWarning } from "@/lib/workspace/version-meta"
+import { guardrailText } from "@/lib/workspace/guardrail-text"
 import { withLocation } from "@/lib/workspace/format"
 import "./campaign.css"
 
@@ -46,7 +48,10 @@ function Wording({ version, locale }: { version: CampaignVersion; locale: Protot
       <p className="studio-message-text" dir="auto">{version.body}</p>
       {version.warnings.length > 0 && (
         <section className="studio-warnings" aria-label={studioText(locale).message.warnings}>
-          <ul>{version.warnings.map((text, index) => <li key={index} dir="auto">{text}</li>)}</ul>
+          <ul>{version.warnings.map((text, index) => {
+            const flag = classifyGuardrailWarning(text)
+            return <li key={index} dir="auto">{flag ? guardrailText(flag, locale) : text}</li>
+          })}</ul>
         </section>
       )}
     </>
@@ -94,7 +99,7 @@ export function StudioCampaignCard({
 
   const { newerWork } = state
   const selected = state.latestEdit ?? state.version
-  const { posting, manualPosting } = state
+  const { posting, manualPosting, earlierReports = [] } = state
   const awaitingAnswer = selected.approval === "approved" && posting?.status === "pending" && posting.versionId === selected.versionId
   const showPosting = posting && (command || posting.status === "posted" || posting.status === "unknown")
   const checkLabel = state.usagePending && onCheck ? undefined : t.check
@@ -134,11 +139,16 @@ export function StudioCampaignCard({
             {!newerWork && newBrief}
           </div>
         )}
-        {(showPosting || (command && manualPosting)) && (
+        {(showPosting || earlierReports.length > 0 || (command && manualPosting)) && (
           <div className="grid gap-2" data-testid="studio-campaign-posting">
             {showPosting && <PostingCheck key={`${posting.versionId}:${posting.status}:${posting.id}`}
               surface="studio" channel={state.channel} actionId={state.actionId} target={posting} locale={locale}
               writable={!!command} disabled={disabled} onRefresh={onRefresh} checkLabel={checkLabel} />}
+            {earlierReports.map((report, index) => (
+              <PostingCheck key={report.versionId} surface="studio" channel={state.channel} actionId={state.actionId}
+                target={report} locale={locale} writable={!!command && posting?.status !== "posted" && index === 0}
+                disabled={disabled} onRefresh={onRefresh} checkLabel={posting?.status === "pending" ? undefined : checkLabel} />
+            ))}
             {command && manualPosting && <PostingCheck key={manualPosting.versionId}
               surface="studio" channel={state.channel} actionId={state.actionId} locale={locale}
               target={{ ...manualPosting, status: "manual" }} writable disabled={disabled} onRefresh={onRefresh}

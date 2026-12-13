@@ -1,3 +1,4 @@
+import { EXPECTED_ACTOR } from "@/lib/workspace/expected-actor"
 import type { PrototypeLocale } from "@/lib/copy"
 import type { StudioCampaignInputs } from "./campaign"
 import type { CampaignState } from "./campaign-state"
@@ -100,6 +101,7 @@ function failureFromBody(status: number, body: unknown): StudioClientResult<neve
 type RequestOptions = {
   method?: "GET" | "POST" | "PATCH" | "DELETE"
   body?: unknown
+  expectedActor?: string
   signal?: AbortSignal
 }
 
@@ -110,7 +112,8 @@ async function request<T>(url: string, options: RequestOptions = {}): Promise<St
     response = await fetch(url, {
       method: options.method ?? "GET",
       credentials: "same-origin",
-      headers: options.body === undefined ? undefined : JSON_HEADERS,
+      headers: options.expectedActor ? { ...JSON_HEADERS, [EXPECTED_ACTOR]: options.expectedActor }
+        : options.body === undefined ? undefined : JSON_HEADERS,
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       ...(options.signal ? { signal: options.signal } : {}),
     })
@@ -143,9 +146,10 @@ export async function createStudioConversation(
   workspaceId: string,
   locationId?: string | null,
   title?: string,
+  expectedActor?: string,
 ): Promise<StudioClientResult<StudioConversation>> {
   const body = { workspaceId, ...(locationId ? { locationId } : {}), ...(title ? { title } : {}) }
-  const result = await request<{ conversation?: unknown }>("/api/studio/conversations", { method: "POST", body })
+  const result = await request<{ conversation?: unknown }>("/api/studio/conversations", { method: "POST", body, expectedActor })
   if (!result.ok) return result
   const conversation = isRecord(result.data) ? result.data.conversation : null
   if (!isStudioConversation(conversation)) return { ok: false, status: 201, code: "unavailable", error: "invalid_response" }
@@ -435,11 +439,14 @@ function matchesCampaign(row: unknown, requestId: string, conversationId: string
   if (row.status === "ready") {
     return validVersion(row.version) && (row.latestEdit === undefined || validVersion(row.latestEdit)) &&
       (row.posting === undefined || validPosting(row.posting)) &&
+      (row.earlierReports === undefined || (Array.isArray(row.earlierReports) &&
+        row.earlierReports.every(report => validPosting(report) && report.status === "posted"))) &&
       (row.manualPosting === undefined || validPostingTarget(row.manualPosting)) &&
       typeof row.newerWork === "boolean"
   }
   return typeof row.usagePending === "boolean" && (row.retryable === undefined || typeof row.retryable === "boolean") &&
-    (row.inputHint === undefined || row.inputHint === "brand_voice" || row.inputHint === "offer_change_required" || row.inputHint === "offer_conflict") &&
+    (row.inputHint === undefined || row.inputHint === "brand_voice" || row.inputHint === "offer_change_required" || row.inputHint === "offer_conflict" ||
+      row.inputHint === "booking_method" || row.inputHint === "target_audience" || row.inputHint === "promotion_goal") &&
     (row.status === "failed" || row.status === "pending" || row.status === "needs_input" || row.status === "changed")
 }
 
@@ -627,6 +634,7 @@ export async function streamStudioMessage(
   body: StudioSendMessageRequest,
   handlers: {
     signal?: AbortSignal
+    userId?: string
     onEvent?: (event: StudioStreamEvent) => void
     /** The turn holds the lock and listens for Stop: a cancel can now reach it. */
     onAccepted?: () => void
@@ -639,7 +647,7 @@ export async function streamStudioMessage(
     response = await fetch(`/api/studio/conversations/${encodeURIComponent(conversationId)}/messages${queryString({ locale: handlers.locale })}`, {
       method: "POST",
       credentials: "same-origin",
-      headers: { ...JSON_HEADERS, Accept: "text/event-stream" },
+      headers: { ...JSON_HEADERS, Accept: "text/event-stream", ...(handlers.userId && { [EXPECTED_ACTOR]: handlers.userId }) },
       // The route re-authorizes the workspace and the location on every turn;
       // neither id is trusted from the client, they are only scope inputs.
       body: JSON.stringify({

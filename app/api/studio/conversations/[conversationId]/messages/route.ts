@@ -1,3 +1,4 @@
+import { matchesExpectedActor } from "@/lib/workspace/expected-actor";
 import { authorizeWorkspaceRequest, inLocationScope } from "@/lib/auth";
 import { canAccessStudioLocation } from "@/lib/studio/active-scope";
 import { AssistantAccessError } from "@/lib/assistant/errors";
@@ -130,6 +131,7 @@ async function handlePost(request: Request, params: Promise<{ conversationId: st
   const auth = await lifetime.work(() => authorizationOrUnavailable(() => authorizeWorkspaceRequest({ id: workspaceId })));
   if (!auth) return studioError("unavailable");
   if (!auth.ok) return authFailure(auth);
+  if (!matchesExpectedActor(request, auth.user.id)) return studioError("forbidden");
   const membership = auth.membership;
   if (locationId && !inLocationScope(membership, locationId)) return studioError("not_found");
 

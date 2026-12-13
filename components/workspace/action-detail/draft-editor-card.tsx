@@ -14,6 +14,7 @@ import { fill } from "@/lib/copy-ui"
 import { runErrorLabel } from "@/lib/assistant/draft-failure"
 import { formatOfferDate } from "@/lib/workspace/offer-format"
 import { effortLabel, formatDateTime, stateLabel, withLocation } from "@/lib/workspace/format"
+import { WithdrawReports } from "../copy-follow-up-card"
 import { campaignReviewCopy } from "./campaign-copy"
 import { originLabel } from "@/components/workspace/action-detail/helpers"
 import { guardrailText } from "@/lib/workspace/guardrail-text"
@@ -177,6 +178,8 @@ export function DraftEditorCard({ ed }: { ed: ActionEditor }) {
 
 function AppliedAssertion({ ed }: { ed: ActionEditor }) {
   const { canAssert, applied, appliedOn, locale, canEdit, retractApplied, markApplied, busy } = ed
+  const promotion = ed.action.templateKey === "offer-instagram-post" || ed.action.templateKey === "offer-google-post"
+  const undo = <>{busy === "applied" ? <LoaderCircle className="animate-spin" /> : <RefreshCw />} {t(locale, "applied.retract")}</>
   return <>
       {!canAssert ? null : applied ? (
         <div className="approved-state">
@@ -185,7 +188,9 @@ function AppliedAssertion({ ed }: { ed: ActionEditor }) {
             <strong>{t(locale, "applied.assertedOn", { date: appliedOn })}</strong>
             <span>{t(locale, "applied.retractHint")}</span>
           </div>
-          <Button variant="outline" size="sm" onClick={() => void retractApplied()} disabled={!canEdit}>{busy === "applied" ? <LoaderCircle className="animate-spin" /> : <RefreshCw />} {t(locale, "applied.retract")}</Button>
+          {promotion
+            ? <WithdrawReports locale={locale} disabled={!canEdit} onWithdraw={() => void retractApplied()}>{undo}</WithdrawReports>
+            : <Button variant="outline" size="sm" onClick={() => void retractApplied()} disabled={!canEdit}>{undo}</Button>}
         </div>
       ) : (
         <div className="draft-editor-actions">

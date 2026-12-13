@@ -5,6 +5,7 @@ import {
   readJson,
 } from "@/app/api/actions/_shared/mutation";
 import { logPauseRefusal, pauseState } from "@/lib/budgets/pause";
+import { matchesExpectedActor } from "@/lib/workspace/expected-actor";
 import { CampaignError, parseCampaignCommand } from "@/lib/studio/campaign-command";
 import { studioCampaignEnabled } from "@/lib/studio/flag";
 import { RunError, runAgentForAction } from "@/lib/workspace/runs";
@@ -56,6 +57,7 @@ export async function POST(
     if (isCampaign && !studioCampaignEnabled(auth.scope.workspaceId)) return json({ error: "not_found" }, 404);
     if (isCampaign && Object.keys(body).length !== 1) throw new CampaignError("invalid_campaign");
     const command = isCampaign ? { campaign: parseCampaignCommand(body.campaign) } : { agentKey, inputs };
+    if (isCampaign && !matchesExpectedActor(req, auth.user.id, true)) return json({ error: "actor_changed" }, 403);
     const result = await runAgentForAction(auth.repository, {
       actionId,
       actorId: auth.user.id,

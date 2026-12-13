@@ -10,6 +10,7 @@ import { CampaignError } from "@/lib/studio/campaign-command";
 import { studioCampaignEnabled } from "@/lib/studio/flag";
 import { enforceRateLimit, rateLimitedResponse } from "@/lib/security/rate-limit";
 import { freshnessText } from "@/lib/workspace/actions";
+import { matchesExpectedActor } from "@/lib/workspace/expected-actor";
 import { ipHashFor, recordNeonEvent } from "@/lib/workspace/audit";
 import { loadOfferScope, withLockedOffer } from "@/lib/workspace/offer-scope";
 import { canUseOffer, OfferError } from "@/lib/workspace/offers";
@@ -80,6 +81,7 @@ export async function POST(req: Request, { params }: Ctx) {
     const auth = await authorizeWorkspaceRequest({ id: scope.workspaceId }, { minRole: "manager" });
     if (!auth.ok) return json({ error: auth.code }, auth.status);
     if (campaign && !studioCampaignEnabled(scope.workspaceId)) return json({ error: "not_found" }, 404);
+    if (!matchesExpectedActor(req, auth.user.id, !!campaign)) return json({ error: "actor_changed" }, 403);
     if (!canUseOffer(auth.membership, scope.locationId)) return json({ error: "forbidden" }, 403);
 
     const limit = await enforceRateLimit({ req, scope: "action_mutation", identifiers: [auth.user.id], failClosed: true });

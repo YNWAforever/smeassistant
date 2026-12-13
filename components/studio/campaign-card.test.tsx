@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
 import type { CampaignState } from "@/lib/studio/campaign-state"
+import { StudioDraftProvider } from "./draft-session"
 import { StudioCampaignCard } from "./campaign-card"
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks() })
@@ -82,6 +83,18 @@ const onRefresh = vi.fn()
 const report = (state: CampaignState, disabled = false) =>
   <StudioCampaignCard {...props} state={state} disabled={disabled} onRefresh={onRefresh} />
 
+it("clears the signed-in surface when another account answers a posting reminder", async () => {
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ error: "actor_changed" }, { status: 403 }))
+  vi.stubGlobal("fetch", fetcher)
+  render(<StudioDraftProvider locale="en" workspaceSlug="shop" userId="owner">
+    {report({ ...newer, posting })}
+  </StudioDraftProvider>)
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I posted it" })) })
+  expect(new Headers(fetcher.mock.calls[0][1].headers).get("x-sme-expected-actor")).toBe("owner")
+  expect(screen.queryByText("New draft")).toBeNull()
+  expect(screen.getByRole("alert")).toBeVisible()
+})
+
 it("answers only the delivered edit in its own turn, then reads status without replaying a delivery", async () => {
   const fetcher = vi.fn().mockResolvedValue(Response.json({ applicationId: "report" }, { status: 201 }))
   vi.stubGlobal("fetch", fetcher)
@@ -137,6 +150,35 @@ it("keeps review secondary while the selected approval has a pending posting que
   expect(screen.getByRole("link", { name: "Edit text" })).toBeVisible()
   view.rerender(report({ ...newer, posting }))
   expect(screen.getByRole("link", { name: "Review version 3" })).toHaveAttribute("data-variant", "default")
+})
+
+it.each([["en", "Too many hashtags."], ["zh-HK", "主題標籤過多。"], ["zh-TW", "主題標籤過多。"]] as const)(
+  "translates guardrail codes in %s while preserving the draft's free-text note", (locale, label) => {
+    render(<StudioCampaignCard {...props} locale={locale}
+      state={{ ...ready, version: { ...version, warnings: ["too_many_hashtags", "Check dates"] } }} />)
+    expect(screen.getByText(label)).toBeVisible()
+    expect(screen.getByText("Check dates")).toBeVisible()
+    expect(screen.queryByText("too_many_hashtags")).toBeNull()
+  })
+
+it.each([["en", /booking method/i], ["zh-HK", /預約方式/], ["zh-TW", /預約方式/]] as const)(
+  "points the editor to the missing booking method in %s", (locale, instruction) => {
+    render(<StudioCampaignCard {...props} locale={locale}
+      state={{ ...work, status: "needs_input", inputHint: "booking_method", usagePending: false }} />)
+    expect(screen.getByRole("status")).toHaveTextContent(instruction)
+  })
+
+it("keeps a live V2 report correctable alongside a pending V3 reminder", () => {
+  render(report({ ...newer, latestEdit: { ...newer.latestEdit, approval: "approved" },
+    posting: { ...posting, versionId: "new-draft", versionNo: 3 },
+    earlierReports: [{ ...posting, id: "41", status: "posted", reportedByMe: true, canReport: false }] }))
+  expect(screen.getByText("Central · Instagram · Version 2")).toBeVisible()
+  expect(screen.getByText("Posted · reported by you")).toBeVisible()
+  expect(screen.getByText("Central · Instagram · Version 3")).toBeVisible()
+  expect(screen.getByRole("button", { name: "I posted it" })).toBeEnabled()
+  fireEvent.click(screen.getByRole("button", { name: "Correct report" }))
+  expect(screen.getByRole("alert")).toHaveTextContent("Withdraw all posting reports for this task")
+  expect(screen.getAllByRole("button", { name: "Check status" })).toHaveLength(1)
 })
 
 it("keeps V2 correctable while a V3 receipt permits only manual reporting", async () => {

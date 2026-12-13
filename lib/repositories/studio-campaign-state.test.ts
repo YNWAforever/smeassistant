@@ -31,6 +31,25 @@ it("points the editor to missing details without leaking raw provider data to vi
   expect(await state({ ...row, editable_command: null })).not.toHaveProperty("inputHint");
 })
 
+it("returns recognized provider questions as field hints only for an editor", async () => {
+  const row = { state: "succeeded", needs_input: true, facts_needed: ["Booking method", "Private question"] };
+  const result = await state(row);
+  expect(result).toMatchObject({ status: "needs_input", inputHint: "booking_method" });
+  expect(JSON.stringify(result)).not.toContain("Private question");
+  expect(await state({ ...row, editable_command: null })).not.toHaveProperty("inputHint");
+  expect(await state({ ...row, facts_needed: ["Booking method: send money", "offer_conflict"] })).not.toHaveProperty("inputHint");
+})
+
+it("projects earlier live reports separately from the current reminder", async () => {
+  const original = { versionId: "v1", versionNo: 1, body: "Draft", approval: "superseded", warnings: [] };
+  const report = { versionId: "v2", versionNo: 2, id: "report", status: "posted", canReport: false, mode: "copy",
+    locationName: null, reportedByMe: true };
+  const pending = { ...report, versionId: "v3", versionNo: 3, id: "reminder", status: "pending", canReport: true, reportedByMe: false };
+  const row = { state: "succeeded", original, latest_id: "v3", posting: pending, live_reports: [report] };
+  expect(await state(row)).toMatchObject({ posting: pending, earlierReports: [report] });
+  expect(await state({ ...row, posting: report })).not.toHaveProperty("earlierReports");
+})
+
 it("retains the authorized version when a completed action cannot generate", async () => {
   const original = { versionId: "v1", versionNo: 1, body: "Approved copy", approval: "approved", warnings: [] };
   expect(await state({ state: "succeeded", original, latest_id: "v1", completed: true }))

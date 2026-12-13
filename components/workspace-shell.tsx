@@ -206,7 +206,7 @@ export function WorkspaceShell({ locale, workspace, children }: { locale: Protot
  * "Global"); `workspace` is the real (or demo) shell data — the frame never
  * invents either.
  */
-export function WorkspacePageFrame({ locale, workspace, demo = false, children }: { locale: string; workspace: ShellWorkspace; demo?: boolean; children: ReactNode }) {
+export function WorkspacePageFrame({ locale, workspace, userId, demo = false, children }: { locale: string; workspace: ShellWorkspace; userId?: string; demo?: boolean; children: ReactNode }) {
   const safeLocale = normaliseLocale(locale)
   const pathname = usePathname()
   // StudioView keys its reader on the authorized branch and conversation.
@@ -221,7 +221,9 @@ export function WorkspacePageFrame({ locale, workspace, demo = false, children }
     <WorkspaceTheme>
       <div className={`workspace-root${demo ? " has-env-bar" : ""}`}>
         <EnvironmentBar locale={safeLocale} show={demo} />
-        <StudioDraftProvider key={JSON.stringify([workspace.assistant?.workspaceId, workspace.slug, workspace.account.email])} locale={safeLocale} workspaceSlug={workspace.slug}>
+        <StudioDraftProvider key={JSON.stringify([workspace.assistant?.workspaceId, workspace.slug, userId ?? workspace.account.email])}
+          locale={safeLocale} workspaceSlug={workspace.slug} userId={userId}
+          workspaceId={workspace.conversationEnabled ? workspace.assistant?.workspaceId : undefined}>
           <ConversationNavigationProvider key={inStudio ? "studio" : "outside-conversation"}>
             <WorkspaceShell locale={safeLocale} workspace={workspace}>{children}</WorkspaceShell>
           </ConversationNavigationProvider>

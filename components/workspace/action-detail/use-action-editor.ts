@@ -2,6 +2,7 @@ import { useRouter } from "next/navigation"
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { toast } from "sonner"
 
+import { useMutationActorArgs } from "@/components/studio/draft-session"
 import { copy } from "@/lib/copy"
 import { resolveText } from "@/lib/domain"
 import { t } from "@/lib/i18n"
@@ -26,6 +27,7 @@ type SavedAnswer = { key: string; question: string; value: string; factKey: stri
  * without losing unsaved local text (see the render-phase adjustments below).
  */
 function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, inScope, location, detail, auditRows, locations, approvedAssets, offer = null, latestVersionOfferRevision = null, offersEnabled = false, initialVersionId = null, publishPanel = null, instagramPublishPanel = null, ownerCheck = EMPTY_OWNER_CHECK, ownerCheckIdentity, embedded = false, studioHref = null, campaignReview = false, campaignHistory, reviewActions }: ActionDetailClientProps) {
+  const actor = useMutationActorArgs()
   const ac = copy[locale].action
   const router = useRouter()
   const base = `/${locale}/owner/${workspaceSlug}`
@@ -282,7 +284,7 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
 
 
   return {
-    campaignReview, campaignHistory, reviewActions, reviewActive, isLatest, offerConflict, setOfferConflict, campaignReceipt, setCampaignReceipt,
+    actor, campaignReview, campaignHistory, reviewActions, reviewActive, isLatest, offerConflict, setOfferConflict, campaignReceipt, setCampaignReceipt,
     ac, action, allowanceBlocked, altText, applied, appliedOn, approval, approvalText, approvedAssets, base,
     businessContext, busy, canApprove, canApproveCurrent, canAssert, canDeliver, canEdit, canGenerate, canMarkApplied, assertionVersionId, checklistCopy,
     checklistSteps, comment, comparing, conflict, content, delivery, dirty, effectiveRole, embedded, exported,

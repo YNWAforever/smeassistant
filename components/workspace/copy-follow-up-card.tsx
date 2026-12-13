@@ -1,8 +1,9 @@
 "use client"
 
 import { useRouter } from "next/navigation"
-import { useRef, useState, useSyncExternalStore, useTransition } from "react"
+import { useRef, useState, useSyncExternalStore, useTransition, type ReactNode } from "react"
 import { toast } from "sonner"
+import { useMutationActorArgs } from "@/components/studio/draft-session"
 import { Button } from "@/components/ui/button"
 import { copy, type PrototypeLocale } from "@/lib/copy"
 import { resolveText } from "@/lib/domain"
@@ -36,15 +37,32 @@ export function CopyFollowUpCard({ followUp, locale, viewer = false, onRefresh }
   </article>
 }
 
+/** Withdrawal affects every live owner report, including superseded versions. */
+export function WithdrawReports({ locale, disabled, onWithdraw, children }: {
+  locale: PrototypeLocale; disabled: boolean; onWithdraw: () => void; children?: ReactNode
+}) {
+  const [confirming, setConfirming] = useState(false)
+  const c = campaignPostingCopy[locale]
+  if (!confirming) return <Button variant="outline" size="sm" disabled={disabled}
+    onClick={() => setConfirming(true)}>{children ?? c.undo}</Button>
+  return <div>
+    <p role="alert">{c.confirm}</p>
+    <div className="studio-campaign-buttons">
+      <Button variant="destructive" disabled={disabled} onClick={() => { setConfirming(false); onWithdraw() }}>{c.withdraw}</Button>
+      <Button variant="outline" disabled={disabled} onClick={() => setConfirming(false)}>{c.cancel}</Button>
+    </div>
+  </div>
+}
+
 /** Reminders and explicit reports share the same version-bound writes on both surfaces. */
 export function PostingCheck(props: Props) {
+  const actor = useMutationActorArgs()
   const { target, actionId, locale, writable, onRefresh } = props
   const { versionId, versionNo, locationName } = target
   const online = useSyncExternalStore(subscribeOnline, () => navigator.onLine, () => true)
   const [busy, setBusy] = useState(false)
   const [checking, startCheck] = useTransition()
   const [feedback, setFeedback] = useState<string>()
-  const [confirming, setConfirming] = useState(false)
   const pending = useRef(false)
   const t = copyFollowUpCopy[locale]
   const campaign = props.surface === "studio" ? props.channel : props.followUp.campaignChannel
@@ -56,19 +74,19 @@ export function PostingCheck(props: Props) {
 
   async function save(decision: Decision): Promise<ClientResult<string | null>> {
     if (decision === "posted") {
-      const result = await markApplied(actionId, { output_version_id: versionId })
+      const result = await markApplied(actionId, { output_version_id: versionId }, ...actor)
       if (!result.ok) return result
       // A duplicate may belong to another member. Only a fresh read can say who.
       const mine = result.data?.applicationId && !result.data.alreadyRecorded
       return { ok: true, data: mine ? (campaign ? c.reported : t.saved) : null }
     }
     if (decision === "withdraw") {
-      const result = await retractApplied(actionId)
+      const result = await retractApplied(actionId, ...actor)
       if (!result.ok) return result
       return { ok: true, data: result.data?.retracted > 0 ? c.unknown : null }
     }
     if (target.status !== "pending") return { ok: false, status: 409, error: "follow_up_changed" }
-    const result = await recordCopyFollowUp(actionId, { versionId, expectedRecordId: target.id, decision, locale })
+    const result = await recordCopyFollowUp(actionId, { versionId, expectedRecordId: target.id, decision, locale }, ...actor)
     if (!result.ok) return result
     const message = decision === "later" ? t.laterSaved : campaign ? c.dismissed : t.saved
     return { ok: true, data: result.data?.id ? message : null }
@@ -123,16 +141,10 @@ export function PostingCheck(props: Props) {
   }
   if (target.status === "posted") return <>
     <div><p role="status">{target.reportedByMe ? c.reported : c.team}</p><p className="studio-campaign-note">{details}</p></div>
-    {writable && (confirming ? <>
-      <p role="alert">{c.confirm}</p>
-      <div className={actions}>
-        <Button variant="destructive" disabled={disabled} onClick={() => void answer("withdraw")}>{c.withdraw}</Button>
-        <Button variant="outline" disabled={busy} onClick={() => setConfirming(false)}>{c.cancel}</Button>
-      </div>
-    </> : <div className={actions}>
-      <Button variant="outline" disabled={disabled} onClick={() => setConfirming(true)}>{c.undo}</Button>
+    {writable && <div className={actions}>
+      <WithdrawReports locale={locale} disabled={disabled} onWithdraw={() => void answer("withdraw")} />
       {check}
-    </div>)}
+    </div>}
   </>
   return <>
     {target.status === "unknown" && <div><p role="status">{c.unknown}</p><p className="studio-campaign-note">{details}</p></div>}

@@ -114,10 +114,11 @@ function respond(q: Query): unknown {
 }
 
 const PARAMS = { params: Promise.resolve({ actionId: ACTION_ID }) };
-const post = (body: unknown = {}) =>
+const post = (body: unknown = {}, expected: string | null = "user-1") =>
   POST(
     new Request(`https://app.test/api/actions/${ACTION_ID}/run`, {
       method: "POST",
+      headers: expected ? { "x-sme-expected-actor": expected } : {},
       body: JSON.stringify(body),
     }),
     PARAMS,
@@ -168,6 +169,14 @@ describe("guided campaign run", () => {
       },
       baseBody: null,
     });
+  });
+
+  it.each([null, "other-user"])("rejects a campaign without the authenticated mounted actor (%s)", async expected => {
+    const response = await post({ campaign }, expected);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "actor_changed" });
+    expect(prepareCampaign).not.toHaveBeenCalled();
+    expect(mocks.llmComplete).not.toHaveBeenCalled();
   });
 
   it("selects the promotion agent from the authorized action and returns its only version", async () => {

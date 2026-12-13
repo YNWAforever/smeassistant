@@ -4,7 +4,7 @@ import { useRef, useState } from "react"
 import { createStudioConversation, newStudioTurnId } from "@/lib/studio/client"
 import type { CampaignCommand, StudioConversation } from "@/lib/studio/types"
 import { createPromotions, runAction, type CreatePromotionsResult } from "@/lib/workspace/client"
-import type { DraftSlot, useStudioDraft } from "./draft-session"
+import type { DraftSlot, StudioDraft, useStudioDraft } from "./draft-session"
 
 export type CampaignOperations = {
   slot: DraftSlot
@@ -14,7 +14,7 @@ export type CampaignOperations = {
   current: (operation: number) => boolean
   setSending: (sending: boolean) => void
   bind: (conversation: StudioConversation) => void
-  history: (chat: string, afterSeq: number, operation: number) => Promise<void>
+  history: (chat: string, afterSeq: number, operation: number) => Promise<boolean>
   revoke: () => void
 }
 type Submission = {
@@ -37,14 +37,17 @@ export function useCampaignSubmission(
 ) {
   const { slot, current, revoke } = ops
   const { workspaceId, locationId, conversationId } = slot
+  const actor = { userId: slot.userId, revoke }
   const [busy, setBusy] = useState<Busy>()
   const [notice, setNotice] = useState<Notice>()
   const [deniedOperation, setDeniedOperation] = useState(0)
+  const [checked, setChecked] = useState<StudioDraft["campaignRequest"]>()
   const [existing, setExisting] = useState<Existing>()
   const lock = useRef(false)
 
   function clear() {
     setNotice(undefined)
+    setChecked(undefined)
     setExisting(undefined)
   }
   async function perform(mode: Busy, work: (op: number) => Promise<void>) {
@@ -80,17 +83,30 @@ export function useCampaignSubmission(
     if (!conversationId) return
     void perform({ kind: "checking" }, async op => {
       const request = session.read(slot).campaignRequest
-      await ops.history(conversationId, request?.afterSeq ?? afterSeq, op)
-      if (current(op)) refresh()
+      const read = await ops.history(conversationId, request?.afterSeq ?? afterSeq, op)
+      if (!current(op)) return
+      if (read && request && request === session.read(slot).campaignRequest) setChecked(request)
+      refresh()
     })
   }
-  async function run(op: number, actionId: string, campaign: CampaignCommand, sourceKey?: string, refinement?: boolean) {
+  function retry() {
+    if (!checked || checked !== session.read(slot).campaignRequest || checked.command.conversationId !== conversationId) return
+    const { command } = checked
+    void perform({ kind: "pending", prompt: command.refinement ?? command.brief.goal }, op => send(op, checked))
+  }
+  function run(op: number, actionId: string, campaign: CampaignCommand, sourceKey?: string, refinement?: boolean) {
+    // Freeze the actual submission, including the inspected base, separately
+    // from later edits or chat text. Only an explicit retry can resend it.
+    const command = Object.freeze({ ...campaign, brief: Object.freeze({ ...campaign.brief }) })
+    return send(op, { actionId, command, afterSeq, sourceKey, refinement })
+  }
+  async function send(op: number, request: NonNullable<StudioDraft["campaignRequest"]>) {
+    const { actionId, command: campaign } = request
     const target = { ...slot, conversationId: campaign.conversationId }
-    const request = { actionId, requestId: campaign.requestId, afterSeq, sourceKey, refinement }
     session.update(target, { campaignRequest: request })
     // The owner may have declined to discard a previous draft at the slot cap.
     if (session.read(target).campaignRequest !== request) return
-    const result = await runAction(actionId, { campaign })
+    const result = await runAction(actionId, { campaign }, actor)
     if (!current(op)) return
     if (!result.ok && [401, 403].includes(result.status)) return revoke()
     // A transport failure, unreadable success, or unclassified server error
@@ -102,7 +118,7 @@ export function useCampaignSubmission(
       if (result.status === 404) setNotice("disabled")
       else refused(result)
     }
-    await ops.history(campaign.conversationId, afterSeq, op)
+    await ops.history(campaign.conversationId, request.afterSeq, op)
     if (current(op)) refresh()
   }
   function submit({ command, actionId, sourceKey, refinement }: Submission) {
@@ -113,7 +129,7 @@ export function useCampaignSubmission(
       let chat = conversationId
       if (!chat) {
         if (actionId) return
-        const opened = await createStudioConversation(workspaceId, locationId)
+        const opened = await createStudioConversation(workspaceId, locationId, undefined, slot.userId)
         if (!current(op)) return
         if (!opened.ok) return refused(opened)
         if (opened.data.locationId !== locationId || opened.data.status !== "active" || opened.data.accessRole !== "owner") return revoke()
@@ -123,12 +139,14 @@ export function useCampaignSubmission(
       const campaign = { ...command, requestId, conversationId: chat }
       if (actionId) return run(op, actionId, campaign, sourceKey, refinement)
       const { offerId, channel, expectedOfferRevision } = campaign
-      const response = await createPromotions(offerId, [channel], { conversationId: chat, expectedOfferRevision })
+      const response = await createPromotions(offerId, [channel], { conversationId: chat, expectedOfferRevision }, actor)
       if (!current(op)) return
       if (!response.ok) {
+        if (response.error === "actor_changed") return revoke()
         if (response.status === 404) {
           setNotice("disabled")
-          return ops.history(chat, afterSeq, op)
+          await ops.history(chat, afterSeq, op)
+          return
         }
         // A reusable version can belong to a different, archived chat.
         // Recheck this chat's inputs before deciding that its scope was lost.
@@ -157,5 +175,5 @@ export function useCampaignSubmission(
     if (!existing || existing.campaign.conversationId !== conversationId || session.read(slot).campaignRequest) return
     void perform({ kind: "pending", prompt: existing.campaign.brief.goal }, op => run(op, existing.actionId, existing.campaign, "new"))
   }
-  return { busy, notice, deniedOperation, existing, clear, check, resume, submit }
+  return { busy, notice, deniedOperation, existing, clear, check, checked, retry, resume, submit }
 }

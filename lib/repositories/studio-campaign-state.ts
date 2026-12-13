@@ -25,6 +25,8 @@ type Row = {
   stranded: boolean;
   needs_input: boolean;
   input_hint: "brand_voice" | "offer_change_required" | "offer_conflict" | null;
+  facts_needed: unknown;
+  live_reports: CampaignPosting[] | null;
   editable_command: unknown;
   original: StoredVersion | null;
   latest_edit: StoredVersion | null;
@@ -36,6 +38,21 @@ type Row = {
 function versionOf(version: StoredVersion): CampaignVersion {
   const { warnings } = version;
   return { ...version, warnings: Array.isArray(warnings) ? warnings.filter((w): w is string => typeof w === "string") : [] };
+}
+
+// Provider questions can quote private wording. Only return known field
+// identifiers, never turn a question into an offer or authorization decision.
+function missingField(facts: unknown) {
+  if (!Array.isArray(facts)) return;
+  for (const fact of facts) {
+    if (typeof fact !== "string") continue;
+    switch (fact.trim().toLowerCase().replaceAll("_", " ")) {
+      case "booking method": case "booking instruction": case "bookinginstruction":
+      case "訂座方式": case "訂位方式": case "預約方式": return "booking_method";
+      case "audience": case "target audience": case "目標客群": return "target_audience";
+      case "goal": case "promotion goal": case "推廣目標": return "promotion_goal";
+    }
+  }
 }
 
 function toState(row: Row): CampaignState {
@@ -50,11 +67,13 @@ function toState(row: Row): CampaignState {
     return { ...ref, canGenerate: false, status: row.stranded ? "failed" : "pending", usagePending: usagePending || row.stranded };
   }
   if (row.state === "succeeded" && row.original) {
+    const earlier = row.live_reports?.filter(report => report.versionId !== row.posting?.versionId);
     return {
       ...ref, status: "ready", version: versionOf(row.original),
       ...(usagePending && { usagePending }),
       ...(row.latest_edit && { latestEdit: versionOf(row.latest_edit) }),
       ...(row.posting && { posting: row.posting }),
+      ...(earlier?.length && { earlierReports: earlier }),
       ...(command && row.manual_posting && { manualPosting: row.manual_posting }),
       newerWork: row.latest_id !== (row.latest_edit ?? row.original).versionId,
     };
@@ -63,13 +82,14 @@ function toState(row: Row): CampaignState {
   // A failed attempt can outlive its base. Never invite the owner to re-run
   // yesterday's command against a teammate's new version.
   if (command && command.baseVersionId !== row.latest_id) return changed();
+  const hint = row.input_hint ?? (row.needs_input && missingField(row.facts_needed));
   const retryable = canGenerate && !row.needs_input && !row.input_hint &&
     ["failed", "timed_out", "cancelled"].includes(row.state);
   return { ...ref, status: row.needs_input ? "needs_input" : "failed", usagePending,
-    ...(retryable && { retryable }), ...(command && row.input_hint && { inputHint: row.input_hint }) };
+    ...(retryable && { retryable }), ...(command && hint && { inputHint: hint }) };
 }
 
-// Only fixed aliases are accepted. Neither the provider output JSON nor version metadata leaves this query.
+// Only fixed aliases are accepted. Project individual fields from the stored output.
 const projection = (v: "v" | "e") => `jsonb_build_object('versionId',${v}.id,'versionNo',${v}.version_no,
   'approval',${v}.approval_state,'body',${v}.body,'warnings',${v}.meta->'warnings')`;
 
@@ -93,7 +113,9 @@ export async function readCampaignStates(
                 AND unsettled.input #>> '{provider_usage,status}' IN ('pending','unknown','partial')) AS action_usage_pending,
             COALESCE(r.started_at,r.created_at) <= now()-($6::double precision * interval '1 millisecond') AS stranded,
             jsonb_typeof(r.output->'facts_needed')='array' AND r.output->'facts_needed' <> '[]'::jsonb AS needs_input,
+            r.output->'facts_needed' AS facts_needed,
             CASE WHEN r.error='offer_conflict' THEN 'offer_conflict'
+                 WHEN r.output ? 'body' THEN NULL
                  WHEN (r.output->'facts_needed') ? 'offer_change_required' THEN 'offer_change_required'
                  WHEN (r.output->'facts_needed') ? 'brand_voice' THEN 'brand_voice' END AS input_hint,
             o.status='confirmed' AND o.confirmed_at IS NOT NULL AND NOT public.offer_is_expired(o.valid_until,o.workspace_id)
@@ -101,7 +123,7 @@ export async function readCampaignStates(
               AND a.action_state NOT IN ('cancelled','dismissed','expired') AS current_offer,
             CASE WHEN v.id IS NOT NULL THEN ${projection("v")} END AS original,
             e.id AS latest_id,
-            history.posting, history.manual_posting,
+            history.posting, history.live_reports, history.manual_posting,
             CASE WHEN e.author_type='user' AND e.meta->>'campaign_run_id'=r.id::text
                     AND e.meta->>'offer_id'=o.id::text AND e.meta->'offer_revision'=to_jsonb(o.revision)
                  THEN ${projection("e")} END AS latest_edit
@@ -118,15 +140,10 @@ export async function readCampaignStates(
          WHERE workspace_id=a.workspace_id AND action_id=a.id ORDER BY version_no DESC LIMIT 1) e ON true
        -- A receipt alone can enable manual reporting but cannot displace an earlier report.
        LEFT JOIN LATERAL (
-         SELECT (array_agg(target.fields || jsonb_build_object(
-           'id',coalesce(reminder.id::text,report.id::text),
-           'canReport',sent.approval_state='approved',
-           'reportedByMe',coalesce(report.by_me AND report.retracted_at IS NULL,false),
-           'mode',coalesce(reminder.mode,delivery.mode,'copy'),
-           'status',CASE WHEN report.id IS NOT NULL THEN CASE WHEN report.retracted_at IS NULL THEN 'posted' ELSE 'unknown' END
-                         WHEN reminder.decision='later' AND reminder.created_at<=now()-interval '24 hours' THEN 'pending'
-                         ELSE reminder.decision END
-         ) ORDER BY sent.version_no DESC) FILTER (WHERE report.id IS NOT NULL OR reminder.id IS NOT NULL))[1] AS posting,
+         SELECT (array_agg(entry.fields ORDER BY sent.version_no DESC)
+           FILTER (WHERE report.id IS NOT NULL OR reminder.id IS NOT NULL))[1] AS posting,
+         jsonb_agg(entry.fields ORDER BY sent.version_no DESC)
+           FILTER (WHERE report.id IS NOT NULL AND report.retracted_at IS NULL) AS live_reports,
          (array_agg(target.fields ORDER BY sent.version_no DESC)
            FILTER (WHERE report.id IS NULL AND reminder.id IS NULL))[1] AS manual_posting
          FROM output_versions sent
@@ -149,6 +166,15 @@ export async function readCampaignStates(
              AND d.state='exported' AND d.mode IN ('copy','export') AND (reminder.id IS NULL OR d.mode=reminder.mode)
            ORDER BY d.created_at DESC,d.id DESC LIMIT 1
          ) delivery ON true
+         CROSS JOIN LATERAL (SELECT target.fields || jsonb_build_object(
+           'id',coalesce(reminder.id::text,report.id::text),
+           'canReport',sent.approval_state='approved',
+           'reportedByMe',coalesce(report.by_me AND report.retracted_at IS NULL,false),
+           'mode',coalesce(reminder.mode,delivery.mode,'copy'),
+           'status',CASE WHEN report.id IS NOT NULL THEN CASE WHEN report.retracted_at IS NULL THEN 'posted' ELSE 'unknown' END
+                         WHEN reminder.decision='later' AND reminder.created_at<=now()-interval '24 hours' THEN 'pending'
+                         ELSE reminder.decision END
+         ) AS fields) entry
          WHERE sent.workspace_id=a.workspace_id AND sent.action_id=a.id AND sent.meta->>'campaign_run_id'=r.id::text
            AND (sent.id=v.id OR sent.author_type='user') AND (sent.approval_state='approved' OR sent.approved_at IS NOT NULL)
            AND sent.meta->>'offer_id'=o.id::text AND sent.meta->'offer_revision'=to_jsonb(o.revision)

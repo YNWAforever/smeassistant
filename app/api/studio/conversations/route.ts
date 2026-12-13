@@ -1,3 +1,4 @@
+import { matchesExpectedActor } from "@/lib/workspace/expected-actor";
 import { authorizeWorkspaceRequest } from "@/lib/auth";
 import { canAccessStudioLocation } from "@/lib/studio/active-scope";
 import { StudioLocationNotFoundError, studioRepository, toStudioConversation } from "@/lib/repositories/studio";
@@ -24,6 +25,18 @@ export const dynamic = "force-dynamic";
 
 function logFailure(category: string): void {
   console.error("[api/studio/conversations] failed", { category });
+}
+
+/** Revalidate a returning tab without fetching or disclosing either member's chats. */
+export async function HEAD(request: Request): Promise<Response> {
+  const empty = (status: number) => new Response(null, { status, headers: { "Cache-Control": "no-store" } });
+  if (!conversationStudioEnabled()) return empty(404);
+  const workspaceId = optionalUuid(new URL(request.url).searchParams.get("workspaceId"));
+  if (!workspaceId) return empty(400);
+  const auth = await authorizationOrUnavailable(() => authorizeWorkspaceRequest({ id: workspaceId }));
+  if (!auth) return empty(503);
+  if (!auth.ok) return empty(auth.status);
+  return empty(matchesExpectedActor(request, auth.user.id, true) ? 204 : 403);
 }
 
 export async function GET(request: Request): Promise<Response> {
@@ -81,6 +94,7 @@ export async function POST(request: Request): Promise<Response> {
   const auth = await authorizationOrUnavailable(() => authorizeWorkspaceRequest({ id: workspaceId }));
   if (!auth) return studioError("unavailable");
   if (!auth.ok) return authFailure(auth);
+  if (!matchesExpectedActor(request, auth.user.id)) return studioError("forbidden");
   if (!canAccessStudioLocation(auth.membership, locationId ?? null)) return studioError("not_found");
 
   try {

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 //   mount()      -- @testing-library/react, for interaction tests that click.
 // Extend the one that matches what you are asserting; reaching for render()
 // and then wanting fireEvent is the mistake this note exists to prevent.
+import { StudioDraftProvider } from "@/components/studio/draft-session";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, cleanup, fireEvent, render as renderLive, screen, within } from "@testing-library/react";
 
@@ -563,6 +564,33 @@ describe("Studio campaign review", () => {
     expect(screen.getByLabelText("Draft")).toHaveValue("My unsaved changes");
     expect(screen.queryByRole("button", { name: /approve|copy|download|save/i })).toBeNull();
     expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  it("releases both delivery controls after a receipt read throws and permits reconciliation", async () => {
+    renderLive(<ActionDetailClient {...campaign({ ...edit, approval_state: "approved" })} />);
+    clientMocks.exportVersion.mockRejectedValueOnce(new Error("interrupted"))
+      .mockResolvedValueOnce({ ok: true, data: { deliveryId: "d1", counted: false,
+        usage: { period: "2026-12", approved_deliveries: 4, allowance: 12 } } });
+    const copyButton = screen.getByRole("button", { name: "Copy" });
+    await act(async () => { fireEvent.click(copyButton); });
+    expect(copyButton).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Download text" })).toBeEnabled();
+    expect(screen.getByRole("status")).toHaveTextContent(/try again/i);
+    expect(downloadMocks.copyToClipboard).not.toHaveBeenCalled();
+    expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(copyButton); });
+    expect(downloadMocks.copyToClipboard).toHaveBeenCalledOnce();
+    expect(screen.getByRole("status")).toHaveTextContent(/4.*12/);
+  });
+
+  it("binds a review delivery to the member who opened the workspace", async () => {
+    renderLive(<StudioDraftProvider locale="en" workspaceSlug="shop" userId="owner">
+      <ActionDetailClient {...campaign({ ...edit, approval_state: "approved" })} />
+    </StudioDraftProvider>);
+    clientMocks.exportVersion.mockResolvedValueOnce({ ok: false, status: 403, error: "actor_changed" });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Copy" })); });
+    expect(clientMocks.exportVersion).toHaveBeenCalledWith(edit.id, "copy", expect.objectContaining({ userId: "owner" }));
+    expect(downloadMocks.copyToClipboard).not.toHaveBeenCalled();
   });
 
   it("stops a stale delivery on server refusal before accessing the device", async () => {
@@ -1402,6 +1430,23 @@ describe("the owner's applied assertion", () => {
     });
     fireEvent.click(markButton());
     expect(clientMocks.markApplied).toHaveBeenCalledWith("act-1", { output_version_id: "ver-1" });
+  });
+
+  it("warns before Tasks withdraws all reports for an offer and lets the owner cancel", async () => {
+    mount("offer-instagram-post", value => {
+      value.action.applied = true;
+      value.action.appliedOn = "2026-09-13T00:00:00.000Z";
+      value.versions = [versionRow({ id: "v2", version_no: 2, approval_state: "approved", campaign: "pilot" })];
+    });
+    const undo = () => fireEvent.click(pageButton(new RegExp(appliedCopy.retract, "i")));
+    undo();
+    expect(clientMocks.retractApplied).not.toHaveBeenCalled();
+    expect(screen.getByText("Withdraw all posting reports for this task, including earlier versions?")).toBeInTheDocument();
+    fireEvent.click(pageButton(/^Cancel$/));
+    expect(clientMocks.retractApplied).not.toHaveBeenCalled();
+    undo();
+    await act(async () => { fireEvent.click(pageButton(/^Withdraw reports$/)); });
+    expect(clientMocks.retractApplied).toHaveBeenCalledExactlyOnceWith("act-1");
   });
 
   it("shows the date and says nothing verified it, with a way back", () => {

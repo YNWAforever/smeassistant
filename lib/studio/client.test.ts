@@ -91,6 +91,11 @@ describe("campaign lookups", () => {
       expect(await readStudioCampaigns("workspace", conversation.id, [requestId])).toMatchObject({ ok: false, error: "invalid_response" })
     }
   })
+  it("accepts known field hints without accepting arbitrary provider text", async () => {
+    const row = { ...part, status: "needs_input", channel: "google", usagePending: false, inputHint: "booking_method" }
+    stubFetch(() => jsonResponse({ campaigns: [row] }))
+    expect((await readStudioCampaigns("workspace", conversation.id, [requestId])).ok).toBe(true)
+  })
   it("rejects incomplete posting targets before a versionless report can be offered", async () => {
     const version = { versionId: part.runId, versionNo: 2, body: "Draft", approval: "draft", warnings: [] }
     const row = { ...part, status: "ready", channel: "google", version, newerWork: false }
@@ -100,7 +105,8 @@ describe("campaign lookups", () => {
       stubFetch(() => jsonResponse({ campaigns: [{ ...row, ...extra }] }))
       expect((await readStudioCampaigns("workspace", conversation.id, [requestId])).ok).toBe(true)
     }
-    for (const extra of [{ posting: { ...posting, versionId: undefined } }, { posting: { ...posting, id: "" } },
+    for (const extra of [{ earlierReports: [posting] }, { earlierReports: [{ ...posting, status: "posted", versionId: null }] },
+      { posting: { ...posting, versionId: undefined } }, { posting: { ...posting, id: "" } },
       { posting: { ...posting, reportedByMe: "false" } }, { manualPosting: { ...target, versionNo: 0 } }]) {
       stubFetch(() => jsonResponse({ campaigns: [{ ...row, ...extra }] }))
       expect(await readStudioCampaigns("workspace", conversation.id, [requestId])).toMatchObject({ ok: false, error: "invalid_response" })

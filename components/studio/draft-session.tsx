@@ -4,8 +4,10 @@ import Link from "next/link"
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react"
 
 import type { PrototypeLocale } from "@/lib/copy"
+import type { MutationActor } from "@/lib/workspace/client"
+import { EXPECTED_ACTOR } from "@/lib/workspace/expected-actor"
 import { studioText } from "@/lib/studio/copy"
-import type { StudioCitationRef } from "@/lib/studio/types"
+import type { CampaignCommand, StudioCitationRef } from "@/lib/studio/types"
 
 type BriefEdits = Readonly<Record<string, string>>
 
@@ -18,7 +20,7 @@ export type StudioDraft = {
   refinement?: { requestId: string; versionId: string; versionNo: number; text: string }
   // Keep the recovery key in this member's chat even if they navigate away
   // before a response arrives. It never grants access to a version or brief.
-  campaignRequest?: { requestId: string; actionId: string; afterSeq: number; sourceKey?: string; refinement?: boolean }
+  campaignRequest?: { command: CampaignCommand; actionId: string; afterSeq: number; sourceKey?: string; refinement?: boolean }
 }
 
 export type DraftSlot = {
@@ -114,6 +116,14 @@ function createSession() {
 
 const DraftContext = createContext<ReturnType<typeof createSession> | null>(null)
 
+const ActorContext = createContext<MutationActor | undefined>(undefined)
+
+/** Standalone controls outside a signed-in workspace keep their original call shape. */
+export function useMutationActorArgs(): [actor?: MutationActor] {
+  const actor = useContext(ActorContext)
+  return actor ? [actor] : []
+}
+
 function confirmDeparture(session: ReturnType<typeof createSession> | null, locale: PrototypeLocale) {
   return !session?.dirty() || window.confirm(warnings[locale].leave)
 }
@@ -129,10 +139,44 @@ function historyEntry() {
   return { href: window.location.href, state: window.history.state, index: navigation?.currentEntry?.index }
 }
 
-export function StudioDraftProvider({ locale, workspaceSlug, children }: {
-  locale: PrototypeLocale; workspaceSlug: string; children: ReactNode
+export function StudioDraftProvider({ locale, workspaceSlug, userId, workspaceId, children }: {
+  locale: PrototypeLocale; workspaceSlug: string; userId?: string; workspaceId?: string; children: ReactNode
 }) {
   const [session] = useState(createSession)
+  const [revoked, setRevoked] = useState(false)
+  const revoke = useCallback(() => {
+    session.clear()
+    setRevoked(true)
+  }, [session])
+  useEffect(() => {
+    if (!workspaceId || !userId || revoked) return
+    const headers = { [EXPECTED_ACTOR]: userId }
+    const url = `/api/studio/conversations?workspaceId=${encodeURIComponent(workspaceId)}`
+    const controller = new AbortController()
+    let checking = false
+    async function revalidate() {
+      if (checking || document.visibilityState === "hidden") return
+      checking = true
+      try {
+        const response = await fetch(url, { method: "HEAD", cache: "no-store", credentials: "same-origin",
+          headers, signal: controller.signal })
+        if (!controller.signal.aborted && [401, 403, 404].includes(response.status)) revoke()
+      } catch {
+        // A network outage does not prove a change of account. Mutations
+        // still require the mounted member to match the authenticated actor.
+      } finally {
+        checking = false
+      }
+    }
+    window.addEventListener("focus", revalidate)
+    document.addEventListener("visibilitychange", revalidate)
+    return () => {
+      controller.abort()
+      window.removeEventListener("focus", revalidate)
+      document.removeEventListener("visibilitychange", revalidate)
+    }
+  }, [revoke, revoked, userId, workspaceId])
+
   // The shell renders again on App Router path/query changes. Remember each
   // committed entry, including chat changes made with replaceState.
   useLayoutEffect(() => {
@@ -183,7 +227,10 @@ export function StudioDraftProvider({ locale, workspaceSlug, children }: {
       document.removeEventListener("click", leaveWorkspace, true)
     }
   }, [locale, session, workspaceSlug])
-  return <DraftContext.Provider value={session}>{children}</DraftContext.Provider>
+  if (revoked) return <StudioUnavailable locale={locale} workspaceSlug={workspaceSlug} reload />
+  return <ActorContext.Provider value={userId ? { userId, revoke } : undefined}>
+    <DraftContext.Provider value={session}>{children}</DraftContext.Provider>
+  </ActorContext.Provider>
 }
 
 /** Standalone Studio surfaces use the same lifetime rules as the shell. */
@@ -215,7 +262,9 @@ export function useRevokeStudioReview() {
   return useContext(RevokeReview)
 }
 
-export function StudioUnavailable({ locale, workspaceSlug }: { locale: PrototypeLocale; workspaceSlug: string }) {
+export function StudioUnavailable({ locale, workspaceSlug, reload = false }: {
+  locale: PrototypeLocale; workspaceSlug: string; reload?: boolean
+}) {
   const session = useContext(DraftContext)
   const revoke = useRevokeStudioReview()
   useLayoutEffect(() => {
@@ -225,10 +274,12 @@ export function StudioUnavailable({ locale, workspaceSlug }: { locale: Prototype
     else session?.clear()
   }, [revoke, session])
   const t = studioText(locale)
+  const home = `/${locale}/owner/${workspaceSlug}`
   return (
     <section className="studio-main">
       <p role="alert">{t.errors.not_found}</p>
-      <Link href={`/${locale}/owner/${workspaceSlug}`}>{t.header.back}</Link>
+      {/* Client navigation would retain the revoked workspace layout. */}
+      {reload ? <a href={home}>{t.header.back}</a> : <Link href={home}>{t.header.back}</Link>}
     </section>
   )
 }

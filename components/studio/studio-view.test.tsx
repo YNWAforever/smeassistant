@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { RouterContext } from "next/dist/shared/lib/router-context.shared-runtime"
+import type { NextRouter } from "next/router"
 import Link from "next/link"
 import { StrictMode } from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
@@ -303,6 +305,7 @@ describe("Studio promotion entry", () => {
     const writes = fetchMock.mock.calls.filter(([, init]) => init.method === "POST")
     expect(writes.map(([url]) => url)).toEqual(["/api/studio/conversations", `/api/offers/${command.offerId}/promotions`, `/api/actions/${ACTION_ID}/run`])
     expect(bodyOf(writes[1][1])).toEqual({ channels: ["google"], conversationId: conversationA.id, expectedOfferRevision: 2 })
+    for (const [, init] of writes) expect(new Headers(init.headers).get("x-sme-expected-actor")).toBe("user-1")
     expect(bodyOf(writes[2][1])).toEqual({ campaign: submitted })
     expect(screen.queryByLabelText(/What should this promotion achieve/)).toBeNull()
     expect(window.location.search).toContain("chat=" + conversationA.id)
@@ -394,6 +397,99 @@ describe("Studio promotion entry", () => {
     expect(runs).toEqual([{ ...command, requestId: expect.not.stringMatching(requestId), baseVersionId: editId, refinement: "Shorter please" }])
     expect(composer()).toHaveValue("Unsent question")
     expect(fetchMock.mock.calls.filter(([, init]) => init.method === "POST").map(([url]) => url)).toEqual([`/api/actions/${ACTION_ID}/run`])
+  })
+
+  it("retries a lost pre-queue command only after explicit reconciliation with the same actor, action and request", async () => {
+    const runs: CampaignCommand[] = []
+    installFetch((url, init) => {
+      if (url.endsWith("/conversations")) return jsonResponse({ conversation: conversationA }, 201)
+      if (url.endsWith("/promotions")) return jsonResponse(created, 201)
+      if (url.endsWith("/run")) {
+        runs.push(bodyOf(init).campaign)
+        if (runs.length === 1) return Promise.reject(new TypeError("request lost"))
+        return jsonResponse({ runId, state: "succeeded", versionId: VERSION_ID })
+      }
+      const submitted = runs[0]
+      if (url.includes("/campaigns?")) return jsonResponse({ campaigns: [runs.length > 1
+        ? { ...ready, requestId: submitted.requestId, command: submitted }
+        : { requestId: submitted.requestId, status: "unavailable" }] })
+      return detail(runs.length > 1 ? [marker(submitted)] : [])
+    })
+    fillBrief()
+    const check = await screen.findByRole("button", { name: "Check status" })
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+    fireEvent.change(composer(), { target: { value: "A separate question" } })
+    fireEvent.click(check)
+    const retry = await screen.findByRole("button", { name: "Retry" })
+    expect(runs).toHaveLength(1)
+    await act(async () => { fireEvent.click(retry); fireEvent.click(retry) })
+    await screen.findByText(version.body)
+    expect(runs).toEqual([{ ...command, requestId: expect.any(String) }, runs[0]])
+    const writes = fetchMock.mock.calls.filter(([, init]) => init.method === "POST")
+    expect(writes.map(([url]) => url)).toEqual(["/api/studio/conversations", `/api/offers/${command.offerId}/promotions`,
+      `/api/actions/${ACTION_ID}/run`, `/api/actions/${ACTION_ID}/run`])
+    expect(composer()).toHaveValue("A separate question")
+    expect(button(t.composer.send)).toBeEnabled()
+  })
+
+  it("never enables resubmission on unavailable status without a successful history check", async () => {
+    let submitted!: CampaignCommand
+    let historyReads = 0
+    installFetch((url, init) => {
+      if (url.endsWith("/conversations")) return jsonResponse({ conversation: conversationA })
+      if (url.endsWith("/promotions")) return jsonResponse(created)
+      if (url.endsWith("/run")) {
+        submitted = bodyOf(init).campaign
+        return Promise.reject(new TypeError("connection lost"))
+      }
+      if (url.includes("/campaigns?")) return jsonResponse({ campaigns: [{ requestId: submitted.requestId, status: "unavailable" }] })
+      historyReads++
+      return jsonResponse({ error: "unavailable" }, 503)
+    })
+    fillBrief()
+    fireEvent.click(await screen.findByRole("button", { name: "Check status" }))
+    await screen.findByRole("button", { name: "Check status" })
+    expect(historyReads).toBe(2)
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/run"))).toHaveLength(1)
+  })
+
+  it("clears the mounted brief and ordinary draft when focus detects another account", async () => {
+    installFetch(() => new Response(null, { status: 403 }))
+    const router = { push, pathname: "/en/owner/kam-man-house/conversation", asPath: "/en/owner/kam-man-house/conversation" }
+    render(<RouterContext.Provider value={router as unknown as NextRouter}>
+      <StudioView {...baseProps({ campaignInputs })} />
+    </RouterContext.Provider>)
+    fireEvent.change(screen.getByLabelText(/What should this promotion achieve/), { target: { value: "Private goal" } })
+    fireEvent.change(composer(), { target: { value: "Private follow-up" } })
+    await act(async () => { window.dispatchEvent(new Event("focus")) })
+    expect(screen.queryByDisplayValue("Private goal")).toBeNull()
+    expect(screen.queryByDisplayValue("Private follow-up")).toBeNull()
+    expect(screen.getByRole("alert")).toHaveTextContent(t.errors.not_found)
+    const back = screen.getByRole("link", { name: t.header.back })
+    expect(back).toHaveAttribute("href", "/en/owner/kam-man-house")
+    // Observe whether the router already intercepted this click before we
+    // prevent jsdom itself from following the link.
+    let intercepted = false
+    window.addEventListener("click", event => {
+      intercepted = event.defaultPrevented
+      event.preventDefault()
+    }, { once: true })
+    fireEvent.click(back)
+    expect(intercepted).toBe(false)
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith("/api/studio/conversations?workspaceId=ws-1",
+      expect.objectContaining({ method: "HEAD", cache: "no-store" }))
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get("x-sme-expected-actor")).toBe("user-1")
+  })
+
+  it("pins chat creation, promotion and generation to the mounted member and clears a mismatched promotion", async () => {
+    installFetch(url => url.endsWith("/conversations") ? jsonResponse({ conversation: conversationA }) :
+      jsonResponse({ error: "actor_changed" }, 403))
+    fillBrief()
+    await act(async () => {})
+    expect(screen.queryByDisplayValue(" Lunch crowds ")).toBeNull()
+    expect(screen.getByRole("alert")).toHaveTextContent(t.errors.not_found)
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/api/studio/conversations", `/api/offers/${command.offerId}/promotions`])
   })
 
   it("a lost response recovers without another run even after a full page of intervening messages", async () => {

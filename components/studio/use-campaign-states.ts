@@ -32,7 +32,7 @@ export function useCampaignStates(
     if (marker) markers.set(marker.requestId, marker)
   }
   const ids = new Set(markers.keys())
-  if (submitted) ids.add(submitted.requestId)
+  if (submitted) ids.add(submitted.command.requestId)
   const requests = [...ids].join(",")
   const review = params?.get("review")
   const key = JSON.stringify([workspaceId, locationId, conversationId, writable, requests, revision, review, params?.get("version")])
@@ -87,7 +87,7 @@ export function useCampaignStates(
     if (!row || row.status === "unavailable") return row
     const marker = markers.get(requestId)
     if ((marker && (marker.actionId !== row.actionId || marker.runId !== row.runId)) ||
-        (submitted?.requestId === requestId && submitted.actionId !== row.actionId)) {
+        (submitted?.command.requestId === requestId && submitted.actionId !== row.actionId)) {
       return { requestId, status: "unavailable" }
     }
     return writable ? row : { ...row, command: undefined }
@@ -95,6 +95,7 @@ export function useCampaignStates(
 
   const states = [...ids].map(resolve)
   return {
+    missingRequest: submitted && current?.rows.get(submitted.command.requestId)?.status === "unavailable",
     markers, resolve, states, disconnected: current?.disconnected, unavailable: current?.unavailable,
     loading: !!requests && !current, refresh: () => refresh(value => value + 1),
   }

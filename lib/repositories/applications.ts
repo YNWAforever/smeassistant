@@ -58,7 +58,8 @@ export interface ApplicationRepository {
   assertApplied(row: ApplicationInsert, nowIso: string): Promise<AssertOutcome>;
   /**
    * Stamps EVERY live (non-retracted) owner_asserted row for this action —
-   * not just the newest — and reopens the action. "I did not apply this"
+   * not just the newest — and reopens the action if its open slot is free.
+   * "I did not apply this"
    * must leave no standing owner claim; leaving an older live row would let
    * strongestBasis keep returning 'owner_asserted' after the owner withdrew
    * it, which is the exact overclaiming this table exists to prevent.
@@ -225,6 +226,13 @@ export function applicationRepository(client?: Pick<Pool, 'query'> & Partial<Pic
     },
     async retract(workspaceId, actionId, actorId, nowIso) {
       return withTransaction(async (conn) => {
+        // Serialize with promotion creation, offer first. A separate statement
+        // below sees a successor that committed while this lock was waiting.
+        await conn.query(
+          `SELECT o.id FROM offers o JOIN actions a ON a.workspace_id=o.workspace_id AND a.offer_id=o.id
+           WHERE a.workspace_id=$1 AND a.id=$2 FOR UPDATE OF o`,
+          [workspaceId, actionId],
+        );
         // Retraction is task-wide. Authorize every affected campaign origin
         // before withdrawing any claim, serialized with reports and reminders.
         await conn.query('SELECT id FROM actions WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspaceId, actionId]);
@@ -246,12 +254,16 @@ export function applicationRepository(client?: Pick<Pool, 'query'> & Partial<Pic
           [workspaceId, actionId, actorId, nowIso],
         );
         if (!stamped.rows.length) return { retracted: 0 };
-        // in_progress, not the action's prior state: it is valid in the CHECK,
-        // it is honest (engaged, not done), and re-deriving the original state
-        // would reimplement the derivation rules in a second place.
+        // Keep the withdrawal even when another open action owns the slot.
+        // Match the partial unique index and legacy mixed-case offer keys.
         await conn.query(
-          `UPDATE actions SET action_state = 'in_progress', completed_at = NULL, updated_at = $3
-           WHERE id = $2 AND workspace_id = $1`,
+          `UPDATE actions a SET action_state = 'in_progress', completed_at = NULL, updated_at = $3
+           WHERE a.id = $2 AND a.workspace_id = $1 AND NOT EXISTS (
+             SELECT 1 FROM actions other WHERE other.id <> a.id
+               AND other.action_state NOT IN ('completed','dismissed','cancelled','expired')
+               AND (other.dedupe_key = a.dedupe_key OR
+                 (a.offer_id IS NOT NULL AND other.offer_id = a.offer_id AND other.template_key = a.template_key))
+           )`,
           [workspaceId, actionId, nowIso],
         );
         return { retracted: stamped.rows.length };

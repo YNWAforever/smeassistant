@@ -74,8 +74,8 @@ export function useCampaignConversation(options: Options) {
   }
   const blocked = notice === "paused" || notice === "unconfigured" ? notice :
     inputs?.aiStatus !== "ready" ? inputs?.aiStatus : undefined
-  const stored = submitted && status.resolve(submitted.requestId)
-  const inHistory = submitted && status.markers.has(submitted.requestId)
+  const stored = submitted && status.resolve(submitted.command.requestId)
+  const inHistory = submitted && status.markers.has(submitted.command.requestId)
 
   // Only acknowledge the exact request that was sent. Other brief edits,
   // ordinary composer text and selected evidence belong to separate turns.
@@ -163,6 +163,8 @@ export function useCampaignConversation(options: Options) {
 
   const stale = existing && existing.latest.offerRevision !== existing.campaign.expectedOfferRevision
   const detached = submitted && !inHistory
+  const retryMissing = detached && flow.checked === submitted && status.missingRequest &&
+    !checkTargets.has(submitted.actionId) && !pending && !unavailable && !status.disconnected
   const disconnected = status.disconnected || selector.disconnected || (detached && stored?.status === "unavailable")
   const check = <div className="studio-campaign-buttons"><Button variant="outline" size="sm" disabled={options.readDisabled}
     onClick={selector.disconnected ? selector.retry : flow.check}>{t.check}</Button></div>
@@ -172,6 +174,15 @@ export function useCampaignConversation(options: Options) {
       {busy?.kind === "pending" && !inHistory && <CampaignPrompt author={studioText(locale).message.you} prompt={busy.prompt} />}
       <CampaignReply locale={locale}><p role="status">{t[busy?.kind ?? "checking"]}</p></CampaignReply>
     </>
+  ) : retryMissing ? (
+    <CampaignReply locale={locale}>
+      <p role="status">{t.notReceived}</p>
+      <p className="studio-campaign-note">{t.cost}</p>
+      <div className="studio-campaign-buttons">
+        <Button size="sm" disabled={options.disabled} onClick={flow.retry}>{t.retry}</Button>
+        <Button size="sm" variant="outline" disabled={options.readDisabled} onClick={flow.check}>{t.check}</Button>
+      </div>
+    </CampaignReply>
   ) : disconnected ? (
     <CampaignReply locale={locale}>
       <p role="status">{t.disconnected}</p>
