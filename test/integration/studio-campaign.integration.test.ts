@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { applyMigrations } from "../../scripts/neon/migrations";
 import { startNeonDatabaseFixture, type NeonDatabaseFixture } from "./neon-database";
 import { withTransaction } from "../../lib/db/transaction";
+import { reservePreviewAttempt } from "../../lib/budgets/preview-ai";
 import { actionRunRepository, artifactRepository, type QueueActionRunInput } from "../../lib/repositories/artifacts";
 import { actionMutationRepository } from "../../lib/repositories/action-mutations";
 import { studioRepository } from "../../lib/repositories/studio";
@@ -42,6 +43,20 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
   afterAll(async () => {
     await Promise.allSettled([owner?.end(), runtime?.end()]);
     fixture?.stop();
+  });
+
+  it("atomically limits the entire protected preview across concurrent calls, age and restarts", async () => {
+    const id = randomUUID();
+    const reserve = () => reservePreviewAttempt(runtime, id);
+    const decisions = await Promise.all(Array.from({ length: 24 }, reserve));
+    expect(decisions.filter(Boolean)).toHaveLength(20);
+    const key = "studio-preview-ai:" + id;
+    const aged = await runtime.query(
+      "UPDATE rate_limit_buckets SET window_started_at=now()-interval '2 days' WHERE bucket_key=$1 RETURNING request_count, expires_at > now()+interval '1 year' AS retained", [key],
+    );
+    expect(aged.rows).toEqual([{ request_count: 20, retained: true }]);
+    expect(await reserve()).toBe(false);
+    expect(await reservePreviewAttempt(runtime, randomUUID())).toBe(true);
   });
 
   async function example(atShop = false) {
