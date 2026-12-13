@@ -39,7 +39,12 @@ jobs:
       - name: Install Playwright browser
         run: pnpm exec playwright install --with-deps chromium
       - name: Required enabled Kinnso journey
-        run: pnpm exec playwright test --config playwright.acceptance.config.ts e2e/acceptance/conversation-studio.spec.ts e2e/acceptance/contextual-assistant.spec.ts --forbid-only --reporter=line,json
+        run: >-
+          pnpm exec playwright test --config playwright.acceptance.config.ts
+          e2e/acceptance/conversation-studio.spec.ts
+          e2e/acceptance/contextual-assistant.spec.ts
+          e2e/acceptance/studio-campaign.spec.ts
+          --forbid-only --reporter=line,json
         env:
           PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/kinnso-results.json
       - name: Reject skipped Kinnso coverage

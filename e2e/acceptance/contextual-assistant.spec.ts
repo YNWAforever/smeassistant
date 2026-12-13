@@ -36,7 +36,7 @@ test("owner surfaces expose only allowlisted Kinnso links, never the old assista
   await page.locator('.home-v2-ask a[href*="ask=plan_week"]').click();
   await expect(editor).toHaveValue(week.message);
   await expect(page).toHaveURL(/location=primary/);
-  await page.locator(".studio-starters").getByRole("button", { name: week.label }).click();
+  await page.locator(".studio-starters").getByRole("button", { name: week.label, exact: true }).click();
   await expect(editor).toHaveValue(week.message);
   page.once("dialog", dialog => dialog.accept());
   await page.reload();
