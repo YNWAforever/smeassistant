@@ -714,6 +714,60 @@ test.describe("Owner Studio guided promotion", () => {
     }
   });
 
+  test("HK · Primary · first Copy starts during the gesture and waits for the authorized text", async ({ page, environment }) => {
+    const { merchant, lunch, review, versionId } = await firstDraft(page, environment);
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: environment.app });
+    await review.click();
+    const panel = page.getByRole("dialog");
+    await panel.getByRole("button", { name: "Approve version 1", exact: true }).click();
+    const copy = panel.getByRole("button", { name: "Copy", exact: true });
+    await expect(copy).toBeEnabled();
+    await page.evaluate(async () => {
+      await navigator.clipboard.writeText("previous value");
+      // Model a browser that only accepts writes inside the original gesture.
+      const clipboard = navigator.clipboard;
+      const write = clipboard.write.bind(clipboard);
+      let clicking = false;
+      document.addEventListener("click", () => { clicking = true; }, true);
+      window.addEventListener("click", () => { clicking = false; });
+      clipboard.write = items => clicking ? write(items) : Promise.reject(new Error("loss of gesture"));
+      clipboard.writeText = async () => { throw new Error("plain writes unavailable"); };
+      document.execCommand = () => true; // No actual copy event.
+    });
+    const path = `/api/versions/${versionId}/export`;
+    let requests = 0;
+    await page.route("**" + path, async route => {
+      requests++;
+      // Complete the real export after the click handler has returned.
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      await route.fulfill({ response });
+    });
+    const reminder = page.waitForResponse(r => r.url().endsWith("/copy-follow-up"));
+    await copy.click();
+    await expect(panel).toContainText("Text copied. One delivery counted.");
+    expect((await reminder).status()).toBe(200);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(lunch.body);
+    expect(requests).toBe(1);
+    expect(sql(environment.db, `SELECT count(*) FROM deliveries WHERE workspace_id='${merchant.workspaceId}'`)).toBe("1");
+  });
+
+  test("HK · Primary · an empty legacy copy cannot report success", async ({ page, environment }) => {
+    const { merchant, review } = await firstDraft(page, environment);
+    await review.click();
+    const panel = page.getByRole("dialog");
+    await panel.getByRole("button", { name: "Approve version 1", exact: true }).click();
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", { value: undefined });
+      document.execCommand = () => true;
+    });
+    await panel.getByRole("button", { name: "Copy", exact: true }).click();
+    await expect(panel).toContainText("Copy failed. Try again or download the text. One delivery counted.");
+    expect(sql(environment.db, `SELECT count(*) FROM audit_events WHERE workspace_id='${merchant.workspaceId}'
+      AND event='action.copy_follow_up_recorded'`)).toBe("0");
+    await expect(panel.locator("textarea[readonly][tabindex='-1']")).toHaveCount(0);
+  });
+
   test("HK · Primary · owner can recover a truncated export receipt, but cannot recopy after the offer changes", async ({ page, environment }) => {
     const { merchant, lunch, review, versionId } = await firstDraft(page, environment);
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: environment.app });
