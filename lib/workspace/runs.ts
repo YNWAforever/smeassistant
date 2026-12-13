@@ -646,6 +646,7 @@ async function executeActionRun(db: ArtifactRepository, input: RunAgentInput): P
       try {
         const options = {
           ...TASK_RUN_LLM_OPTIONS,
+          ...(campaign && { directDraft: true }),
           timeoutMs: Math.min(TASK_RUN_LLM_OPTIONS.timeoutMs, remaining),
           // One conversation per run: both attempts share the provider session.
           sessionId: String(runId),

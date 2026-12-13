@@ -650,6 +650,13 @@ describe("promotion_copy (P4.1)", () => {
     expect(AGENTS.promotion_copy.acceptance(ctxFor("offer-google-post", "en"), { ...base, body })).not.toContain("too_many_hashtags");
   });
 
+  it("allows an emoji on the exact Google post boundary", () => {
+    const ctx = ctxFor("offer-google-post", "zh-HK");
+    const body = "餐".repeat(1499) + "😋";
+    expect(AGENTS.promotion_copy.acceptance(ctx, { ...base, body })).not.toContain("body_over_1500_chars");
+    expect(AGENTS.promotion_copy.acceptance(ctx, { ...base, body: body + "😋" })).toContain("body_over_1500_chars");
+  });
+
   it("limits body length per channel", () => {
     const filler = " HK$1,280 until 2026-10-19";
     expect(AGENTS.promotion_copy.acceptance(ctxFor("offer-instagram-post", "en"), { ...base, body: "x".repeat(2501) + filler })).toContain("body_over_2500_chars");

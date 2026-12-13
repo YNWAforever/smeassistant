@@ -78,7 +78,7 @@ export function DraftEditorCard({ ed }: { ed: ActionEditor }) {
     <Label className={ed.campaignReview ? "sr-only" : undefined} htmlFor="draft-content">{social ? ac.editor.caption : ac.editor.draft}</Label>
     <Textarea id="draft-content" value={content} onChange={(event) => setContent(event.target.value)}
       readOnly={!editing} rows={social ? 8 : 7} disabled={editing && !canEdit} placeholder={selectedVersion ? undefined : ac.editor.placeholder} />
-    <div className="field-helper-row"><span>{content.length} {ac.editor.characters}</span><span>{selectedVersion ? formatDateTime(selectedVersion.created_at, locale, timezone) : ""}</span></div>
+    <div className="field-helper-row"><span>{Array.from(content).length} {ac.editor.characters}</span><span>{selectedVersion ? formatDateTime(selectedVersion.created_at, locale, timezone) : ""}</span></div>
   </div>
   if (ed.campaignReview && selectedVersion) {
     const review = campaignReviewCopy[locale]

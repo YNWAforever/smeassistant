@@ -674,6 +674,19 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     expect((await runtime.query("SELECT workspace_id FROM brand_profiles WHERE workspace_id=$1", [workspaceId])).rows).toEqual([]);
   });
 
+  it("recovers an empty completion from the audit reason before and after a successful retry", async () => {
+    const { workspaceId, campaign, chat, request, submit } = await scenario();
+    const runId = await runs.queue(request);
+    await runs.start({ runId, actorId, locale: "zh-HK" });
+    await runs.finish({ runId, actorId, locale: "zh-HK", offerRevision: campaign.expectedOfferRevision, output: null, error: "AI 草稿生成暫時未能使用",
+      reason: "no_model_output", usage: { inputTokens: 1392, outputTokens: 6000 }, costUsd: 0.005078, finishedAt: new Date() });
+    const read = async () => (await readCampaignStates({ workspaceId, locationId: null, conversationId: chat.id },
+      actorId, [campaign.requestId], runtime))[0];
+    expect(await read()).toMatchObject({ status: "failed", inputHint: "no_model_output", retryable: true });
+    expect(await submit({ requestId: randomUUID() })).toMatchObject({ state: "succeeded", versionNo: 1 });
+    expect(await read()).toMatchObject({ status: "changed", inputHint: "no_model_output", canStartBrief: false });
+  });
+
   it("recovers a specific offer issue without saving rejected text", async () => {
     const { submit, llm, workspaceId, campaign, chat } = await scenario();
     llm.mockResolvedValueOnce({ text: JSON.stringify({ title: "Lunch", body: "Rejected wording HK$199" }), usage: { inputTokens: 8, outputTokens: 2 } });
