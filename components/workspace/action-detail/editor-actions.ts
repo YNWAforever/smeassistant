@@ -12,6 +12,7 @@ import { runErrorLabel } from "@/lib/assistant/draft-failure"
 import { isOfferStaleCode } from "@/lib/workspace/offer-format"
 import { buildExportText } from "@/lib/workspace/format"
 import { ownerInputPatch } from "@/components/workspace/action-detail/helpers"
+import { campaignReviewCopy } from "./campaign-copy"
 import type { EditorState } from "@/components/workspace/action-detail/use-action-editor"
 
 /**
@@ -26,11 +27,21 @@ export function createEditorActions(state: EditorState) {
     reviewEvidence, router, saveBeforeGenerationMessage, scanInputCopy, selectedReviews, selectedVersion,
     setAllowanceBlocked, setAltText, setBusy, setComment, setComparing, setConflict, setContent, setFactsNeeded,
     setLastRunError, setNeedsRunReconciliation, setOfferRefusal, setPendingSelect, setSaveFailed, setSelectedReviews,
-    setVersionId, versionId, versionName, versions
+    setVersionId, versionId, versionName, versions, campaignReview, reviewActions
   } = state
 
   /** Shows why a request failed and returns the owner-facing text, or null when nothing needs keeping on the page. */
   function failureToast<T>(result: Extract<ClientResult<T>, { ok: false }>): string | null {
+    if (campaignReview && [401, 403, 404].includes(result.status)) {
+      reviewActions?.onRevoked?.()
+      router.refresh()
+      return null
+    }
+    if (result.status === 409 && result.error === "offer_conflict") {
+      if (campaignReview) state.setOfferConflict(true)
+      else toast.error(campaignReviewCopy[locale].conflict)
+      return null
+    }
     // P3.5a: named before the generic 429, which means "too many requests".
     const budgetRefusal = aiBudgetRefusal(locale, result.status, result.error)
     // P4.1: approve/export refuse a draft whose offer changed, ended or was archived. Plain copy, never the code.
@@ -237,13 +248,18 @@ export function createEditorActions(state: EditorState) {
 
   async function saveDraft() {
     if (!canEdit || mutationPending.current) return
+    if (campaignReview && (!selectedVersion || !state.isLatest || state.offerStale)) return
     if (conflict) { toast.error(ac.toasts.conflict); return }
     if (!dirty) { toast.message(ac.toasts.nothingToSave); return }
     if (!content.trim()) { toast.error(ac.toasts.emptyVersion); return }
     mutationPending.current = true
     setBusy("save")
     setSaveFailed(false)
-    const result = await saveVersion(action.id, { body: content, alt_text: altText || undefined, base_version_id: selectedVersion?.id ?? null })
+    const result = await saveVersion(action.id, {
+      body: content, base_version_id: selectedVersion?.id ?? null,
+      ...(!campaignReview && { alt_text: altText || undefined }),
+    })
+    if (campaignReview && !state.reviewActive.current) return
     mutationPending.current = false
     setBusy(null)
     if (!result.ok) {
@@ -253,7 +269,8 @@ export function createEditorActions(state: EditorState) {
     }
     setPendingSelect(result.data.versionId)
     toast.success(fill(ac.toasts.savedAs, { n: result.data.versionNo }))
-    router.refresh()
+    if (campaignReview && reviewActions) reviewActions.onSaved(result.data.versionId)
+    else router.refresh()
   }
 
   /**
@@ -313,10 +330,14 @@ export function createEditorActions(state: EditorState) {
     mutationPending.current = true
     setBusy("approve")
     const result = await approveVersion(selectedVersion.id, comment.trim() || undefined)
+    if (campaignReview && !state.reviewActive.current) return
     mutationPending.current = false
     setBusy(null)
     if (!result.ok) {
-      if (result.error === "version_closed") toast.error(ac.toasts.versionClosed)
+      if (result.error === "version_closed") {
+        toast.error(ac.toasts.versionClosed)
+        if (campaignReview) { setConflict(true); router.refresh() }
+      }
       else failureToast(result)
       return
     }
@@ -341,12 +362,52 @@ export function createEditorActions(state: EditorState) {
     if (!canDeliver || !selectedVersion) { toast.error(ac.toasts.onlyApproved); return }
     mutationPending.current = true
     setBusy(mode)
+    if (campaignReview) state.setCampaignReceipt(null)
     const result = await exportVersion(selectedVersion.id, mode)
+    // Access or the selected review may have changed during the server read.
+    if (campaignReview && !state.reviewActive.current) return
+    if (result.ok && campaignReview) {
+      // The server receipt is authoritative even if the device refuses access.
+      // Keep both controls locked through the device operation and reminder.
+      const t = campaignReviewCopy[locale]
+      const { counted, usage } = result.data
+      const total = usage.allowance === null ? usage.approved_deliveries : `${usage.approved_deliveries} / ${usage.allowance}`
+      const receipt = `${counted ? t.counted : t.repeat} ${t.usage} ${total}`
+      let initiated = false
+      try {
+        if (mode === "copy") initiated = await copyToClipboard(selectedVersion.body)
+        else {
+          downloadText(`${action.templateKey}-v${selectedVersion.version_no}.txt`, selectedVersion.body)
+          initiated = true
+        }
+      } catch {
+        // A browser can reject the blob or the synthetic download click.
+      }
+      if (!state.reviewActive.current) return
+      const outcome = initiated ? (mode === "copy" ? t.copied : t.started) : (mode === "copy" ? t.copyFailed : t.downloadFailed)
+      state.setCampaignReceipt(`${outcome} ${receipt}`)
+      if (initiated) {
+        const reminder = await recordCopyFollowUp(action.id, { versionId: selectedVersion.id, decision: "pending", mode, locale })
+        if (!state.reviewActive.current) return
+        if (!reminder.ok) {
+          if ([401, 403, 404].includes(reminder.status)) reviewActions?.onRevoked?.()
+          else state.setCampaignReceipt(`${outcome} ${receipt} · ${t.reminderFailed}`)
+        }
+      }
+      setAllowanceBlocked(null)
+      mutationPending.current = false
+      setBusy(null)
+      router.refresh()
+      return
+    }
     mutationPending.current = false
     setBusy(null)
     if (!result.ok) {
       if (result.error === "allowance_exceeded") { setAllowanceBlocked({ approvedDeliveries: null, allowance: null }); return }
-      if (result.error === "not_approved") toast.error(ac.toasts.notApproved)
+      if (result.error === "not_approved") {
+        toast.error(ac.toasts.notApproved)
+        if (campaignReview) { setConflict(true); router.refresh() }
+      }
       else failureToast(result)
       return
     }

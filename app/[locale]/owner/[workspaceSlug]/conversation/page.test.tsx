@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   messages: vi.fn(),
   offers: vi.fn(),
   states: vi.fn(),
+  review: vi.fn(),
   briefing: vi.fn(),
   notFound: vi.fn(() => {
     throw new Error("not_found");
@@ -16,6 +17,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock("next/navigation", () => ({ notFound: mocks.notFound, redirect: () => { throw new Error("unexpected_redirect"); } }));
 vi.mock("@/lib/workspace/page-context", () => ({ loadOwnerPage: mocks.load, ownerPageMetadata: vi.fn() }));
 vi.mock("@/components/studio/studio-view", () => ({ StudioView: () => null }));
+vi.mock("@/components/studio/campaign-review", () => ({ CampaignReview: () => null }));
+vi.mock("@/lib/workspace/action-detail-props", () => ({ loadCampaignReview: mocks.review }));
 vi.mock("@/lib/repositories/studio", async (original) => ({
   ...(await original<typeof import("@/lib/repositories/studio")>()),
   studioRepository: () => ({ listConversations: mocks.list, getConversation: mocks.get, listMessages: mocks.messages }),
@@ -86,6 +89,50 @@ const marker = {
   runId: "bbbbbbbb-2222-4222-8222-222222222222", requestId: "cccccccc-3333-4333-8333-333333333333",
 };
 const turn = { conversation_id: chat.id, role: "user", parts: [marker], content: "Promotion" };
+const reviewLink = { location: a.slug, chat: chat.id, review: marker.requestId, version: "dddddddd-4444-4444-8444-444444444444" };
+
+it("opens exactly v2 beside the originating chat at its authorized shop", async () => {
+  pilot();
+  mocks.get.mockResolvedValue(chat);
+  const review = { initialVersionId: reviewLink.version };
+  mocks.review.mockResolvedValueOnce(review);
+  const view = await open(reviewLink);
+  expect(mocks.review).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ locationSlug: b.slug }), {
+    conversationId: chat.id, requestId: marker.requestId, versionId: reviewLink.version,
+  });
+  const [studio, panel] = view.props.children;
+  expect(studio.props).toMatchObject({ activeConversationId: chat.id, locationSlug: b.slug });
+  expect(panel.props).toMatchObject({ conversationId: chat.id, requestId: marker.requestId, locationSlug: b.slug, review });
+});
+
+it("never resolves a review from a default chat, a missing version, an action override or a non-writable chat", async () => {
+  pilot();
+  mocks.get.mockResolvedValue(chat);
+  await open({ chat: chat.id });
+  for (const extra of [{ chat: undefined }, { new: "1" }, { version: undefined }, { version: "bad" },
+    { action: marker.actionId }, { actionId: marker.actionId }, { review: "bad" }]) {
+    await open({ ...reviewLink, ...extra });
+  }
+  for (const key of ["review", "version"]) {
+    await Page({ ...props, searchParams: Promise.resolve({ ...reviewLink, [key]: [marker.requestId, chat.id] }) });
+  }
+  mocks.get.mockResolvedValueOnce({ ...chat, access_role: "viewer" });
+  await open(reviewLink);
+  vi.stubEnv("STUDIO_CAMPAIGN_ENABLED", "false");
+  await open(reviewLink);
+  expect(mocks.review).not.toHaveBeenCalled();
+});
+
+it("keeps the explicit chat with no fallback editor when the request is no longer reviewable", async () => {
+  pilot();
+  mocks.get.mockResolvedValue({ ...chat, location_id: null });
+  mocks.review.mockResolvedValueOnce(null);
+  const view = await open(reviewLink);
+  expect(mocks.review).toHaveBeenCalledWith(expect.objectContaining({ locationSlug: "all" }), expect.anything());
+  const [studio, panel] = view.props.children;
+  expect(studio.props.activeConversationId).toBe(chat.id);
+  expect(panel.props.review).toBeNull();
+});
 function pilot() {
   vi.stubEnv("OFFER_PROMOTIONS_ENABLED", "true");
   vi.stubEnv("STUDIO_CAMPAIGN_ENABLED", "true");

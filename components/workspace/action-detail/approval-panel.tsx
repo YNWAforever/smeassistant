@@ -13,6 +13,7 @@ import { resolveText } from "@/lib/domain"
 import { formatDateTime, priorityLabel } from "@/lib/workspace/format"
 import { copy } from "@/lib/copy"
 import { editorStep } from "./owner-steps"
+import { campaignReviewCopy } from "./campaign-copy"
 import type { ActionEditor } from "./use-action-editor"
 
 /** Both page and sticky controls open this single exact-version confirmation. */
@@ -37,6 +38,7 @@ export function StepPrimary({ ed }: { ed: ActionEditor }) {
 }
 
 export function ApprovalPanel({ ed }: { ed: ActionEditor }) {
+  if (ed.campaignReview) return <CampaignApproval ed={ed} />
   const { ac, canApprove, dirty, selectedVersion, setEditingVersionId, publishPanel, instagramPublishPanel, locale, allowanceBlocked, base } = ed
   const step = editorStep(ed)
   if (ed.checklistSteps || step === 0) return null
@@ -59,6 +61,40 @@ export function ApprovalPanel({ ed }: { ed: ActionEditor }) {
       <PublishControls ed={ed} />
     </>}
   </SectionCard></div>
+}
+
+/** The Studio sheet is already a focus-trapped dialog. Make the version
+ * decision here, without opening a second portal outside the sheet. */
+function CampaignApproval({ ed }: { ed: ActionEditor }) {
+  const { ac, selectedVersion, dirty, isLatest, canEdit, canDeliver, locale, campaignReceipt } = ed
+  if (!selectedVersion || ed.offerStale || ed.conflict) return null
+  const t = campaignReviewCopy[locale]
+  const editing = ed.editingVersionId === selectedVersion.id
+  const approved = ed.isApprovedCurrent
+  if (!isLatest && !approved) return null
+  return <div className="approval-panel">
+    {editing ? <div className="draft-editor-actions">
+      <Button disabled={!dirty || !canEdit || !ed.content.trim()} onClick={() => void ed.saveDraft()}>
+        {ed.busy === "save" && <LoaderCircle className="animate-spin" />}{ac.editor.saveManual}
+      </Button>
+      <Button variant="ghost" disabled={dirty || !canEdit} onClick={() => ed.setEditingVersionId(null)}>{ac.approval.cancel}</Button>
+    </div> : <>
+      {ed.allowanceBlocked && <div role="alert"><strong>{ac.delivery.allowanceTitle}</strong><p>{ac.delivery.allowanceBody}</p></div>}
+      {campaignReceipt && <p role="status">{campaignReceipt}</p>}
+      {!approved && <p>{t.review}</p>}
+      <div className="draft-editor-actions">
+        {approved ? <>
+          <Button disabled={!canDeliver} onClick={() => void ed.deliver("copy")}><Copy />{t.copy}</Button>
+          <Button variant="outline" disabled={!canDeliver} onClick={() => void ed.deliver("export")}><Download />{t.download}</Button>
+        </> : <Button disabled={!ed.canApproveCurrent} onClick={() => void ed.approveDraft()}>
+          {fill(t.approve, { n: selectedVersion.version_no })}
+        </Button>}
+        {isLatest && <Button variant="ghost" disabled={!canEdit} onClick={() => ed.setEditingVersionId(selectedVersion.id)}>
+          {t.edit}
+        </Button>}
+      </div>
+    </>}
+  </div>
 }
 
 /** File output and the less common refusal remain available behind Why. */

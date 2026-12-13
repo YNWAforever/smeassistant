@@ -28,6 +28,14 @@ export interface ActionDetailClientProps {
   offersEnabled?: boolean
   /** The exact version a `?version=` link names. An unavailable version fails closed. */
   initialVersionId?: string | null
+  /** Studio exposes one authorized body. History contains no other draft text. */
+  campaignReview?: boolean
+  campaignHistory?: Pick<ActionDetail["versions"][number], "id" | "version_no" | "origin" | "approval_state" | "created_at">[]
+  reviewActions?: {
+    onSaved: (versionId: string) => void
+    onDirtyChange?: (dirty: boolean) => void
+    onRevoked?: () => void
+  }
   /** P4.6: the Google publish card's data (review-response only); null hides it. The server stays the authority. */
   publishPanel?: PublishPanel | null
   /** P20.2c: the Instagram publish card's data (feed-post templates only); null hides it. The server stays the authority. */
@@ -46,6 +54,7 @@ export interface ActionDetailClientProps {
 
 export interface OfferCardData {
   title: string
+  terms?: string
   priceText: string | null
   validFrom: string
   validUntil: string

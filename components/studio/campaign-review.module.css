@@ -1,0 +1,65 @@
+.backdrop {
+  position: fixed;
+  z-index: 65;
+  inset: var(--review-top, 0) 0 auto;
+  height: var(--review-height, 100dvh);
+  display: flex;
+  justify-content: flex-end;
+  background: rgb(0 0 0 / 35%);
+  overscroll-behavior: contain;
+}
+
+.sheet {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 40rem);
+  min-width: 0;
+  background: var(--paper);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  box-shadow: -8px 0 36px rgb(0 0 0 / 12%);
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: max(8px, env(safe-area-inset-top)) 12px 8px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.bar h2 { margin: 0 auto 0 0; font-size: 1rem; font-weight: 650; }
+.bar button { width: 44px; height: 44px; }
+.sheet :global(.action-detail-page) {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 clamp(12px, 3vw, 24px) env(safe-area-inset-bottom);
+  scroll-padding-block: 1rem 5rem;
+}
+.sheet :global(.draft-editor-card) { border: 0; padding: 18px 0 0; box-shadow: none; }
+.sheet :global(.brand-check-panel) { margin: 14px 0; }
+.sheet :global(.brand-check-panel) a { display: inline-block; margin-top: 10px; font-size: .875rem; text-decoration: underline; }
+.sheet :global(.asset-meta) { grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); margin-top: 8px; }
+.sheet textarea {
+  font-size: 16px;
+  line-height: 1.55;
+  min-height: 7rem;
+  max-height: clamp(8rem, calc(var(--review-height, 100dvh) * .5), 24rem);
+  overflow-y: auto;
+}
+.sheet :global(.owner-disclosure) { margin-block: 12px; }
+.sheet :global(.approval-panel) {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding: 12px 0 max(12px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+  background: var(--paper);
+}
+.sheet :global(.approval-panel) p { margin: 0; font-size: .875rem; }
+.sheet :global(.draft-editor-actions) { margin: 0; flex-flow: row wrap; justify-content: flex-start; }
+.sheet :global(.draft-editor-actions) button { width: auto; min-height: 44px; }
+@media (max-height: 420px) {
+  .sheet :global(.approval-panel) { position: static; }
+}

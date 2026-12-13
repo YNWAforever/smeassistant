@@ -7,7 +7,7 @@ export function ActionDetailPanel(props: ActionDetailViewProps) {
   return (
     <>
       <LazyActionDetailClient {...props} embedded />
-      <ActionProgress versions={props.detail.versions} locale={props.locale} showFlow={false} />
+      {!props.campaignReview && <ActionProgress versions={props.detail.versions} locale={props.locale} showFlow={false} />}
     </>
   )
 }

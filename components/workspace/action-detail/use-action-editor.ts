@@ -1,5 +1,5 @@
 import { useRouter } from "next/navigation"
-import { useRef, useState, useSyncExternalStore } from "react"
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { toast } from "sonner"
 
 import { copy } from "@/lib/copy"
@@ -25,7 +25,7 @@ type SavedAnswer = { key: string; question: string; value: string; factKey: stri
  * Versions arrive from the server; the editor re-points itself after a refresh
  * without losing unsaved local text (see the render-phase adjustments below).
  */
-function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, inScope, location, detail, auditRows, locations, approvedAssets, offer = null, latestVersionOfferRevision = null, offersEnabled = false, initialVersionId = null, publishPanel = null, instagramPublishPanel = null, ownerCheck = EMPTY_OWNER_CHECK, ownerCheckIdentity, embedded = false, studioHref = null }: ActionDetailClientProps) {
+function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, inScope, location, detail, auditRows, locations, approvedAssets, offer = null, latestVersionOfferRevision = null, offersEnabled = false, initialVersionId = null, publishPanel = null, instagramPublishPanel = null, ownerCheck = EMPTY_OWNER_CHECK, ownerCheckIdentity, embedded = false, studioHref = null, campaignReview = false, campaignHistory, reviewActions }: ActionDetailClientProps) {
   const ac = copy[locale].action
   const router = useRouter()
   const base = `/${locale}/owner/${workspaceSlug}`
@@ -97,6 +97,11 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
   const [comment, setComment] = useState("")
   const [busy, setBusy] = useState<Busy>(null)
   const mutationPending = useRef(false)
+  const reviewActive = useRef(false)
+  useLayoutEffect(() => {
+    reviewActive.current = campaignReview
+    return () => { reviewActive.current = false }
+  }, [campaignReview])
   const [conflict, setConflict] = useState(false)
   const [comparing, setComparing] = useState(false)
   const [saveFailed, setSaveFailed] = useState(false)
@@ -107,6 +112,8 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
   const [localRunReconciliation, setNeedsRunReconciliation] = useState(false)
   // A 409 from approve/export names the reason the moment it happens; the derived reason below catches it on load.
   const [offerRefusal, setOfferRefusal] = useState<OfferStaleKind | null>(null)
+  const [offerConflict, setOfferConflict] = useState(false)
+  const [campaignReceipt, setCampaignReceipt] = useState<string | null>(null)
   const [pendingSelect, setPendingSelect] = useState<string | null>(null)
   // Seeded from the server-resolved effective selection, so the boxes always
   // match what the next draft will actually use.
@@ -144,6 +151,10 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
   // initialization" when `?version=` changed on the mounted page.
   const selectedVersion: VersionRow | null = versions.find((item) => item.id === versionId) ?? null
   const dirty = selectedVersion ? content !== selectedVersion.body || altText !== (selectedVersion.alt_text ?? "") : content.trim().length > 0
+  useLayoutEffect(() => {
+    reviewActions?.onDirtyChange?.(dirty && !pendingSelect)
+    return () => reviewActions?.onDirtyChange?.(false)
+  }, [dirty, pendingSelect, reviewActions])
 
   // A "Continue here" link to another version of this same action only changes `?version=`; the App
   // Router keeps this component mounted, so the prop changing is the signal. Same path as a manual
@@ -195,15 +206,17 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
   const canApprove = canEdit && selectedVersion !== null
   const isApprovedCurrent = approval === "approved" && !dirty
   // While the stale-offer banner shows, the server refuses approve and export; the controls say so too.
-  const canApproveCurrent = canApprove && !dirty && !conflict && selectedVersion?.id === versions[0]?.id && approval !== "rejected" && approval !== "superseded" && approval !== "approved" && offerStale === null
+  const latest = (campaignReview ? campaignHistory?.[0] : undefined) ?? versions[0]
+  const isLatest = selectedVersion?.id === latest?.id
+  const canApproveCurrent = canApprove && !dirty && !conflict && isLatest && !offerConflict && approval !== "rejected" && approval !== "superseded" && approval !== "approved" && offerStale === null
   const canDeliver = isApprovedCurrent && canApprove && offerStale === null
   const latestRun = runs[0]
   const needsRunReconciliation = localRunReconciliation || Boolean(latestRun?.usage_pending)
   const runStateKey = latestRun?.state
   // R3: the offer is bound by the action's offer_id column, so the owner is never asked for it.
   const neededKeys = (factsNeeded ?? (action.actionState === "needs_input" ? action.missingInputs : [])).filter((key) => key !== "offer_id")
-  const showInputForm = neededKeys.length > 0 && effectiveRole !== "viewer" && inScope
-  const canGenerate = canEdit && !dirty && !needsRunReconciliation && agentBacked && action.capability !== "Requires connection" && runStateKey !== "running" && runStateKey !== "queued"
+  const showInputForm = !campaignReview && neededKeys.length > 0 && effectiveRole !== "viewer" && inScope
+  const canGenerate = !campaignReview && canEdit && !dirty && !needsRunReconciliation && agentBacked && action.capability !== "Requires connection" && runStateKey !== "running" && runStateKey !== "queued"
   const relatedAudit = auditRows.slice(0, 12)
 
   const provenance = [
@@ -228,6 +241,7 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
   ] as const
 
   function selectVersion(nextId: string) {
+    if (campaignReview) return
     const next = versions.find((item) => item.id === nextId)
     if (!next || next.id === versionId) return
     if (dirty) {
@@ -260,6 +274,7 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
 
 
   return {
+    campaignReview, campaignHistory, reviewActions, reviewActive, isLatest, offerConflict, setOfferConflict, campaignReceipt, setCampaignReceipt,
     ac, action, allowanceBlocked, altText, applied, appliedOn, approval, approvalText, approvedAssets, base,
     businessContext, busy, canApprove, canApproveCurrent, canAssert, canDeliver, canEdit, canGenerate, checklistCopy,
     checklistSteps, comment, comparing, conflict, content, delivery, dirty, effectiveRole, embedded, exported,

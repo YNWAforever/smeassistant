@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
 import { StudioView } from "@/components/studio/studio-view";
+import { CampaignReview } from "@/components/studio/campaign-review";
 import { StudioUnavailable } from "@/components/studio/draft-session";
 import { canAccessStudioLocation, resolveStudioScope } from "@/lib/studio/active-scope";
 import { studioRepository, toStudioConversation, toStudioMessage } from "@/lib/repositories/studio";
@@ -53,6 +54,7 @@ export default async function StudioPage(props: OwnerPageProps) {
   const raw = await props.searchParams;
   const freshChat = page.query.new === "1";
   const requestedChatId = freshChat ? undefined : page.query.chat?.toLowerCase();
+  if (raw?.review !== undefined && !requestedChatId) return unavailable;
   if (!freshChat && (Array.isArray(raw?.chat) || (requestedChatId !== undefined && !UUID.test(requestedChatId)))) return unavailable;
   const repo = studioRepository();
   const conversation = requestedChatId
@@ -174,7 +176,7 @@ export default async function StudioPage(props: OwnerPageProps) {
     },
   });
 
-  return (
+  const studio = (
     <StudioView
       locale={locale}
       workspaceId={workspaceId}
@@ -196,4 +198,26 @@ export default async function StudioPage(props: OwnerPageProps) {
       campaignResume={campaignInputs ? campaignResume : undefined}
     />
   );
+
+  if (raw?.review === undefined || !conversation) return studio;
+  // Never resolve a review against a resumed chat, an action from the query,
+  // or the first value of an ambiguous version link.
+  const requestId = typeof raw.review === "string" && UUID.test(raw.review) ? raw.review.toLowerCase() : null;
+  const versionId = typeof raw.version === "string" && UUID.test(raw.version) ? raw.version.toLowerCase() : null;
+  let review = null;
+  if (eligible && requestId && versionId && raw.action === undefined && raw.actionId === undefined && raw.action_id === undefined) {
+    const { loadCampaignReview } = await import("@/lib/workspace/action-detail-props");
+    review = await loadCampaignReview({ ...page, locationSlug: scope.locationSlug }, {
+      conversationId: conversation.id, requestId, versionId,
+    }).catch(() => {
+      console.error("[studio] campaign review lookup failed", { category: "workspace_query_failed" });
+      return null;
+    });
+  }
+  return <>
+    {studio}
+    <CampaignReview key={`${workspaceId}:${actorId}:${conversation.id}:${requestId}`}
+      locale={locale} workspaceSlug={page.workspaceSlug} locationSlug={scope.locationSlug}
+      conversationId={conversation.id} requestId={requestId} review={review} />
+  </>;
 }
