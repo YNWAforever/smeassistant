@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 const push = vi.hoisted(() => vi.fn())
 vi.mock("next/navigation", () => ({
   usePathname: () => "/en/owner/kam-man-house/studio",
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(window.location.search),
   useRouter: () => ({ push, replace: (href: string) => window.history.replaceState(null, "", href), refresh: vi.fn() }),
 }))
 
@@ -21,6 +21,7 @@ import type { StudioCampaignInputs } from "@/lib/studio/campaign"
 import { resolveStudioStarters } from "@/lib/studio/chips"
 import { studioText } from "@/lib/studio/copy"
 import type {
+  CampaignCommand,
   StudioContextSummary,
   StudioConversation,
   StudioMessage,
@@ -222,7 +223,7 @@ afterEach(() => {
 describe("Studio promotion entry", () => {
   const campaignInputs: StudioCampaignInputs = {
     status: "ready", aiStatus: "ready", locationSlug: "all", voice: "warm", otherScopes: true, offerCount: 1,
-    offers: [{ id: "lunch", title: "Lunch", price: "HK$88", details: "Rice and tea", terms: "Dine in",
+    offers: [{ id: "cccccccc-1111-4111-8111-111111111111", title: "Lunch", price: "HK$88", details: "Rice and tea", terms: "Dine in",
       revision: 2, validFrom: "2026-12-01", validUntil: "2026-12-20" }],
   }
 
@@ -242,9 +243,356 @@ describe("Studio promotion entry", () => {
     const goal = log.getAllByRole("textbox")[0]
     fireEvent.change(goal, { target: { value: "Lunch crowds" } })
     fireEvent.click(log.getByRole("radio", { name: /Instagram/ }))
-    expect(log.getByRole("button", { name: prepare })).toBeDisabled()
+    expect(log.getByRole("button", { name: prepare })).toBeEnabled()
     expect(window.location.href).not.toContain("Lunch")
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  const requestId = "dddddddd-1111-4111-8111-111111111111"
+  const runId = "eeeeeeee-1111-4111-8111-111111111111"
+  const editId = "ffffffff-1111-4111-8111-111111111111"
+  const command: CampaignCommand = {
+    conversationId: conversationA.id, requestId, channel: "google", offerId: campaignInputs.offers[0].id,
+    expectedOfferRevision: 2, baseVersionId: null, voice: "warm", brief: { goal: "Lunch crowds" },
+  }
+  function marker(campaign = command, seq = 1): StudioMessage {
+    return { ...userMessage(seq, "Prepare a Google promotion"), parts: [
+      { kind: "campaign", requestId: campaign.requestId, actionId: ACTION_ID, runId },
+    ] }
+  }
+  const resumed = baseProps({ campaignInputs, campaignResume: command, initialMessages: [marker()],
+    activeConversationId: conversationA.id, conversations: [conversationA, conversationB] })
+  const version = { versionId: VERSION_ID, versionNo: 1, approval: "draft", body: "Lunch is ready", warnings: [] }
+  const latestEdit = { ...version, versionId: editId, versionNo: 2, approval: "approved", body: "Lunchtime together" }
+  const ready = { requestId, runId, actionId: ACTION_ID, command, channel: "google", status: "ready", version, newerWork: false }
+  const created = { actions: [{ actionId: ACTION_ID, channel: "google", created: true }] }
+  const detail = (messages: StudioMessage[], hasMore = false) => jsonResponse({ conversation: conversationA, messages, hasMore })
+  const bodyOf = (init: RequestInit) => JSON.parse(String(init.body))
+  const button = (name: string) => screen.getByRole("button", { name })
+
+  function fillBrief() {
+    render(<StudioView {...baseProps({ campaignInputs })} />)
+    fireEvent.change(screen.getByLabelText(/What should this promotion achieve/), { target: { value: " Lunch crowds " } })
+    fireEvent.click(screen.getByRole("radio", { name: /Google Business/ }))
+    expect(fetchMock).not.toHaveBeenCalled()
+    fireEvent.click(button("Prepare draft"))
+  }
+
+  it("one Prepare click calls one selected channel", async () => {
+    let submitted!: CampaignCommand
+    installFetch((url, init) => {
+      if (url.endsWith("/conversations")) return jsonResponse({ conversation: conversationA }, 201)
+      if (url.endsWith("/promotions")) return jsonResponse(created, 201)
+      if (url.endsWith("/run")) {
+        submitted = bodyOf(init).campaign
+        return jsonResponse({ runId, state: "succeeded", versionId: VERSION_ID })
+      }
+      if (url.includes("/campaigns?")) return jsonResponse({ campaigns: [{ ...ready, requestId: submitted.requestId, command: submitted }] })
+      return detail([marker(submitted)])
+    })
+    fillBrief()
+    expect(composer()).toBeDisabled()
+    expect(await screen.findByText(version.body)).toBeInTheDocument()
+    expect(submitted).toEqual({ ...command, requestId: expect.stringMatching(/^[0-9a-f-]{36}$/) })
+    const writes = fetchMock.mock.calls.filter(([, init]) => init.method === "POST")
+    expect(writes.map(([url]) => url)).toEqual(["/api/studio/conversations", `/api/offers/${command.offerId}/promotions`, `/api/actions/${ACTION_ID}/run`])
+    expect(bodyOf(writes[1][1])).toEqual({ channels: ["google"], conversationId: conversationA.id, expectedOfferRevision: 2 })
+    expect(bodyOf(writes[2][1])).toEqual({ campaign: submitted })
+    expect(screen.queryByLabelText(/What should this promotion achieve/)).toBeNull()
+    expect(window.location.search).toContain("chat=" + conversationA.id)
+    expect(window.location.search).not.toContain("Lunch")
+    fireEvent.click(button("Edit brief"))
+    expect(screen.getByLabelText(/What should this promotion achieve/)).toHaveValue("Lunch crowds")
+    expect(screen.getByRole("radio", { name: /Google Business/ })).toBeDisabled()
+  })
+
+  it("resume never submits and links the approved edit to review with the real scope", async () => {
+    installFetch(() => jsonResponse({ campaigns: [{ ...ready, latestEdit }] }))
+    window.history.replaceState(null, "", "/conversation?location=all&chat=" + conversationA.id + "#studio-campaign-" + requestId)
+    render(<StrictMode><StudioView {...resumed} /></StrictMode>)
+    expect(await screen.findByText(latestEdit.body)).toBeInTheDocument()
+    const href = `/en/owner/${WORKSPACE_SLUG}/conversation?location=all&chat=${conversationA.id}&review=${requestId}&version=${editId}`
+    expect(screen.getByRole("link", { name: "Review version 2" })).toHaveAttribute("href", href)
+    expect(screen.getByRole("link", { name: "Edit text" })).toHaveAttribute("href", href)
+    await waitFor(() => expect(document.getElementById("studio-campaign-" + requestId)).toHaveFocus())
+    expect(fetchMock.mock.calls.every(([, init]) => init.method === "GET")).toBe(true)
+  })
+
+  it("a normal question leaves the draft alone", async () => {
+    installFetch(url => url.includes("/campaigns?") ? jsonResponse({ campaigns: [ready] }) :
+      sseResponse([{ type: "user", message: userMessage(2, "When?") },
+        { type: "message", conversation: conversationA, message: assistantMessage(3, "At noon.") }, { type: "done" }]))
+    render(<StudioView {...resumed} />)
+    await screen.findByText(version.body)
+    fireEvent.change(composer(), { target: { value: "When?" } })
+    fireEvent.click(button("Refine in chat"))
+    expect(composer()).toHaveValue("")
+    fireEvent.click(button("Cancel"))
+    expect(composer()).toHaveValue("When?")
+    fireEvent.click(button(t.composer.send))
+    await screen.findByText("At noon.")
+    expect(screen.getByText(version.body)).toBeInTheDocument()
+    expect(messagesPostCall().body).toMatchObject({ text: "When?" })
+    expect(fetchMock.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1)
+  })
+
+  it("refine targets the selected saved edit", async () => {
+    const runs: CampaignCommand[] = []
+    installFetch((url, init) => {
+      if (url.endsWith("/run")) {
+        runs.push(bodyOf(init).campaign)
+        return jsonResponse({ runId, state: "running" })
+      }
+      if (url.includes("/campaigns?")) return jsonResponse({ campaigns: new URL(url, window.location.origin).searchParams.getAll("requestId")
+        .map(id => id === requestId ? { ...ready, latestEdit } :
+          { ...ready, command: runs[0], requestId: id, status: "pending", usagePending: false }) })
+      return detail([marker(), marker(runs[0], 2)])
+    })
+    render(<StudioView {...resumed} />)
+    await screen.findByText(latestEdit.body)
+    fireEvent.change(composer(), { target: { value: "Unsent question" } })
+    fireEvent.click(button("Refine in chat"))
+    expect(screen.getByText("Refine version 2")).toBeInTheDocument()
+    expect(composer()).toHaveFocus()
+    fireEvent.change(composer(), { target: { value: "x".repeat(241) } })
+    expect(button(t.composer.send)).toBeDisabled()
+    fireEvent.change(composer(), { target: { value: "  Shorter please  " } })
+    fireEvent.click(button(t.composer.send))
+    await screen.findByRole("button", { name: "Check status" })
+    expect(runs).toEqual([{ ...command, requestId: expect.not.stringMatching(requestId), baseVersionId: editId, refinement: "Shorter please" }])
+    expect(composer()).toHaveValue("Unsent question")
+    expect(fetchMock.mock.calls.filter(([, init]) => init.method === "POST").map(([url]) => url)).toEqual([`/api/actions/${ACTION_ID}/run`])
+  })
+
+  it("a lost response recovers without another run even after a full page of intervening messages", async () => {
+    let submitted!: CampaignCommand
+    let connected = false
+    installFetch((url, init) => {
+      if (url.endsWith("/conversations")) return jsonResponse({ conversation: conversationA }, 201)
+      if (url.endsWith("/promotions")) return jsonResponse(created, 201)
+      if (url.endsWith("/run")) {
+        submitted = bodyOf(init).campaign
+        return Promise.reject(new TypeError("connection lost"))
+      }
+      if (!connected) return Promise.reject(new TypeError("offline"))
+      if (url.includes("/campaigns?")) return jsonResponse({ campaigns: [{ ...ready, requestId: submitted.requestId, command: submitted }] })
+      return url.includes("beforeSeq=2") ? detail([marker(submitted)]) :
+        detail(Array.from({ length: 50 }, (_, i) => userMessage(i + 2, "Later " + i)), true)
+    })
+    fillBrief()
+    const check = await screen.findByRole("button", { name: "Check status" })
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+    connected = true
+    fireEvent.click(check)
+    await screen.findByText(version.body)
+    expect(screen.getByText("Later 49")).toBeInTheDocument()
+    const calls = fetchMock.mock.calls.map(([url]) => String(url))
+    expect(calls.filter(url => url.endsWith("/run"))).toHaveLength(1)
+    expect(calls[3]).toContain(conversationA.id + "?workspaceId=")
+    expect(calls.at(-1)).toContain("requestId=" + submitted.requestId)
+  })
+
+  it("lets the owner inspect a reused version before any new run", async () => {
+    installFetch(url => url.endsWith("/conversations") ? jsonResponse({ conversation: conversationA }) :
+      jsonResponse({ actions: [{ ...created.actions[0], created: false, latestVersion: { ...version, offerRevision: 2 } }] }))
+    fillBrief()
+    await screen.findByText(version.body)
+    expect(button("Continue from version 1")).toBeEnabled()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    fireEvent.click(button("Cancel"))
+    expect(screen.getByLabelText(/What should this promotion achieve/)).toHaveValue(" Lunch crowds ")
+  })
+
+  it("continues only from the inspected version with the original submitted brief", async () => {
+    let submitted!: CampaignCommand
+    installFetch((url, init) => {
+      if (url.endsWith("/conversations")) return jsonResponse({ conversation: conversationA })
+      if (url.endsWith("/promotions")) return jsonResponse({ actions: [
+        { ...created.actions[0], created: false, latestVersion: { ...version, offerRevision: 2 } },
+      ] })
+      if (url.endsWith("/run")) {
+        submitted = bodyOf(init).campaign
+        return jsonResponse({ runId, state: "succeeded" })
+      }
+      if (url.includes("/campaigns?")) return jsonResponse({ campaigns: [
+        { ...ready, version: latestEdit, command: submitted, requestId: submitted.requestId },
+      ] })
+      return detail([marker(submitted)])
+    })
+    fillBrief()
+    fireEvent.click(await screen.findByRole("button", { name: "Continue from version 1" }))
+    await screen.findByText(latestEdit.body)
+    expect(submitted).toEqual({ ...command, requestId: expect.any(String), baseVersionId: VERSION_ID })
+    fireEvent.click(await screen.findByRole("button", { name: "New brief" }))
+    expect(screen.getByLabelText(/What should this promotion achieve/)).toHaveValue("")
+    expect(window.location.search).toContain("ask=promote_offer")
+    expect(window.location.search).not.toContain("chat=")
+    expect(fetchMock.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(3)
+  })
+
+  it("keeps the bound brief editable after a definite preflight refusal", async () => {
+    installFetch(url => {
+      if (url.endsWith("/conversations")) return jsonResponse({ conversation: conversationA })
+      if (url.endsWith("/promotions")) return jsonResponse(created)
+      if (url.endsWith("/run")) return jsonResponse({ error: "ai_paused" }, 503)
+      return detail([])
+    })
+    fillBrief()
+    await screen.findByText("AI drafting is paused.")
+    expect(screen.getByLabelText(/What should this promotion achieve/)).toHaveValue(" Lunch crowds ")
+    expect(button("Prepare draft")).toBeDisabled()
+    expect(screen.getByRole("link", { name: "Open Tasks" })).toHaveAttribute("href", "/en/owner/kam-man-house/actions?location=all")
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/run"))).toHaveLength(1)
+  })
+
+  it("shows the submitted instruction as the owner's turn and keeps later typing separate during recovery", async () => {
+    let disconnect!: () => void
+    installFetch(url => {
+      if (url.endsWith("/run")) return new Promise<Response>((_, reject) => { disconnect = () => reject(new TypeError("lost")) })
+      if (url.includes("/campaigns?") && !disconnect) return jsonResponse({ campaigns: [ready] })
+      return jsonResponse({ error: "unavailable" }, 503)
+    })
+    render(<StudioView {...resumed} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Refine in chat" }))
+    fireEvent.change(composer(), { target: { value: "Make this shorter" } })
+    fireEvent.click(button(t.composer.send))
+    expect(within(screen.getByRole("article", { name: t.message.you })).getByText("Make this shorter")).toBeVisible()
+    expect(composer()).toBeDisabled()
+    await act(async () => disconnect())
+    await screen.findByRole("button", { name: "Check status" })
+    expect(composer()).toHaveValue("")
+    fireEvent.change(composer(), { target: { value: "Unsent follow-up" } })
+    expect(button(t.composer.send)).toBeDisabled()
+    expect(screen.queryByText("Refine version 1")).toBeNull()
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/run"))).toHaveLength(1)
+  })
+
+  it("allows one explicit new request after a settled failure and checks never submit", async () => {
+    const runs: CampaignCommand[] = []
+    let pending = true
+    installFetch((url, init) => {
+      if (url.includes("/campaigns?")) {
+        const campaigns = [{ ...ready, status: "failed", usagePending: pending, retryable: !pending }]
+        return jsonResponse({ campaigns: runs.length ? [...campaigns, { ...ready, command: runs[0], requestId: runs[0].requestId }] : campaigns })
+      }
+      if (url.endsWith("/run")) {
+        runs.push(bodyOf(init).campaign)
+        return jsonResponse({ runId, state: "succeeded" })
+      }
+      return detail(runs.length ? [marker(), marker(runs[0], 2)] : [marker()])
+    })
+    render(<StudioView {...resumed} />)
+    const check = await screen.findByRole("button", { name: "Check status" })
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+    pending = false
+    fireEvent.click(check)
+    const retry = await screen.findByRole("button", { name: "Retry" })
+    expect(fetchMock.mock.calls.every(([, init]) => init.method === "GET")).toBe(true)
+    fireEvent.click(retry)
+    fireEvent.click(retry)
+    await screen.findByText(version.body)
+    expect(runs).toEqual([{ ...command, requestId: expect.not.stringMatching(requestId) }])
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+  })
+
+  it("can bridge history after status finds a committed request while history is disconnected", async () => {
+    let submitted!: CampaignCommand
+    let connected = false
+    installFetch((url, init) => {
+      if (url.endsWith("/conversations")) return jsonResponse({ conversation: conversationA })
+      if (url.endsWith("/promotions")) return jsonResponse(created)
+      if (url.endsWith("/run")) {
+        submitted = bodyOf(init).campaign
+        return Promise.reject(new TypeError("lost"))
+      }
+      if (url.includes("/campaigns?")) return jsonResponse({ campaigns: [{ ...ready, requestId: submitted.requestId, command: submitted }] })
+      if (!connected) return jsonResponse({ error: "unavailable" }, 503)
+      return detail([marker(submitted), userMessage(2, "Intervening question")])
+    })
+    fillBrief()
+    await screen.findByText(version.body)
+    connected = true
+    fireEvent.click(button("Check status"))
+    await screen.findByText("Intervening question")
+    expect(await screen.findByRole("button", { name: "Refine in chat" })).toBeEnabled()
+    expect(screen.getAllByText(version.body)).toHaveLength(1)
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/run"))).toHaveLength(1)
+  })
+
+  it("discards a late status response on a scope change and clears sensitive state on access loss", async () => {
+    let complete!: (response: Response) => void
+    installFetch(() => new Promise<Response>(resolve => { complete = resolve }))
+    const view = render(<StudioView {...resumed} />)
+    view.rerender(<StudioView {...baseProps({ locationSlug: "yik-yam" })} />)
+    await act(async () => { complete(jsonResponse({ campaigns: [ready] })) })
+    expect(screen.queryByText(version.body)).toBeNull()
+    installFetch(() => jsonResponse({ error: "forbidden" }, 403))
+    view.rerender(<StudioView {...resumed} />)
+    await screen.findByText(t.errors.not_found)
+    expect(screen.queryByRole("log")).toBeNull()
+    expect(screen.queryByDisplayValue(command.brief.goal)).toBeNull()
+  })
+
+  it("clears a private refinement on a workspace role downgrade even if the chat still belongs to this reader", async () => {
+    installFetch(() => jsonResponse({ campaigns: [ready] }))
+    const view = render(<StudioView {...resumed} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Refine in chat" }))
+    fireEvent.change(composer(), { target: { value: "Private revision" } })
+    view.rerender(<StudioView {...resumed} role="viewer" />)
+    await screen.findByText(version.body)
+    expect(screen.queryByDisplayValue("Private revision")).toBeNull()
+    view.rerender(<StudioView {...resumed} />)
+    await screen.findByText(version.body)
+    expect(screen.queryByDisplayValue("Private revision")).toBeNull()
+    expect(screen.queryByText("Refine version 1")).toBeNull()
+  })
+
+  it("refreshes an edited version on return from review and refuses to retarget an unsent instruction", async () => {
+    let edited = false
+    installFetch(() => jsonResponse({ campaigns: [edited ? { ...ready, latestEdit } : ready] }))
+    const url = "/conversation?location=all&chat=" + conversationA.id
+    window.history.replaceState(null, "", url)
+    const view = render(<StudioView {...resumed} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Refine in chat" }))
+    fireEvent.change(composer(), { target: { value: "Shorten version one" } })
+    window.history.replaceState(null, "", url + "&review=" + requestId + "&version=" + VERSION_ID)
+    view.rerender(<StudioView {...resumed} />)
+    await screen.findByText(version.body)
+    edited = true
+    window.history.replaceState(null, "", url + "#studio-campaign-" + requestId)
+    view.rerender(<StudioView {...resumed} />)
+    await screen.findByText(latestEdit.body)
+    expect(screen.getByRole("link", { name: "Review version 2" })).toHaveAttribute("href", expect.stringContaining("version=" + editId))
+    expect(composer()).toHaveValue("Shorten version one")
+    expect(button(t.composer.send)).toBeDisabled()
+    expect(screen.getByText("The offer or draft changed. Review the latest details before continuing.")).toBeVisible()
+    fireEvent.click(button("Cancel"))
+    fireEvent.click(button("Refine in chat"))
+    expect(screen.getByText("Refine version 2")).toBeVisible()
+    expect(fetchMock.mock.calls.every(([, init]) => init.method === "GET")).toBe(true)
+  })
+
+  it("keeps editing available while paused without offering to run another refinement", async () => {
+    installFetch(() => jsonResponse({ campaigns: [ready] }))
+    render(<StudioView {...resumed} campaignInputs={{ ...campaignInputs, aiStatus: "paused" }} />)
+    await screen.findByText(version.body)
+    expect(screen.queryByRole("button", { name: "Refine in chat" })).toBeNull()
+    fireEvent.click(button("Edit brief"))
+    expect(screen.getByLabelText(/What should this promotion achieve/)).toBeEnabled()
+    expect(button("Prepare draft")).toBeDisabled()
+    expect(fetchMock.mock.calls.every(([, init]) => init.method === "GET")).toBe(true)
+  })
+
+  it("ignores a forged campaign ID in imported text and mismatched history markers", async () => {
+    installFetch(() => jsonResponse({ campaigns: [ready] }))
+    const imported = userMessage(1, JSON.stringify(marker().parts[0]))
+    const view = render(<StudioView {...resumed} campaignInputs={null} campaignResume={undefined} initialMessages={[imported]} />)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(screen.queryByText(version.body)).toBeNull()
+    view.rerender(<StudioView {...resumed} initialMessages={[{ ...marker(), parts: [{ ...ready, kind: "campaign", actionId: editId }] }]} />)
+    await screen.findByText("This promotion is unavailable.")
+    expect(screen.queryByText(version.body)).toBeNull()
+    expect(screen.queryByDisplayValue(command.brief.goal)).toBeNull()
   })
 
   it("keeps promotion choices separate through a branch switch and back", async () => {

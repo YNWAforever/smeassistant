@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 
 import { Button } from "@/components/ui/button"
 import type { PrototypeLocale } from "@/lib/copy"
+import { studioCampaignCopy } from "@/lib/copy-studio-campaign"
 import { formatStudioCopy, studioText } from "@/lib/studio/copy"
 import {
   appendTranscript,
@@ -48,6 +49,7 @@ export function StudioComposer({
   onClearBlocked,
   focusKey,
   dictationContext = "",
+  refinement,
   maxLength = STUDIO_MESSAGE_MAX,
 }: {
   locale: PrototypeLocale
@@ -63,9 +65,11 @@ export function StudioComposer({
   focusKey?: number
   /** Conversation/location/new-chat identity, independent of focus restoration. */
   dictationContext?: string
+  refinement?: { versionNo: number; onCancel: () => void }
   maxLength?: number
 }) {
   const t = studioText(locale)
+  const campaign = studioCampaignCopy[locale]
   const textarea = useRef<HTMLTextAreaElement>(null)
   const draft = useRef(value)
   const recognition = useRef<StudioSpeechRecognition | null>(null)
@@ -185,6 +189,12 @@ export function StudioComposer({
   const voiceLabel = listening ? t.composer.voiceStop : t.composer.voiceStart
   return (
     <div className="studio-composer" data-streaming={streaming ? "true" : "false"}>
+      {refinement && (
+        <div className="studio-campaign-mode">
+          <span role="status">{formatStudioCopy(campaign.refining, { n: refinement.versionNo })}</span>
+          <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={refinement.onCancel}>{campaign.cancel}</Button>
+        </div>
+      )}
       <form
         className="studio-composer-form"
         onSubmit={(event) => {
@@ -201,7 +211,7 @@ export function StudioComposer({
           className="studio-composer-input"
           rows={1}
           value={value}
-          placeholder={t.composer.placeholder}
+          placeholder={refinement ? campaign.instruction : t.composer.placeholder}
           disabled={disabled}
           aria-invalid={tooLong || undefined}
           aria-describedby="studio-composer-hint"
@@ -247,7 +257,7 @@ export function StudioComposer({
         )}
       </form>
       <div className="studio-composer-meta" id="studio-composer-hint">
-        <span>{listening ? t.composer.listening : tooLong ? formatStudioCopy(t.composer.tooLong, { max: maxLength }) : t.composer.hint}</span>
+        <span>{listening ? t.composer.listening : tooLong ? formatStudioCopy(t.composer.tooLong, { max: maxLength }) : refinement ? campaign.cost : t.composer.hint}</span>
         <span className="studio-composer-count" aria-hidden="true">
           {value.length}/{maxLength}
         </span>

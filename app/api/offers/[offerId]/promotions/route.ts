@@ -132,8 +132,11 @@ export async function POST(req: Request, { params }: Ctx) {
           dedupe_key: `offer:${offer.id}:${templateKey}`,
           offer_id: offer.id,
         }, locked);
-        const latest = campaign && !created.created ? await latestCampaignVersion(client, offer, created.id) : null;
-        actions.push({ channel, actionId: created.id, created: created.created, ...(latest && { latestVersion: latest.ref }) });
+        // Only the scoped campaign flow has locked the writable conversation.
+        // A stale offer head is a concurrency token only, never preview text.
+        const latest = campaign && !created.created ? await latestCampaignVersion(client, offer, created.id, true, auth.user.id) : null;
+        const latestVersion = latest && { ...latest.ref, ...(latest.body && { body: latest.body }) };
+        actions.push({ channel, actionId: created.id, created: created.created, ...(latestVersion && { latestVersion }) });
       }
       return actions;
     });

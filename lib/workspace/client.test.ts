@@ -5,6 +5,7 @@ import {
   approveVersion,
   confirmInstagramHandle,
   createObjectiveAction,
+  createPromotions,
   decideVersion,
   exportVersion,
   forgetIdempotencyKey,
@@ -49,6 +50,16 @@ afterEach(() => {
 });
 
 describe("mutation helpers", () => {
+  it("sends one selected promotion and keeps the brief inside the explicit run command", async () => {
+    const scope = { conversationId: "chat", expectedOfferRevision: 2 };
+    fetchMock.mockResolvedValueOnce(reply(201, { actions: [] })).mockResolvedValueOnce(reply(200, { runId: "run", state: "running", replayed: true }));
+    await createPromotions("offer", ["google"], scope);
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({ channels: ["google"], ...scope });
+    const campaign = { ...scope, requestId: "req", baseVersionId: null, offerId: "offer", channel: "google" as const, brief: { goal: "Lunch" } };
+    expect(await runAction("task", { campaign })).toMatchObject({ ok: true, data: { replayed: true, state: "running" } });
+    expect(lastCall().url).toBe("/api/actions/task/run");
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({ campaign });
+  });
   it("posts a run and returns the parsed body", async () => {
     fetchMock.mockResolvedValue(reply(200, { runId: "r1", state: "succeeded", versionId: "v1", versionNo: 1 }));
     const result = await runAction("a1", { inputs: { text_only: true } });

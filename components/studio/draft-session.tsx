@@ -15,7 +15,10 @@ export type StudioDraft = {
   // A chat may contain several requests. Keep their edits in the same
   // conversation slot so losing access clears them all together.
   brief?: ReadonlyMap<string, BriefEdits>
-  refinement?: { versionId: string; text: string }
+  refinement?: { requestId: string; versionId: string; versionNo: number; text: string }
+  // Keep the recovery key in this member's chat even if they navigate away
+  // before a response arrives. It never grants access to a version or brief.
+  campaignRequest?: { requestId: string; actionId: string; afterSeq: number; sourceKey?: string; refinement?: boolean }
 }
 
 export type DraftSlot = {
@@ -75,14 +78,17 @@ function createSession() {
     },
     // A new authorization snapshot invalidates drafts from another identity
     // and any location no longer present in the permitted set.
-    restrict(userId: string, workspaceId: string, permitted: Set<string | null>) {
-      for (const { slot } of slots.values()) {
+    restrict(userId: string, workspaceId: string, permitted: Set<string | null>, campaigns: boolean) {
+      for (const { slot, draft } of slots.values()) {
         if (slot.userId !== userId || slot.workspaceId !== workspaceId || !permitted.has(slot.locationId)) forget(slot)
+        else if (!campaigns && (draft.refinement || draft.brief || draft.campaignRequest)) {
+          this.update(slot, { refinement: undefined, brief: undefined, campaignRequest: undefined })
+        }
       }
     },
     update(slot: DraftSlot, patch: Partial<StudioDraft>) {
       const draft = { ...read(slot), ...patch }
-      if (!draft.message && !draft.evidence.length && !draft.brief && !draft.refinement) {
+      if (!draft.message && !draft.evidence.length && !draft.brief && !draft.refinement && !draft.campaignRequest) {
         forget(slot)
         return
       }

@@ -53,6 +53,7 @@ export function StudioMessageThread({
   canSaveVersions,
   empty,
   brief,
+  campaignTurn,
 }: {
   locale: PrototypeLocale
   workspaceSlug: string
@@ -70,6 +71,7 @@ export function StudioMessageThread({
   canSaveVersions: boolean
   empty?: ReactNode
   brief?: ReactNode
+  campaignTurn?: (message: StudioMessage) => { prompt: string; reply: ReactNode } | undefined
 }) {
   const t = studioText(locale)
   const thread = useRef<HTMLDivElement>(null)
@@ -196,6 +198,7 @@ export function StudioMessageThread({
                 locationSlug={locationSlug}
                 conversationId={conversationId}
                 message={message}
+                campaign={campaignTurn?.(message)}
                 canSaveVersions={canSaveVersions}
               />
             </li>

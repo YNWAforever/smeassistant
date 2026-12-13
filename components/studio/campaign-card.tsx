@@ -1,0 +1,129 @@
+"use client"
+
+import Link from "next/link"
+import { Pencil, RotateCw } from "lucide-react"
+import type { ReactNode } from "react"
+
+import { Button } from "@/components/ui/button"
+import type { PrototypeLocale } from "@/lib/copy"
+import { studioCampaignCopy } from "@/lib/copy-studio-campaign"
+import type { CampaignState, CampaignVersion } from "@/lib/studio/campaign-state"
+import { formatStudioCopy, studioText } from "@/lib/studio/copy"
+import { withLocation } from "@/lib/workspace/format"
+import "./campaign.css"
+
+type CardProps = {
+  state: CampaignState
+  locale: PrototypeLocale
+  workspaceSlug: string
+  locationSlug: string
+  disabled?: boolean
+  onCheck?: () => void
+  onRetry?: () => void
+  onRefine?: () => void
+  onEditBrief?: () => void
+  onNewBrief?: () => void
+}
+
+export function CampaignReply({ locale, requestId, children }: {
+  locale: PrototypeLocale; requestId?: string; children: ReactNode
+}) {
+  const name = studioText(locale).message.assistant
+  return (
+    <article className="studio-message studio-message-assistant studio-campaign-reply" aria-label={name}
+      id={requestId && `studio-campaign-${requestId}`} tabIndex={-1}>
+      <header className="studio-message-head"><span className="studio-message-role">{name}</span></header>
+      <div className="studio-message-parts">{children}</div>
+    </article>
+  )
+}
+
+function Wording({ version, locale }: { version: CampaignVersion; locale: PrototypeLocale }) {
+  return (
+    <>
+      <p className="studio-message-text" dir="auto">{version.body}</p>
+      {version.warnings.length > 0 && (
+        <section className="studio-warnings" aria-label={studioText(locale).message.warnings}>
+          <ul>{version.warnings.map((text, index) => <li key={index} dir="auto">{text}</li>)}</ul>
+        </section>
+      )}
+    </>
+  )
+}
+
+export function StudioCampaignCard({
+  state, locale, workspaceSlug, locationSlug, disabled, onCheck, onRefine, onRetry, onEditBrief, onNewBrief,
+}: CardProps) {
+  const t = studioCampaignCopy[locale]
+  const root = `/${locale}/owner/${workspaceSlug}`
+  const actions = root + "/actions"
+  const editBrief = onEditBrief && (
+    <Button size="sm" variant="ghost" disabled={disabled} onClick={onEditBrief}>{t.editBrief}</Button>
+  )
+  if (state.status === "unavailable") return (
+    <CampaignReply locale={locale} requestId={state.requestId}><p role="status">{t.missing}</p></CampaignReply>
+  )
+
+  const { command, requestId } = state
+  if (state.status !== "ready") {
+    const check = state.status === "pending" || state.usagePending
+    const message = state.status === "changed" ? t.changedWork : state.status === "pending" ? t.pending :
+      state.usagePending ? t.settling : state.inputHint ? t[state.inputHint] : state.status === "needs_input" ? t.needsInput : t.failed
+    const retry = state.status === "failed" && !check && command && state.retryable && onRetry
+    return (
+      <CampaignReply locale={locale} requestId={requestId}>
+        <p role="status">{message}</p>
+        {retry && <p className="studio-campaign-note">{t.cost}</p>}
+        <div className="studio-campaign-buttons">
+          {check && onCheck && <Button size="sm" variant="outline" disabled={disabled} onClick={onCheck}>
+            <RotateCw aria-hidden="true" />{t.check}
+          </Button>}
+          {retry && <Button size="sm" variant="outline" disabled={disabled} onClick={onRetry}>{t.retry}</Button>}
+          {command && !check && state.status !== "changed" && editBrief}
+          {state.inputHint === "offer_change_required" && <Link prefetch={false} href={withLocation(actions + "/new?mode=offer", locationSlug)}>{t.openOffers}</Link>}
+          {state.status === "changed" && <Link prefetch={false} href={withLocation(actions, locationSlug)}>{t.tasks}</Link>}
+        </div>
+      </CampaignReply>
+    )
+  }
+
+  const selected = state.latestEdit ?? state.version
+  const canRevise = command && !state.newerWork
+  function reviewLink(version: CampaignVersion, edit = false) {
+    if (!command) return null
+    const query = new URLSearchParams({ location: locationSlug, chat: command.conversationId, review: requestId, version: version.versionId })
+    return (
+      <Button asChild size="sm" variant={edit || version !== selected ? "outline" : "default"}>
+        <Link prefetch={false} scroll={false} href={`${root}/conversation?${query}`}>
+          {edit ? <><Pencil aria-hidden="true" />{t.edit}</> : formatStudioCopy(t.reviewVersion, { n: version.versionNo })}
+        </Link>
+      </Button>
+    )
+  }
+  return (
+    <CampaignReply locale={locale} requestId={requestId}>
+      <div className="studio-campaign-output">
+        <h3 role="status">{[formatStudioCopy(t.version, { n: selected.versionNo }), t[state.channel],
+          state.latestEdit && t.savedEdit, selected.approval === "approved" && t.approved].filter(Boolean).join(" · ")}</h3>
+        <Wording version={selected} locale={locale} />
+        {state.newerWork && <p className="studio-campaign-note">{t.newer} <Link prefetch={false} href={withLocation(`${actions}/${state.actionId}`, locationSlug)}>{t.tasks}</Link></p>}
+        {state.latestEdit && (
+          <details>
+            <summary>{formatStudioCopy(t.original, { n: state.version.versionNo })}</summary>
+            <Wording version={state.version} locale={locale} />
+            {reviewLink(state.version)}
+          </details>
+        )}
+        {command && (
+          <div className="studio-campaign-buttons">
+            {reviewLink(selected)}
+            {canRevise && reviewLink(selected, true)}
+            {canRevise && onRefine && <Button size="sm" variant="outline" disabled={disabled} onClick={onRefine}>{t.refine}</Button>}
+            {canRevise && editBrief}
+            {canRevise && onNewBrief && <Button size="sm" variant="ghost" disabled={disabled} onClick={onNewBrief}>{t.newBrief}</Button>}
+          </div>
+        )}
+      </div>
+    </CampaignReply>
+  )
+}

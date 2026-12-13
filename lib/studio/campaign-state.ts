@@ -25,7 +25,12 @@ type Work = Identified & {
 
 export type CampaignState =
   | (Identified & { status: "unavailable" })
-  | (Work & { status: "pending" | "needs_input" | "failed" | "changed"; usagePending: boolean })
+  | (Work & {
+      status: "pending" | "needs_input" | "failed" | "changed";
+      usagePending: boolean;
+      retryable?: boolean;
+      inputHint?: "brand_voice" | "offer_change_required" | "offer_conflict";
+    })
   | (Work & {
       status: "ready";
       posting?: CampaignPosting;

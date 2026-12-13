@@ -57,6 +57,15 @@ function nextStepPart(part: StudioMessagePart): StudioNextStepPart | null {
   return part.kind === "next_step" ? part : null
 }
 
+export function CampaignPrompt({ author, prompt, id }: { author: string; prompt: string; id?: string }) {
+  return (
+    <article className="studio-message studio-message-user" aria-label={author} data-message-id={id}>
+      <header className="studio-message-head"><span className="studio-message-role">{author}</span></header>
+      <div className="studio-message-parts"><p className="studio-message-text" dir="auto">{prompt}</p></div>
+    </article>
+  )
+}
+
 /**
  * One turn in the conversation. A user turn is plain prose; an assistant turn
  * renders its persisted parts in order: prose, evidence chips, the inline draft
@@ -70,6 +79,7 @@ export function StudioMessageBubble({
   locationSlug,
   conversationId,
   message,
+  campaign,
   canSaveVersions,
   pending = false,
 }: {
@@ -78,12 +88,19 @@ export function StudioMessageBubble({
   locationSlug: string
   conversationId?: string | null
   message: StudioMessage
+  campaign?: { prompt: string; reply: ReactNode }
   canSaveVersions: boolean
   pending?: boolean
 }) {
   const t = studioText(locale)
   const author = studioMessageAuthor(t, message)
   const isUser = message.role === "user"
+  if (isUser && campaign) return (
+    <>
+      <CampaignPrompt author={author} prompt={campaign.prompt} id={message.id} />
+      {campaign.reply}
+    </>
+  )
   const basePath = `/${locale}/owner/${workspaceSlug}`
 
   const prose: ReactNode[] = []

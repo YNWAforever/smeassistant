@@ -2,7 +2,7 @@
 
 import { MapPin, ShieldCheck } from "lucide-react"
 import Link from "next/link"
-import { useId, useState } from "react"
+import { useId, useRef, useEffect, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -32,6 +32,9 @@ export type StudioCampaignBriefProps = {
   onSwitchScope: () => void
   onPlanInChat: (message: string) => void
   onPrepare?: (selection: StudioCampaignSelection) => void
+  onCancel?: () => void
+  notice?: string
+  blocked?: "paused" | "unconfigured"
 }
 
 const fields = ["goal", "audience", "bookingInstruction"] as const
@@ -39,14 +42,20 @@ const channels = ["instagram", "google"] as const
 const voices = ["warm", "professional", "playful", "direct"] as const
 
 export function StudioCampaignBrief({
-  slot, workspaceSlug, locationName, campaign, resume, disabled, onSwitchScope, onPlanInChat, onPrepare,
+  slot, workspaceSlug, locationName, campaign, resume, disabled, onSwitchScope, onPlanInChat, onPrepare, onCancel, blocked, notice,
 }: StudioCampaignBriefProps) {
   const id = useId()
+  const heading = useRef<HTMLHeadingElement>(null)
+  const editing = !!onCancel
+  useEffect(() => {
+    if (editing) heading.current?.focus()
+  }, [editing])
   const [composing, setComposing] = useState(false)
   const { session, draft } = useStudioDraft(slot)
   const { locale } = slot
   const t = studioCampaignCopy[locale]
-  const { offers, locationSlug, aiStatus, status } = campaign
+  const { offers, locationSlug, status } = campaign
+  const aiStatus = blocked ?? campaign.aiStatus
   const actions = `/${locale}/owner/${workspaceSlug}/actions`
   // Persisted request IDs are UUIDs. An unsent brief has a separate key even
   // after the new-draft slot is bound to a conversation.
@@ -85,10 +94,11 @@ export function StudioCampaignBrief({
     <section className="studio-campaign" aria-labelledby={id}
       onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}>
       <header className="studio-campaign-row">
-        <h2 id={id}>{t.title}</h2>
+        <h2 id={id} ref={heading} tabIndex={-1}>{t.title}</h2>
         <div className="studio-campaign-scope">
           <MapPin aria-hidden="true" />
           <span>{locationSlug === "all" ? t.all : locationName}</span>
+          {onCancel && <Button type="button" variant="ghost" size="sm" onClick={onCancel}>{t.cancel}</Button>}
           {campaign.otherScopes && <Button type="button" size="sm" variant="link" disabled={disabled} onClick={onSwitchScope}>{t.switchScope}</Button>}
         </div>
       </header>
@@ -175,6 +185,7 @@ export function StudioCampaignBrief({
             })}
           </div>
           <p className="studio-boundary"><ShieldCheck aria-hidden="true" /><span>{t.usage} {t.review}</span></p>
+          {notice && <p role="alert">{notice}</p>}
           <Button type="button" className="studio-campaign-prepare" disabled={!canPrepare}
             onClick={() => { if (canPrepare && selection) onPrepare?.(selection) }}>{t.prepare}</Button>
         </>

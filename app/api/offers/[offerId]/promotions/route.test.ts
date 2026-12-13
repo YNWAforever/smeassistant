@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { authorizeLike, LOCATION_ID, WORKSPACE_ID } from "@/app/api/actions/_shared/test-db";
+import { latestCampaignVersion } from "@/lib/repositories/studio-campaign";
+import { CampaignError } from "@/lib/studio/campaign-command";
 import type { Offer } from "@/lib/workspace/offers";
 
 const L2 = "33333333-3333-4333-8333-333333333333";
@@ -18,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/studio/flag", () => ({ studioCampaignEnabled: mocks.campaignEnabled }));
+vi.mock("@/lib/repositories/studio-campaign", { spy: true });
 
 vi.mock("@/lib/auth", async (original) => ({
   ...(await original<typeof import("@/lib/auth")>()),
@@ -106,6 +109,29 @@ const rowFor = (templateKey: string) =>
 describe("POST /api/offers/[offerId]/promotions", () => {
   const campaign = { channels: ["instagram"], expectedOfferRevision: 3, conversationId: L2 };
   const chat = { created_by: "user-1", location_id: LOCATION_ID };
+
+  it("previews only the current offer revision in a scoped resume", async () => {
+    mocks.actions.createObjective.mockResolvedValueOnce({ id: "act-1", created: false });
+    mocks.client.query.mockResolvedValueOnce({ rows: [chat] }).mockResolvedValueOnce({
+      rows: [{ id: "v2", version_no: 2, meta: { offer_id: OFFER_ID, offer_revision: 3 }, body: "Current text" }],
+    });
+    expect(await (await post(campaign)).json()).toEqual({ actions: [{
+      channel: "instagram", actionId: "act-1", created: false,
+      latestVersion: { versionId: "v2", versionNo: 2, offerRevision: 3, body: "Current text" },
+    }] });
+    expect(latestCampaignVersion).toHaveBeenCalledExactlyOnceWith(mocks.client, offer(), "act-1", true, "user-1");
+  });
+
+  it("refuses to preview an existing campaign from a chat the requesting owner cannot edit", async () => {
+    mocks.actions.createObjective.mockResolvedValueOnce({ id: "act-1", created: false });
+    mocks.client.query.mockResolvedValueOnce({ rows: [chat] });
+    vi.mocked(latestCampaignVersion).mockRejectedValueOnce(new CampaignError("forbidden"));
+    const response = await post(campaign);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "forbidden" });
+    expect(mocks.recordNeonEvent).not.toHaveBeenCalled();
+    expect(latestCampaignVersion).toHaveBeenCalledWith(mocks.client, offer(), "act-1", true, "user-1");
+  });
 
   it("one channel creates one action for the gated chat and reports existing work on reuse", async () => {
     mocks.client.query.mockResolvedValueOnce({ rows: [chat] });

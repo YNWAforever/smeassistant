@@ -1,7 +1,9 @@
 import type { PrototypeLocale } from "@/lib/copy"
+import type { CampaignState } from "./campaign-state"
 
 import {
   studioErrorCodes,
+  STUDIO_MESSAGE_PAGE,
   studioMessageRoles,
   studioStreamStages,
   type StudioConversation,
@@ -379,11 +381,14 @@ export async function patchStudioConversation(
 // Streamed turn
 // ---------------------------------------------------------------------------
 
-const KNOWN_PART_KINDS = new Set(["text", "evidence", "citation", "artifact", "next_step", "warning"])
+const KNOWN_PART_KINDS = new Set(["text", "evidence", "citation", "artifact", "next_step", "warning", "campaign"])
+const campaignId = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)
 
 /** Keeps an unknown future part kind from breaking the thread; the renderer ignores what it cannot show. */
 export function isKnownStudioPart(value: unknown): value is StudioMessagePart {
   if (!isRecord(value) || typeof value.kind !== "string" || !KNOWN_PART_KINDS.has(value.kind)) return false
+  if (value.kind === "campaign") return campaignId(value.requestId) && campaignId(value.runId) && campaignId(value.actionId)
   if (value.kind === "citation") {
     return Array.isArray(value.refs) && value.refs.every(ref =>
       isRecord(ref) && typeof ref.title === "string" && typeof ref.truncated === "boolean" &&
@@ -392,6 +397,50 @@ export function isKnownStudioPart(value: unknown): value is StudioMessagePart {
     )
   }
   return true
+}
+
+function validVersion(value: unknown): boolean {
+  return isRecord(value) && campaignId(value.versionId) && Number.isSafeInteger(value.versionNo) &&
+    typeof value.body === "string" && typeof value.approval === "string" &&
+    Array.isArray(value.warnings) && value.warnings.every(label => typeof label === "string")
+}
+
+function matchesCampaign(row: unknown, requestId: string, conversationId: string): row is CampaignState {
+  if (!isRecord(row) || row.requestId !== requestId) return false
+  if (row.status === "unavailable") return true
+  if (!campaignId(row.runId) || !campaignId(row.actionId) || (row.channel !== "google" && row.channel !== "instagram")) return false
+  const command = row.command
+  if (command !== undefined && (row.status === "changed" || !isRecord(command) || command.requestId !== requestId ||
+      command.conversationId !== conversationId || command.channel !== row.channel ||
+      !campaignId(command.offerId) || !Number.isSafeInteger(command.expectedOfferRevision) ||
+      (command.baseVersionId !== null && !campaignId(command.baseVersionId)) ||
+      (command.refinement !== undefined && typeof command.refinement !== "string") ||
+      !isRecord(command.brief) || typeof command.brief.goal !== "string")) return false
+  if (row.status === "ready") {
+    return validVersion(row.version) && (row.latestEdit === undefined || validVersion(row.latestEdit)) &&
+      typeof row.newerWork === "boolean"
+  }
+  return typeof row.usagePending === "boolean" && (row.retryable === undefined || typeof row.retryable === "boolean") &&
+    (row.inputHint === undefined || row.inputHint === "brand_voice" || row.inputHint === "offer_change_required" || row.inputHint === "offer_conflict") &&
+    (row.status === "failed" || row.status === "pending" || row.status === "needs_input" || row.status === "changed")
+}
+
+/** No submission side effects. Resolve only the page the UI is currently rendering. */
+export async function readStudioCampaigns(workspaceId: string, conversationId: string,
+  requestIds: readonly string[], signal?: AbortSignal): Promise<StudioClientResult<CampaignState[]>> {
+  const ids = [...new Set(requestIds)]
+  if (!ids.length) return { ok: true, data: [] }
+  if (ids.length > STUDIO_MESSAGE_PAGE || !ids.every(campaignId)) return failureFromBody(400, { error: "invalid_input" })
+  const query = new URLSearchParams({ workspaceId })
+  for (const id of ids) query.append("requestId", id)
+  const url = `/api/studio/conversations/${encodeURIComponent(conversationId)}/campaigns?${query}`
+  const response = await request<{ campaigns?: unknown }>(url, { signal })
+  if (!response.ok) return response
+  const rows = response.data.campaigns
+  if (!Array.isArray(rows) || rows.length !== ids.length || !rows.every((row, i) => matchesCampaign(row, ids[i], conversationId))) {
+    return { ok: false, status: 200, code: "unavailable", error: "invalid_response" }
+  }
+  return { ok: true, data: rows }
 }
 
 function isStudioConversation(value: unknown): value is StudioConversation {

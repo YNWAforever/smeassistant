@@ -1,4 +1,5 @@
 import type { WorkspaceAgentKey, TemplateKey } from "@/lib/workspace/templates";
+import type { CampaignCommand } from "@/lib/studio/types";
 import type { ActionOverview } from "@/lib/workspace/overview";
 import type { Offer, OfferInput } from "@/lib/workspace/offers";
 import type { PackOverview } from "@/lib/workspace/packs-model";
@@ -110,7 +111,14 @@ export function recordOwnerCheck(actionId: string, command: OwnerCheckCommand & 
   return post(`/api/actions/${encodeURIComponent(actionId)}/owner-check`, command);
 }
 
-export function runAction(actionId: string, body: { agentKey?: WorkspaceAgentKey; inputs?: Record<string, unknown> } = {}): Promise<ClientResult<RunActionResult>> {
+type StandardRunInput = { agentKey?: WorkspaceAgentKey; inputs?: Record<string, unknown> };
+export type CampaignRunResult = Omit<RunActionResult, "state"> & {
+  state: RunActionResult["state"] | "queued" | "running" | "timed_out" | "cancelled";
+  replayed?: boolean;
+};
+export function runAction(actionId: string, body: { campaign: CampaignCommand }): Promise<ClientResult<CampaignRunResult>>;
+export function runAction(actionId: string, body?: StandardRunInput): Promise<ClientResult<RunActionResult>>;
+export function runAction(actionId: string, body: StandardRunInput | { campaign: CampaignCommand } = {}): Promise<ClientResult<CampaignRunResult>> {
   return post(`/api/actions/${encodeURIComponent(actionId)}/run`, body);
 }
 
@@ -366,7 +374,10 @@ export type OfferResult = { offer: Offer };
 export type ConfirmOfferResult = { kind: "confirmed" | "already-confirmed"; revision: number };
 export type ArchiveOfferResult = { kind: "archived" | "already-archived"; cancelledActions: number };
 export type PromotionChannel = "instagram" | "google";
-export type CreatePromotionsResult = { actions: Array<{ channel: PromotionChannel; actionId: string; created: boolean }> };
+export type CreatePromotionsResult = { actions: Array<{
+  channel: PromotionChannel; actionId: string; created: boolean;
+  latestVersion?: { versionId: string; versionNo: number; offerRevision: number | null; body?: string };
+}> };
 export type UsageResult = { period: string; approved_deliveries: number; allowance: number | null; tier: string };
 
 export function createOffer(workspaceId: string, body: OfferInput): Promise<ClientResult<OfferResult>> {
@@ -387,8 +398,12 @@ export function archiveOffer(offerId: string): Promise<ClientResult<ArchiveOffer
 }
 
 /** One action per channel; a repeat or a double click returns the same ids with `created: false`. Calls no model. */
-export function createPromotions(offerId: string, channels?: PromotionChannel[]): Promise<ClientResult<CreatePromotionsResult>> {
-  return post(`/api/offers/${encodeURIComponent(offerId)}/promotions`, channels ? { channels } : {});
+export function createPromotions(
+  offerId: string, channels?: PromotionChannel[], scope?: Pick<CampaignCommand, "conversationId" | "expectedOfferRevision">,
+): Promise<ClientResult<CreatePromotionsResult>> {
+  if (scope && channels?.length !== 1) return Promise.resolve({ ok: false, status: 400, error: "invalid_campaign" });
+  const payload = scope ? { channels, conversationId: scope.conversationId, expectedOfferRevision: scope.expectedOfferRevision } : { channels };
+  return post(`/api/offers/${encodeURIComponent(offerId)}/promotions`, payload);
 }
 
 /** The same read the sidebar and the delivery card use, so the disclosure quotes the real allowance. */

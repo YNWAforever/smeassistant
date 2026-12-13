@@ -47,6 +47,7 @@ import { LegacyNotesBanner } from "./legacy-notes-banner"
 import { StudioMessageThread, type StudioThreadError } from "./message-thread"
 import { StudioShareDialog } from "./share-dialog"
 import { studioBlockedText, studioErrorText } from "./studio-errors"
+import { useCampaignConversation } from "./use-campaign-conversation"
 
 export type StudioViewProps = {
   locale: PrototypeLocale
@@ -181,6 +182,11 @@ function accessLost(failure: { code?: string; status?: number }) {
 
 function studioUrl(location: string, chat: string | null, goal?: "preserve" | "promote_offer") {
   const url = new URL(window.location.href)
+  if (goal !== "preserve") {
+    url.searchParams.delete("review")
+    url.searchParams.delete("version")
+    if (url.hash.startsWith("#studio-campaign-")) url.hash = ""
+  }
   url.searchParams.set("location", location)
   if (chat) {
     url.searchParams.set("chat", chat)
@@ -314,9 +320,9 @@ function StudioReader({
   useLayoutEffect(() => {
     const permitted = new Set<string | null>(locations.map(row => row.id))
     if (allowWorkspaceWide) permitted.add(null)
-    session.restrict(userId, workspaceId, permitted)
+    session.restrict(userId, workspaceId, permitted, role === "owner" || role === "manager")
     if (readOnly) session.forget(slot)
-  }, [session, slot, locations, allowWorkspaceWide, readOnly, userId, workspaceId])
+  }, [session, slot, locations, allowWorkspaceWide, readOnly, userId, workspaceId, role])
 
   useLayoutEffect(() => {
     if (!initialGoalId || goalHandled.current || invalidScope || initialActiveId || activeId || locationSlug !== initialLocationSlug) return
@@ -539,6 +545,29 @@ function StudioReader({
     return true
   }
 
+  function bindCreated(conversation: StudioConversation) {
+    session.bindConversation(slot, conversation.id)
+    setConversations((current) => mergeConversation(current, conversation))
+    setActiveId(conversation.id)
+    setMessages([])
+    setHasMore(false)
+    syncUrl(conversation.id)
+  }
+
+  async function refreshCampaignHistory(chat: string, afterSeq: number, operation: number) {
+    const gap = pendingGapRef.current
+    const from = gap?.conversationId === chat ? Math.min(afterSeq, gap.afterSeq) : afterSeq
+    const interval = await readConversationInterval(chat, from, operation)
+    if (interval.kind === "stale" || operation !== operationRef.current) return
+    if (interval.kind === "failed") {
+      if (accessLost(interval)) return revoke()
+      pendingGapRef.current = { conversationId: chat, afterSeq: from }
+      return
+    }
+    pendingGapRef.current = null
+    mergeInterval(interval)
+  }
+
   async function send(text: string) {
     const content = text.trim()
     if (!content || content.length > STUDIO_MESSAGE_MAX || submitDisabled) return
@@ -562,12 +591,7 @@ function StudioReader({
       }
       if (created.data.locationId !== locationId || created.data.status !== "active" || created.data.accessRole !== "owner") return revoke()
       conversationId = created.data.id
-      session.bindConversation(slot, conversationId)
-      setConversations((current) => mergeConversation(current, created.data))
-      setActiveId(created.data.id)
-      setMessages([])
-      setHasMore(false)
-      syncUrl(created.data.id)
+      bindCreated(created.data)
     }
 
     const baseSeq = messages.reduce((max, message) => Math.max(max, message.seq), 0)
@@ -771,7 +795,7 @@ function StudioReader({
   const invalidRetryDraft = retryIntent?.kind === "send" && (!draftText.trim() || draftText.length > STUDIO_MESSAGE_MAX)
 
   function retry() {
-    if (recovering || streaming || sending || loadingConversation || loadingEarlier || invalidRetryDraft) return
+    if (recovering || streaming || sending || loadingConversation || loadingEarlier || invalidRetryDraft || campaign.refinement) return
     const intent = retryIntent
     if (!intent) return
     setError(null)
@@ -810,6 +834,7 @@ function StudioReader({
       ? allowWorkspaceWide ? "all" : undefined
       : locations.find(row => row.id === selected.locationId)?.slug
     if (!slug || selected.id !== conversationId) return revoke()
+    campaign.reset()
     setAiBlocked(null)
     setShareOpen(false)
     setContextOpen(false)
@@ -839,12 +864,17 @@ function StudioReader({
   }
 
   function newConversation() {
+    startConversation(false)
+  }
+
+  function startConversation(promotion: boolean) {
     if (streaming || sending) return
     if (!activeId) {
       if (!session.confirmDiscard(slot)) return
       session.forget(slot)
     }
     beginOperation()
+    campaign.reset()
     // Starting over also replaces an unsaved draft whose activeId is still null.
     setNewChatKey((key) => key + 1)
     setActiveId(null)
@@ -858,7 +888,7 @@ function StudioReader({
     setShareOpen(false)
     setVerified(null)
     pendingGapRef.current = null
-    const restore = role !== "viewer" && !!session.read({ ...slot, conversationId: null }).brief
+    const restore = role !== "viewer" && (promotion || !!session.read({ ...slot, conversationId: null }).brief)
     setCampaignOpen(restore)
     syncUrl(null, locationSlug, restore)
     setRailOpen(false)
@@ -888,6 +918,7 @@ function StudioReader({
     const next = locations.find(row => row.slug === slug)
     if (slug === "all" ? !allowWorkspaceWide : !next) return
     beginOperation()
+    campaign.reset()
     pendingGapRef.current = null
     setAiBlocked(null)
     setShareOpen(false)
@@ -971,10 +1002,22 @@ function StudioReader({
   const composerDisabled = streaming || sending || recovering || loadingConversation || readOnly || checkingEvidence
   // The outgoing reader will abort any turn when the new server page mounts.
   // Allow edits to the destination slot but wait for that page before sending.
-  const submitDisabled = composerDisabled || awaitingReader || routing
+  const readerDisabled = composerDisabled || awaitingReader || routing
   const showCampaign = campaignOpen && canSaveVersions && !awaitingReader && !routing &&
     initialLocationSlug === locationSlug && campaignInputs?.locationSlug === locationSlug &&
     (initialActiveId ? campaignResume?.conversationId === activeId && activeId === initialActiveId : !campaignResume)
+  const campaign = useCampaignConversation({
+    slot, messages, workspaceSlug, locationSlug, revoke, sending, setSending,
+    enabled: !invalidScope && !loadingConversation && !awaitingReader,
+    showBrief: showCampaign, fresh: !campaignResume, writable: canSaveVersions && !invalidScope,
+    aiStatus: showCampaign ? campaignInputs?.aiStatus : undefined,
+    disabled: readerDisabled || loadingEarlier,
+    begin: beginOperation, current: operation => operationRef.current === operation,
+    history: refreshCampaignHistory, bind: bindCreated, focus: () => setFocusKey(key => key + 1),
+    newBrief: () => startConversation(true),
+  })
+  const { refinement } = campaign
+  const submitDisabled = readerDisabled || campaign.pending || !!refinement?.disabled
   const homeHref = `/${locale}/owner/${workspaceSlug}?location=${encodeURIComponent(locationSlug)}`
   const notesHref = `/${locale}/owner/${workspaceSlug}/conversation/notes?location=${encodeURIComponent(locationSlug)}`
 
@@ -1094,6 +1137,7 @@ function StudioReader({
               locationSlug={locationSlug}
               conversationId={activeId}
               messages={messages}
+              campaignTurn={campaign.turn}
               optimisticUser={optimisticUser}
               pending={pending}
               streaming={streaming}
@@ -1103,21 +1147,21 @@ function StudioReader({
               error={error}
               onRetry={retry}
               canSaveVersions={canSaveVersions}
-              brief={showCampaign && campaignInputs && (
+              brief={campaign.tail || (campaign.brief && campaignInputs && (
                 <StudioCampaignBrief
+                  key={campaign.brief.resume?.requestId ?? "new"}
                   slot={slot}
                   workspaceSlug={workspaceSlug}
                   locationName={location?.name ?? workspaceName}
                   campaign={campaignInputs}
-                  resume={campaignResume}
-                  disabled={submitDisabled}
+                  {...campaign.brief}
                   onSwitchScope={() => {
                     locationSelect.current?.focus()
                     try { locationSelect.current?.showPicker?.() } catch { /* The focused native select remains usable. */ }
                   }}
                   onPlanInChat={prepareStarter}
                 />
-              )}
+              ))}
               empty={
                 <StudioEmptyState
                   locale={locale}
@@ -1142,22 +1186,24 @@ function StudioReader({
             selected={evidence}
             onAccessLost={revoke}
             onChange={setEvidence}
-            disabled={submitDisabled}
+            disabled={submitDisabled || !!refinement}
             canUpload={role === "owner"}
           />
           <StudioComposer
             locale={locale}
-            value={draftText}
-            onChange={setDraftText}
-            onSend={() => void send(draftText)}
+            refinement={refinement}
+            maxLength={refinement ? 240 : STUDIO_MESSAGE_MAX}
+            value={refinement?.text ?? draftText}
+            onChange={refinement?.onChange ?? setDraftText}
+            onSend={refinement?.onSend ?? (() => void send(draftText))}
             onStop={stopTurn}
             streaming={streaming}
             disabled={composerDisabled}
             submitDisabled={submitDisabled}
-            blockedNote={blockedNote}
+            blockedNote={refinement?.note ?? blockedNote}
             onClearBlocked={aiBlocked ? () => setAiBlocked(null) : undefined}
             focusKey={campaignOpen && !focusKey ? undefined : focusKey}
-            dictationContext={JSON.stringify([workspaceId, locationSlug, activeId, newChatKey])}
+            dictationContext={JSON.stringify([workspaceId, locationSlug, activeId, newChatKey, refinement?.versionId])}
           />
         </section>
 

@@ -5,6 +5,8 @@ import {
   isRetryableStudioFailure,
   parseStudioStreamEvent,
   readStudioConversation,
+  readStudioCampaigns,
+  isKnownStudioPart,
   streamStudioMessage,
 } from "./client"
 import type { StudioConversation, StudioMessage, StudioStreamEvent } from "./types"
@@ -55,6 +57,35 @@ const message: StudioMessage = {
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.clearAllMocks()
+})
+
+describe("campaign lookups", () => {
+  const requestId = "44444444-4444-4444-8444-444444444444"
+  const part = { kind: "campaign", requestId, actionId: "aaaaaaaa-1111-4111-8111-111111111111", runId: "aaaa1111-2222-4222-8222-222222222222" }
+  it("recognizes the persisted marker and rejects malformed ids", () => {
+    expect(isKnownStudioPart(part)).toBe(true)
+    expect(isKnownStudioPart({ ...part, runId: null })).toBe(false)
+    expect(isKnownStudioPart({ ...part, requestId: "invalid" })).toBe(false)
+  })
+  it("rejects malformed retry metadata and foreign brief context", async () => {
+    const row = { ...part, status: "failed", channel: "google", usagePending: false }
+    for (const invalid of [{ retryable: "yes" }, { inputHint: "private" }, { command: {
+      requestId, channel: "google", conversationId: "other", expectedOfferRevision: 1, offerId: part.runId, brief: { goal: "hidden" },
+    } }]) {
+      stubFetch(() => jsonResponse({ campaigns: [{ ...row, ...invalid }] }))
+      expect(await readStudioCampaigns("workspace", conversation.id, [requestId])).toMatchObject({ ok: false, error: "invalid_response" })
+    }
+  })
+  it("loads a deduplicated page with GET and rejects responses for unrelated requests", async () => {
+    const states = [{ requestId, status: "unavailable" }]
+    const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ campaigns: states }))
+      .mockResolvedValueOnce(Response.json({ campaigns: [{ requestId: "foreign", status: "unavailable" }] }))
+    vi.stubGlobal("fetch", fetcher)
+    const signal = new AbortController().signal
+    expect(await readStudioCampaigns("workspace", conversation.id, [requestId, requestId], signal)).toEqual({ ok: true, data: states })
+    expect(fetcher).toHaveBeenCalledWith(`/api/studio/conversations/${conversation.id}/campaigns?workspaceId=workspace&requestId=${requestId}`, expect.objectContaining({ method: "GET", signal }))
+    expect(await readStudioCampaigns("workspace", conversation.id, [requestId])).toMatchObject({ ok: false, code: "unavailable" })
+  })
 })
 
 describe("parseStudioStreamEvent", () => {

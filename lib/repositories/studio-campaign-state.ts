@@ -22,6 +22,7 @@ type Row = {
   usage_pending: boolean;
   stranded: boolean;
   needs_input: boolean;
+  input_hint: "brand_voice" | "offer_change_required" | "offer_conflict" | null;
   editable_command: unknown;
   original: StoredVersion | null;
   latest_edit: StoredVersion | null;
@@ -51,7 +52,14 @@ function toState(row: Row): CampaignState {
       newerWork: row.latest_id !== (row.latest_edit ?? row.original).versionId,
     };
   }
-  return { ...ref, status: row.needs_input ? "needs_input" : "failed", usagePending };
+  if (row.state === "succeeded" && !row.needs_input) return { requestId: row.request_id, status: "unavailable" };
+  // A failed attempt can outlive its base. Never invite the owner to re-run
+  // yesterday's command against a teammate's new version.
+  if (command && command.baseVersionId !== row.latest_id) return { ...work, status: "changed", usagePending };
+  const retryable = !!command && !usagePending && !row.needs_input && !row.input_hint &&
+    ["failed", "timed_out", "cancelled"].includes(row.state);
+  return { ...ref, status: row.needs_input ? "needs_input" : "failed", usagePending,
+    ...(retryable && { retryable }), ...(command && row.input_hint && { inputHint: row.input_hint }) };
 }
 
 // Only fixed aliases are accepted. Neither the provider output JSON nor version metadata leaves this query.
@@ -68,12 +76,15 @@ export async function readCampaignStates(
   const { rows } = await db.query<Row>(
     `SELECT r.input #>> '{campaign,requestId}' AS request_id, r.id AS run_id, r.action_id, a.offer_id, r.state,
             r.input #>> '{campaign,channel}' AS channel,
-            r.state='failed' AND r.error='version_conflict' AS version_conflict,
+            r.state='failed' AND r.error IN ('version_conflict','offer_changed','forbidden','conversation_unavailable') AS version_conflict,
             CASE WHEN c.status='active' AND wm.role IN ('owner','manager')
                  AND (c.created_by=$3 OR sm.role='editor') THEN r.input->'campaign' END AS editable_command,
             r.input #>> '{provider_usage,status}' IN ('pending','unknown','partial') AS usage_pending,
             COALESCE(r.started_at,r.created_at) <= now()-($6::double precision * interval '1 millisecond') AS stranded,
             jsonb_typeof(r.output->'facts_needed')='array' AND r.output->'facts_needed' <> '[]'::jsonb AS needs_input,
+            CASE WHEN r.error='offer_conflict' THEN 'offer_conflict'
+                 WHEN (r.output->'facts_needed') ? 'offer_change_required' THEN 'offer_change_required'
+                 WHEN (r.output->'facts_needed') ? 'brand_voice' THEN 'brand_voice' END AS input_hint,
             o.status='confirmed' AND o.confirmed_at IS NOT NULL AND NOT public.offer_is_expired(o.valid_until,o.workspace_id)
               AND r.input #> '{campaign,expectedOfferRevision}'=to_jsonb(o.revision)
               AND a.action_state NOT IN ('cancelled','dismissed','expired') AS current_offer,
