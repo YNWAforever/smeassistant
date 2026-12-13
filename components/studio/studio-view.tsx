@@ -61,6 +61,7 @@ export type StudioViewProps = {
   initialHasMore: boolean
   contextSummary: StudioContextSummary
   chips: StudioPromptChip[]
+  initialGoalId?: string
 }
 
 type AiBlocked = "ai_paused" | "ai_unavailable"
@@ -151,7 +152,7 @@ export function StudioView(props: StudioViewProps) {
   const { workspaceId, userId, locale, workspaceSlug, locationSlug, activeConversationId, locations, role, allowWorkspaceWide } = props
   const active = props.conversations.find(row => row.id === activeConversationId)
   const scope = JSON.stringify([userId, workspaceId, role, locationSlug, activeConversationId, active?.status, active?.accessRole,
-    allowWorkspaceWide, locations.map(location => location.id)])
+    allowWorkspaceWide, locations.map(location => location.id), props.initialGoalId])
   // Server navigation replaces the entire reader, including pending operations.
   // The workspace draft provider deliberately outlives that reader.
   return (
@@ -207,6 +208,7 @@ function StudioReader({
   initialHasMore,
   contextSummary,
   chips,
+  initialGoalId,
 }: StudioViewProps & { revoke: () => void }) {
   const router = useRouter()
   const t = studioText(locale)
@@ -249,6 +251,7 @@ function StudioReader({
   const [listFailed, setListFailed] = useState(false)
   const operationRef = useRef(0)
   const draftRevision = useRef(0)
+  const goalHandled = useRef(false)
   const turnRef = useRef<TurnRecord | null>(null)
   const recheckTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -306,6 +309,17 @@ function StudioReader({
   }, [session, slot, locations, allowWorkspaceWide, readOnly, userId, workspaceId])
 
   useLayoutEffect(() => {
+    if (!initialGoalId || goalHandled.current || invalidScope || initialActiveId || activeId || locationSlug !== initialLocationSlug) return
+    goalHandled.current = true
+    // Hydration starts with an empty snapshot even when this shop has a draft.
+    // Read the live slot once so neither a remount nor a later edit is overwritten.
+    const current = session.read(slot)
+    if (current.message || current.evidence.length || current.brief || current.refinement) return
+    const goal = chips.find(chip => chip.id === initialGoalId)
+    if (goal) session.update(slot, { message: goal.message })
+  }, [initialGoalId, invalidScope, initialActiveId, activeId, locationSlug, initialLocationSlug, session, slot, chips])
+
+  useLayoutEffect(() => {
     if (invalidScope) return
     const href = studioUrl(initialLocationSlug, initialActiveId, true)
     if (href !== window.location.pathname + window.location.search + window.location.hash) {
@@ -339,6 +353,12 @@ function StudioReader({
     draftRevision.current += 1
     const target = { ...slot, conversationId }
     session.update(target, { message: typeof text === "string" ? text : text(session.read(target).message) })
+  }
+
+  function prepareStarter(message: string) {
+    const current = session.read(slot).message
+    if (!current.includes(message)) setDraftText(current ? `${current}\n${message}` : message)
+    setFocusKey(key => key + 1)
   }
 
   async function exportTranscript() {
@@ -1066,8 +1086,9 @@ function StudioReader({
                   locale={locale}
                   workspaceName={workspaceName}
                   chips={initialLocationSlug === locationSlug ? chips : []}
+                  draftText={draftText}
                   disabled={submitDisabled}
-                  onStarter={(message) => void send(message)}
+                  onStarter={prepareStarter}
                 />
               }
             />

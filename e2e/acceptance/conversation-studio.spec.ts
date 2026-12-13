@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
+import type { Page } from "@playwright/test";
 import { studioText } from "../../lib/studio/copy";
 
 import { test, expect, signIn, waitForHydration } from "../../test/e2e/fixtures";
@@ -25,6 +26,19 @@ const AUTHORITY_ROUTE = /\/api\/(versions|actions\/[^/]+\/(approve|export|applie
 
 const ANSWER = "Start with the unanswered reviews. They are the highest-priority open action.";
 const TITLE = "Review replies first";
+
+async function chooseStarter(page: Page, id: "starter_priorities" | "starter_ig") {
+  const copy = studioText("en");
+  const starter = copy.empty.starters.find(chip => chip.id === id)!;
+  await waitForHydration(page);
+  await page.locator(".studio-starters").getByRole("button", { name: starter.label, exact: true }).click();
+  await expect(page.getByLabel(copy.composer.label)).toHaveValue(starter.message);
+  await expect(page.getByLabel(copy.composer.label)).toBeFocused();
+}
+
+async function sendDraft(page: Page) {
+  await page.getByRole("button", { name: studioText("en").composer.send, exact: true }).click();
+}
 
 /** The fixture model answers the classifier with JSON (including a first-turn title), then streams the prose answer. */
 async function setModelScript(environment: AcceptanceEnvironment) {
@@ -398,10 +412,14 @@ test.describe("Conversation Studio", () => {
     await expect(page.getByRole("heading", { name: "What should we work on?" })).toBeVisible();
     await expect(page.getByText("Nothing is approved, exported or published from this conversation")).toBeVisible();
 
-    // 2. A starter sends a real turn: create conversation, then stream the answer.
+    // 2. Only Send creates the conversation and streams the edited question.
+    await chooseStarter(page, "starter_priorities");
+    expect(requested.filter(entry => entry.startsWith("POST /api/studio/"))).toEqual([]);
+    const edited = "What should I do first on Friday?";
+    await page.getByLabel(studioText("en").composer.label).fill(edited);
     const created = page.waitForResponse((response) => response.url().endsWith("/api/studio/conversations") && response.request().method() === "POST" && response.status() === 201);
     const streamed = page.waitForResponse((response) => /\/api\/studio\/conversations\/[^/]+\/messages$/.test(new URL(response.url()).pathname) && response.request().method() === "POST");
-    await page.getByRole("button", { name: "What should I do first?" }).click();
+    await sendDraft(page);
     const conversation = (await (await created).json()).conversation as { id: string };
     expect(conversation.id).toMatch(/^[a-f0-9-]{36}$/);
     const streamResponse = await streamed;
@@ -411,7 +429,7 @@ test.describe("Conversation Studio", () => {
     // 3. The answer is in the same thread as the optimistic question, and the
     //    URL now names the conversation (?chat=) without a full navigation.
     const thread = page.locator(".studio-thread");
-    await expect(thread.locator(".studio-message-user").first()).toContainText("What should I do first");
+    await expect(thread.locator(".studio-message-user").first()).toContainText(edited);
     await expect(thread.locator(".studio-message-assistant").last()).toContainText("Start with the unanswered reviews", { timeout: 90_000 });
     // The answer is the model's prose, not the classifier's raw JSON envelope.
     await expect(thread.locator(".studio-message-assistant").last()).not.toContainText('"intent"');
@@ -428,7 +446,7 @@ test.describe("Conversation Studio", () => {
     await waitForHydration(page);
     const rail = page.locator(".studio-rail");
     await expect(rail).toContainText(TITLE);
-    await expect(page.locator(".studio-message-user").first()).toContainText("What should I do first");
+    await expect(page.locator(".studio-message-user").first()).toContainText(edited);
     await expect(page.locator(".studio-message-assistant").first()).toBeVisible();
 
     // 5. Reopen from the rail and read the history again.
@@ -466,8 +484,8 @@ test.describe("Conversation Studio", () => {
     await signIn(page, environment, merchant);
 
     await page.goto(`/en/owner/${merchant.slug}/conversation?location=primary`);
-    await waitForHydration(page);
-    await page.getByRole("button", { name: "Plan this week's IG post" }).click();
+    await chooseStarter(page, "starter_ig");
+    await sendDraft(page);
     await expect(page.locator(".studio-artifact-card")).toBeVisible({ timeout: 90_000 });
     await expect(page.locator(".studio-artifact-card")).toContainText("This week at the shop");
 
@@ -602,8 +620,11 @@ test.describe("Conversation Studio", () => {
     await expect(page).toHaveURL(new RegExp(`/en/owner/${merchant.slug}/conversation\\?action=`));
     await expect(page.getByRole("heading", { name: "What should we work on?" })).toBeVisible();
 
-    // The action is a contextual starter, not a prefilled answer or an authority.
+    // The authorized action provides an editable question.
+    await waitForHydration(page);
     await page.getByRole("button", { name: "Help with: Reply to reviews" }).click();
+    await expect(page.getByLabel(studioText("en").composer.label)).toHaveValue(/Reply to reviews/);
+    await sendDraft(page);
     await expect(page.locator(".studio-message-assistant").last()).toContainText("Start with the unanswered reviews", { timeout: 90_000 });
     expect(new URL(page.url()).searchParams.get("chat")).toMatch(/^[a-f0-9-]{36}$/);
   });
@@ -655,7 +676,8 @@ test.describe("Conversation Studio", () => {
     await setModelScript(environment);
     await signIn(page, environment, merchant, "owner");
     await page.goto(`/en/owner/${merchant.slug}/conversation`);
-    await page.getByRole("button", { name: "What should I do first?" }).click();
+    await chooseStarter(page, "starter_priorities");
+    await sendDraft(page);
     await expect(page.locator(".studio-message-assistant").last()).toContainText("Start with the unanswered reviews", { timeout: 90_000 });
     const conversationId = new URL(page.url()).searchParams.get("chat");
     expect(conversationId).toMatch(/^[a-f0-9-]{36}$/);
@@ -695,7 +717,8 @@ test.describe("Conversation Studio", () => {
     await setModelScript(environment);
     await signIn(page, environment, merchant, "owner");
     await page.goto(`/en/owner/${merchant.slug}/conversation`);
-    await page.getByRole("button", { name: "What should I do first?" }).click();
+    await chooseStarter(page, "starter_priorities");
+    await sendDraft(page);
     await expect(page.locator(".studio-message-assistant").last()).toContainText("Start with the unanswered reviews", { timeout: 90_000 });
     const conversation = sql(environment.db, `select id from studio_conversations where workspace_id='${merchant.workspaceId}' and created_by=(select id from app_users where email='${merchant.emails.owner}');`);
     expect(conversation).toMatch(/^[a-f0-9-]{36}$/);

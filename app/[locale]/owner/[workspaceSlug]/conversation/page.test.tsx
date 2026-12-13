@@ -124,18 +124,48 @@ it("keeps explicit workspace-wide history separate from the branch in an old lin
   });
 });
 
-it.each([{ new: "1", chat: chat.id, ask: "write_ig" }, { ask: "plan_week" }] as const)(
-  "keeps a fresh goal and filters forbidden rail entries for %o", async query => {
+it.each([
+  [{ new: "1", chat: chat.id, ask: "write_ig" }, "starter_ig"],
+  [{ ask: "reply_reviews" }, "starter_draft"],
+  [{ ask: "plan_week" }, "starter_week"],
+] as const)(
+  "keeps a fresh goal and filters forbidden rail entries for %o", async (query, id) => {
     const view = await open(query, [a.id]);
     expect(view.props).toMatchObject({
       activeConversationId: null, locationSlug: a.slug, locations: [a],
       conversations: [expect.objectContaining({ id: recent.id })],
-      chips: expect.arrayContaining([expect.objectContaining({ id: `ask:${query.ask}` })]),
+      initialGoalId: id,
     });
+    expect(view.props.chips[0].id).toBe(id);
+    expect(view.props.chips.filter((chip: { id: string }) => chip.id === id)).toHaveLength(1);
+    expect(view.props.chips.length).toBeLessThanOrEqual(3);
     expect(mocks.get).not.toHaveBeenCalled();
     expect(mocks.messages).not.toHaveBeenCalled();
   },
 );
+
+it("never prepares a goal for an explicit saved chat or an unknown Ask key", async () => {
+  mocks.get.mockResolvedValue(chat);
+  const saved = await open({ chat: chat.id, ask: "write_ig" });
+  expect(saved.props.activeConversationId).toBe(chat.id);
+  expect(saved.props.initialGoalId).toBeUndefined();
+  const unknown = await open({ new: "1", ask: "arbitrary text" });
+  expect(unknown.props.initialGoalId).toBeUndefined();
+  expect(JSON.stringify(unknown.props.chips)).not.toContain("arbitrary text");
+});
+
+it("ranks only an authorized action and its revision question before Instagram", async () => {
+  const action = { id: recent.id, title: "Update the menu" };
+  const query = { ask: "revise_action", action: action.id };
+  const missing = await open(query);
+  expect(missing.props.chips.map((chip: { id: string }) => chip.id)).toEqual(["starter_ig", "context"]);
+  mocks.briefing.mockResolvedValueOnce({ briefing: { openActions: [action] }, promptChips: [] });
+  const view = await open(query);
+  expect(view.props.chips.map((chip: { id: string }) => chip.id))
+    .toEqual(["ask:revise_action", `action:${action.id}`, "starter_ig"]);
+  expect(view.props.chips[0].message).toContain(action.title);
+  expect(view.props.initialGoalId).toBeUndefined();
+});
 
 it("returns not found before reading workspace data when either flag is off", async () => {
   vi.stubEnv("CONVERSATION_HOME_ENABLED", "true");

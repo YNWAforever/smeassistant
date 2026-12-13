@@ -1,12 +1,23 @@
 import { renderToStaticMarkup } from "react-dom/server"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
   usePathname: () => "/en/owner/shop",
   useSearchParams: () => new URLSearchParams(),
 }))
+vi.mock("@/lib/workspace/page-context", () => ({
+  loadOwnerPage: async () => ({
+    locale: "en", workspaceSlug: "shop", locationSlug: "branch", locations: [], query: {},
+    ctx: { workspace: { id: "ws", timezone: "Asia/Hong_Kong" }, locations: [] },
+    membership: { role: "owner" },
+  }),
+}))
+vi.mock("@/lib/workspace/queries-pages", () => ({ getHomeBrief: async () => brief() }))
+vi.mock("@/lib/workspace/problems", () => ({ loadWorkspaceProblems: async () => null }))
+vi.mock("@/lib/workspace/getting-started", () => ({ loadGettingStarted: async () => null }))
 
+import WorkspaceHome from "@/app/[locale]/owner/[workspaceSlug]/(today)/page"
 import { HomeView } from "./home-view"
 import type { HomeBrief } from "@/lib/workspace/queries-pages"
 import type { ActionOverview } from "@/lib/workspace/overview"
@@ -42,20 +53,36 @@ function brief(overrides: Partial<HomeBrief> = {}): HomeBrief {
 }
 
 describe("owner home v2", () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  it.each([
+    ["true", "true"], ["false", "true"], ["true", "false"], ["false", "false"],
+  ])("keeps a scoped Tasks path when Home=%s and Studio=%s", async (home, studio) => {
+    vi.stubEnv("VERCEL_ENV", "preview")
+    vi.stubEnv("CONVERSATION_HOME_ENABLED", home)
+    vi.stubEnv("CONVERSATION_STUDIO_ENABLED", studio)
+    const html = renderToStaticMarkup(await WorkspaceHome({ params: Promise.resolve({ locale: "en", workspaceSlug: "shop" }) }))
+    if (home === "true" && studio === "true") {
+      expect(html).toContain("Ask Kinnso to write or change something")
+      for (const ask of ["write_ig", "reply_reviews", "plan_week"]) {
+        expect(html).toContain(`href="/en/owner/shop/conversation?new=1&amp;ask=${ask}&amp;location=branch"`)
+      }
+      expect(html.match(/ask=/g)).toHaveLength(3)
+    } else {
+      expect(html).not.toContain("/conversation")
+      expect(html).not.toContain("ask Kinnso")
+      expect(html).toContain('href="/en/owner/shop/actions?location=branch"')
+    }
+    expect(html).not.toContain("assistant-launcher")
+  })
+
   it("leads with one next step and its action link", () => {
-    const html = renderToStaticMarkup(<HomeView locale="en" workspaceSlug="shop" timezone="Asia/Hong_Kong" locations={[{ slug: "branch", name: "Branch" }]} brief={brief()} role="owner" />)
+    const html = renderToStaticMarkup(<HomeView locale="en" workspaceSlug="shop" timezone="Asia/Hong_Kong" locations={[{ slug: "branch", name: "Branch" }]} brief={brief()} role="owner" studioEnabled />)
     expect(html).toContain("One next step, the drafts waiting for you")
     expect(html).toContain("Next step")
     expect(html).toContain("Post this week&#x27;s update")
     expect(html).toContain("/en/owner/shop/actions/action-1?version=version-1")
     expect(html).toContain("Review draft")
-  })
-
-  it("offers one Kinnso entry without a second assistant launcher", () => {
-    const html = renderToStaticMarkup(<HomeView locale="en" workspaceSlug="shop" timezone="Asia/Hong_Kong" locations={[]} brief={brief()} role="owner" />)
-    expect(html).toContain("Ask Kinnso to write or change something")
-    expect(html).toContain("ask=write_ig")
-    expect(html).not.toContain("assistant-launcher")
   })
 
   it("shows the month as effort counts and never a score", () => {

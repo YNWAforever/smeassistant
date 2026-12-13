@@ -6,7 +6,7 @@ import { StudioUnavailable } from "@/components/studio/draft-session";
 import { canAccessStudioLocation, resolveStudioScope } from "@/lib/studio/active-scope";
 import { studioRepository, toStudioConversation, toStudioMessage } from "@/lib/repositories/studio";
 import { buildStudioBriefing, type StudioBriefingResult } from "@/lib/studio/context";
-import { ensureStudioStarter } from "@/lib/studio/chips";
+import { resolveStudioStarters, studioGoalId } from "@/lib/studio/chips";
 import { conversationStudioEnabled } from "@/lib/studio/flag";
 import { studioText, formatStudioCopy } from "@/lib/studio/copy";
 import {
@@ -14,7 +14,6 @@ import {
   STUDIO_MESSAGE_PAGE,
   type StudioContextSummary,
   type StudioMessage,
-  type StudioPromptChip,
 } from "@/lib/studio/types";
 import { loadOwnerPage, ownerPageMetadata, type OwnerPageProps } from "@/lib/workspace/page-context";
 import { conversationHomeEnabled } from "@/lib/workspace/conversation-flag";
@@ -127,40 +126,24 @@ export default async function StudioPage(props: OwnerPageProps) {
     ? text.deepLink.explainPriority
     : askKey === "compare_priorities"
       ? text.deepLink.comparePriorities
-      : askKey === "revise_action"
+      : askKey === "revise_action" && requestedAction
         ? text.deepLink.reviseAction
         : null;
-  // Home's three suggestions use the same allowlist but reuse the briefing's
-  // model-backed starter copy, so a single click still starts a specific task.
-  const starterForAsk = askKey === "write_ig"
-    ? text.empty.starters.find((starter) => starter.id === "starter_ig")
-    : askKey === "reply_reviews"
-      ? text.empty.starters.find((starter) => starter.id === "starter_draft")
-      : askKey === "plan_week"
-        ? text.empty.starters.find((starter) => starter.id === "starter_priorities")
-        : undefined;
-  const resolvedAsk = askCopy ?? starterForAsk;
-  const askChip: StudioPromptChip | null = askKey && resolvedAsk
-    ? {
-        id: `ask:${askKey}`,
-        label: resolvedAsk.label,
-        message: formatStudioCopy(resolvedAsk.message, { title: requestedAction?.title ?? "" }),
-      }
-    : null;
-  const chips: StudioPromptChip[] = [
-    ...(askChip ? [askChip] : []),
-    ...(requestedAction
-      ? [{
-          id: `action:${requestedAction.id}`,
-          label: formatStudioCopy(text.empty.actionStarterLabel, { title: requestedAction.title }),
-          message: formatStudioCopy(text.empty.actionStarterMessage, { title: requestedAction.title }),
-        }]
-      : []),
-    ...(briefing?.promptChips ?? text.empty.starters.map((starter) => ({ id: starter.id, label: starter.label, message: starter.message }))),
-  ];
-  // The model-backed IG workflow starter must remain reachable even when the
-  // briefing replaces the generic starters with contextual chips.
-  const chipsWithIg = ensureStudioStarter(chips, text.empty.starters, "starter_ig");
+  const chips = resolveStudioStarters({
+    askKey,
+    defaults: text.empty.starters,
+    briefing: briefing?.promptChips,
+    question: askCopy && {
+      id: `ask:${askKey}`,
+      label: askCopy.label,
+      message: formatStudioCopy(askCopy.message, { title: requestedAction?.title ?? "" }),
+    },
+    action: requestedAction && {
+      id: `action:${requestedAction.id}`,
+      label: formatStudioCopy(text.empty.actionStarterLabel, { title: requestedAction.title }),
+      message: formatStudioCopy(text.empty.actionStarterMessage, { title: requestedAction.title }),
+    },
+  });
 
   return (
     <StudioView
@@ -178,7 +161,8 @@ export default async function StudioPage(props: OwnerPageProps) {
       initialMessages={messages}
       initialHasMore={hasMore}
       contextSummary={contextSummary}
-      chips={chipsWithIg}
+      chips={chips}
+      initialGoalId={studioGoalId(askKey)}
     />
   );
 }

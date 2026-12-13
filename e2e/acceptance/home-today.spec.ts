@@ -1,6 +1,8 @@
 import type { Locator, Page } from "@playwright/test";
 import { test, expect, signIn } from "../../test/e2e/fixtures";
 
+const STUDIO_ENABLED = process.env.CONVERSATION_STUDIO_ENABLED === "true";
+
 /**
  * The redesigned Today answers one question on a 375×812 phone: what should I
  * do next? The next task, its explanation and its button must be visible
@@ -79,9 +81,13 @@ for (const visual of [
     await page.keyboard.press("Enter");
     await expect(why).not.toHaveAttribute("open");
 
-    // One Kinnso entry stays below the task; it is a link, never an inline assistant sheet.
-    await expect(page.locator(".home-v2-ask")).toBeVisible();
-    await expect(page.locator(".home-v2-ask a[href*='ask=']")).toHaveCount(3);
+    if (STUDIO_ENABLED) {
+      await expect(page.locator(".home-v2-ask")).toBeVisible();
+      await expect(page.locator(".home-v2-ask a[href*='ask=']")).toHaveCount(3);
+    } else {
+      await expect(page.locator(".home-v2 a[href*='/conversation']")).toHaveCount(0);
+      await expect(page.locator('.home-v2 a[href$="/actions?location=primary"]')).toBeVisible();
+    }
     await expect(page.locator(".assistant-launcher")).toHaveCount(0);
     await expect(page.locator(".home-v2-month")).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
@@ -93,9 +99,8 @@ test("desktop Business owns the supporting tools, and old links land on their ne
   await signIn(page, environment, merchant, "owner");
   await page.goto(`/en/owner/${merchant.slug}?location=all`);
   const sidebar = page.locator(".workspace-sidebar");
-  // Kinnso only appears when the conversation flags are on; acceptance leaves them off.
-  await expect(sidebar.locator("[data-slot='sidebar-menu'] a")).toHaveCount(4);
-  await expect(sidebar.locator("[data-slot='sidebar-menu'] a")).toHaveText(["Today", "Tasks", "Results", "Business"]);
+  const destinations = STUDIO_ENABLED ? ["Today", "Tasks", "Kinnso", "Results", "Business"] : ["Today", "Tasks", "Results", "Business"];
+  await expect(sidebar.locator("[data-slot='sidebar-menu'] a")).toHaveText(destinations);
   await page.screenshot({ path: test.info().outputPath("owner-today-desktop.png"), fullPage: true });
   const business = sidebar.getByRole("link", { name: "Business", exact: true });
   await business.click();

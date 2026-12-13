@@ -49,6 +49,7 @@ export type StudioCopy = {
     boundary: string
     actionStarterLabel: string
     actionStarterMessage: string
+    appendStarter: string
     starters: Array<{ id: string; label: string; message: string }>
   }
   composer: {
@@ -265,9 +266,11 @@ const en: StudioCopy = {
     body: "I can see this workspace's latest scan, open actions, drafts and brand facts. Ask a question, or tell me what you want to get done.",
     boundary: "Nothing is approved, exported or published from this conversation. You confirm every version.",
     actionStarterLabel: "Help with: {title}",
+    appendStarter: "Add “{label}” to draft",
     actionStarterMessage: "Help me work on \"{title}\". What should I do first?",
     starters: [
       { id: "starter_priorities", label: "What should I do first?", message: "What should I do first, and why?" },
+      { id: "starter_week", label: "Plan this week", message: "Suggest three priorities for the next seven days. Give each one a date and a way to check the result. Tell me where information is missing." },
       { id: "starter_changed", label: "What changed?", message: "What changed since the last comparable scan?" },
       { id: "starter_missing", label: "What details do you need?", message: "What details do you need from me before you can draft?" },
       { id: "starter_draft", label: "Draft a review reply", message: "Draft a reply to the unanswered Google reviews." },
@@ -451,9 +454,11 @@ const zhHK: StudioCopy = {
     body: "我看得到這個工作台最新的掃描、未完成行動、草稿及品牌事實。你可以直接提問，或告訴我想完成甚麼。",
     boundary: "這個對話不會核准、匯出或發佈任何內容；每個版本都由你確認。",
     actionStarterLabel: "幫我處理：{title}",
+    appendStarter: "將「{label}」加落草稿",
     actionStarterMessage: "幫我處理「{title}」。我應該先做甚麼？",
     starters: [
       { id: "starter_priorities", label: "我應該先做甚麼？", message: "我應該先做甚麼？為甚麼？" },
+      { id: "starter_week", label: "計劃今個星期", message: "幫我揀未來七日最值得做嘅三件事。每件事寫低日期，同埋點樣睇成效。如果欠資料，話我知。" },
       { id: "starter_changed", label: "有甚麼變化？", message: "同上次可比較掃描相比，有甚麼變化？" },
       { id: "starter_missing", label: "你需要甚麼資料？", message: "起草之前，你需要我補充甚麼資料？" },
       { id: "starter_draft", label: "起草評論回覆", message: "為未回覆的 Google 評論起草回覆。" },
@@ -637,13 +642,15 @@ const zhTW: StudioCopy = {
     body: "我看得到這個工作區最新的掃描、未完成行動、草稿及品牌事實。你可以直接提問，或告訴我想完成什麼。",
     boundary: "這個對話不會核准、匯出或發布任何內容；每個版本都由你確認。",
     actionStarterLabel: "幫我處理：{title}",
+    appendStarter: "將「{label}」加到草稿",
     actionStarterMessage: "幫我處理「{title}」。我應該先做什麼？",
     starters: [
       { id: "starter_priorities", label: "我應該先做什麼？", message: "我應該先做什麼？為什麼？" },
+      { id: "starter_week", label: "規劃這個星期", message: "幫我排出未來七天最重要的三件事，分別列出日期和確認成效的方法。有缺少的資料請告訴我。" },
       { id: "starter_changed", label: "有什麼變化？", message: "和上次可比較掃描相比，有什麼變化？" },
       { id: "starter_missing", label: "你需要什麼資料？", message: "起草之前，你需要我補充什麼資料？" },
       { id: "starter_draft", label: "起草評論回覆", message: "為未回覆的 Google 評論起草回覆。" },
-      { id: "starter_ig", label: "計劃今個星期 IG 貼文", message: "幫我計劃和起草今個星期嘅 Instagram 貼文。先出 caption 和簡短 carousel 大綱，再問我要不要儲存成版本，去動作頁審批。只用已確認的店裡資料；產品、日期、價錢、相片等如果未有，問我拿，不要自己填。" },
+      { id: "starter_ig", label: "規劃這週的 IG 貼文", message: "幫我規劃並撰寫這週的 Instagram 貼文。先提供貼文文案和簡短的輪播大綱，再問我要不要儲存這個版本，到待辦頁面審核。只用已確認的店家資料。如果缺少產品、優惠、日期、價格或照片，請先問我，不要自行編造。" },
     ],
   },
   composer: {

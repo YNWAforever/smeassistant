@@ -7,6 +7,8 @@ import { HomeView } from "@/components/workspace/home/home-view";
 import { NeedsAttentionCard } from "@/components/workspace/needs-attention-card";
 import { filterToLocation } from "@/lib/ops/owner-actions";
 import { currentScanConsentPolicyVersion } from "@/lib/scan/consent";
+import { conversationStudioEnabled } from "@/lib/studio/flag";
+import { conversationHomeEnabled } from "@/lib/workspace/conversation-flag";
 import { loadOwnerPage, ownerPageMetadata, type OwnerPageProps } from "@/lib/workspace/page-context";
 import { loadWorkspaceProblems } from "@/lib/workspace/problems";
 import { getHomeBrief } from "@/lib/workspace/queries-pages";
@@ -42,6 +44,7 @@ export default async function WorkspaceHome(props: OwnerPageProps) {
       {forbidden && <RoleNotice kind="forbidden" locale={page.locale} />}
       <HomeView
         locale={page.locale}
+        studioEnabled={conversationHomeEnabled() && conversationStudioEnabled()}
         workspaceSlug={page.workspaceSlug}
         timezone={page.ctx.workspace.timezone}
         locations={page.locations}

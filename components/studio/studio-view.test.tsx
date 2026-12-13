@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import Link from "next/link"
+import { StrictMode } from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -16,6 +17,7 @@ import { ConversationNavigationProvider } from "@/components/workspace/conversat
 import { WorkspacePageFrame } from "@/components/workspace-shell"
 import { RescanButton } from "@/components/workspace/rescan-button"
 import { copy } from "@/lib/copy"
+import { resolveStudioStarters } from "@/lib/studio/chips"
 import { studioText } from "@/lib/studio/copy"
 import type {
   StudioContextSummary,
@@ -247,22 +249,74 @@ it("links each open action in the context panel to its detail page", () => {
   )
 })
 
-it("offers an IG planning starter that asks for missing facts instead of inventing them", () => {
-  render(<StudioView {...baseProps({ chips: t.empty.starters })} />)
-  const starter = t.empty.starters.find((chip) => chip.id === "starter_ig")
-  expect(starter).toBeDefined()
-  expect(screen.getByRole("button", { name: starter!.label })).toBeInTheDocument()
-  expect(starter!.message).toContain("instead of inventing")
-})
+  it.each([true, false])("keeps Instagram among three generic starters, defaults provided %s", provided => {
+    render(<StudioView {...baseProps({ chips: provided ? t.empty.starters : [] })} />)
+    const starter = t.empty.starters.find(chip => chip.id === "starter_ig")!
+    const list = within(screen.getByRole("list", { name: t.empty.eyebrow }))
+    expect(list.getAllByRole("button")).toHaveLength(3)
+    expect(list.getByRole("button", { name: starter.label })).toBeInTheDocument()
+    expect(starter.message).toContain("instead of inventing")
+  })
 
-it("creates a conversation lazily on the first starter and streams the answer", async () => {
+  for (const locale of ["en", "zh-HK", "zh-TW"] as const) {
+    for (const [askKey, initialGoalId] of [
+      ["write_ig", "starter_ig"], ["reply_reviews", "starter_draft"], ["plan_week", "starter_week"],
+    ] as const) {
+      it.each([true, false])(`prepares ${askKey} once in ${locale} without a request, briefing %s`, fromBrief => {
+        installFetch(() => jsonResponse({ error: "unexpected" }, 500))
+        const text = studioText(locale)
+        const defaults = text.empty.starters
+        const goal = defaults.find(chip => chip.id === initialGoalId)!
+        const starters = resolveStudioStarters({ askKey, defaults, briefing: fromBrief ? [defaults[0], goal] : undefined })
+        const props = baseProps({ locale, chips: starters, initialGoalId })
+        render(<StrictMode><StudioView {...props} /></StrictMode>)
+        const editor = screen.getByLabelText(text.composer.label)
+        expect(editor).toHaveValue(goal.message)
+        const buttons = within(screen.getByRole("list", { name: text.empty.eyebrow })).getAllByRole("button")
+        expect(buttons[0]).toHaveAccessibleName(goal.label)
+        expect(buttons.length).toBeLessThanOrEqual(3)
+        expect(new Set(buttons.map(button => button.textContent)).size).toBe(buttons.length)
+        fireEvent.click(buttons[0])
+        expect(editor).toHaveValue(goal.message)
+        expect(editor).toHaveFocus()
+        fireEvent.change(editor, { target: { value: "" } })
+        expect(editor).toHaveValue("")
+        expect(fetchMock).not.toHaveBeenCalled()
+      })
+    }
+  }
+
+  it("keeps a restored draft, offers to append the goal once and leaves other shops alone", () => {
+    installFetch(() => jsonResponse({ error: "unexpected" }, 500))
+    const goal = t.empty.starters.find(chip => chip.id === "starter_week")!
+    const props = baseProps({ chips: [goal], initialGoalId: goal.id })
+    const view = render(<StudioView {...baseProps()} key="start" />, {
+      wrapper: ({ children }) => <StudioDraftProvider locale="en" workspaceSlug={WORKSPACE_SLUG}>{children}</StudioDraftProvider>,
+    })
+    fireEvent.change(composer(), { target: { value: "My own draft" } })
+    view.rerender(<StudioView {...props} key="today" />)
+    expect(composer()).toHaveValue("My own draft")
+    fireEvent.click(screen.getByRole("button", { name: "Add “Plan this week” to draft" }))
+    const combined = `My own draft\n${goal.message}`
+    expect(composer()).toHaveValue(combined)
+    expect(composer()).toHaveFocus()
+    view.rerender(<StudioView {...baseProps({ locationSlug: "yik-yam" })} key="other" />)
+    expect(composer()).toHaveValue("")
+    view.rerender(<StudioView {...props} key="return" />)
+    fireEvent.click(screen.getByRole("button", { name: goal.label }))
+    expect(composer()).toHaveValue(combined)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("creates a conversation and streams only after the owner sends the edited starter", async () => {
     const assistant = assistantMessage(2, "Start with the unanswered reviews.", [evidencePart])
+    const edited = "What should I do first on Friday?"
     installFetch((url, init) => {
       if (url === "/api/studio/conversations" && init.method === "POST") return jsonResponse({ conversation: { ...conversationA, title: "" } }, 201)
       if (url.includes("/messages") && init.method === "POST") {
         return sseResponse([
           { type: "status", stage: "reading" },
-          { type: "user", message: userMessage(1, "What should I do first, and why?") },
+          { type: "user", message: userMessage(1, edited) },
           { type: "status", stage: "thinking" },
           { type: "message", message: assistant, conversation: conversationA },
           { type: "done" },
@@ -273,9 +327,14 @@ it("creates a conversation lazily on the first starter and streams the answer", 
     })
     render(<StudioView {...baseProps()} />)
     fireEvent.click(screen.getByRole("button", { name: chips[0]!.label }))
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(composer()).toHaveValue(chips[0]!.message)
+    expect(composer()).toHaveFocus()
+    fireEvent.change(composer(), { target: { value: edited } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
     await waitFor(() => expect(screen.getByText("Start with the unanswered reviews.")).toBeInTheDocument())
     const posted = messagesPostCall()
-    expect(posted.body).toEqual({ workspaceId: WORKSPACE_ID, text: chips[0]!.message, turnId: expect.any(String) })
+    expect(posted.body).toEqual({ workspaceId: WORKSPACE_ID, text: edited, turnId: expect.any(String) })
     // The server-authorised evidence is rendered next to the answer.
     expect(screen.getByText("Google Business Profile")).toBeInTheDocument()
     expect(screen.getByText("17 Oct 2026")).toBeInTheDocument()
