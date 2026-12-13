@@ -737,6 +737,17 @@ describe("Studio promotion entry", () => {
     expect(fetchMock.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(2)
   })
 
+  it("returns focus to the unavailable card after a pilot rollback without exposing the brief", async () => {
+    installFetch(url => url.includes("/campaigns?") ? jsonResponse({ error: "not_found" }, 404)
+      : jsonResponse({ conversation: conversationA, messages: [marker()], hasMore: false }))
+    window.history.replaceState(null, "", "/conversation?location=all&chat=" + conversationA.id + "#studio-campaign-" + requestId)
+    render(<StudioView {...resumed} />)
+    await screen.findByText("This promotion is unavailable.")
+    expect(document.getElementById("studio-campaign-" + requestId)).toHaveFocus()
+    expect(screen.queryByText(command.brief.goal)).toBeNull()
+    expect(window.location.hash).toBe("")
+  })
+
   it.each(["authorized", "offline", "viewer", "revoked"] as const)("a status pilot 404 only revokes on confirmed chat loss (%s)", async outcome => {
     installFetch(url => {
       if (url.includes("/campaigns?") || outcome === "revoked") return jsonResponse({ error: "not_found" }, 404)

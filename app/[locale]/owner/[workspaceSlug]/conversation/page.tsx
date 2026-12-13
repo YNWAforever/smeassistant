@@ -78,8 +78,18 @@ export default async function StudioPage(props: OwnerPageProps) {
   const askKey = !conversation && !Array.isArray(raw?.ask) ? page.query.ask : undefined;
   const requestedActionId = !conversation && !Array.isArray(raw?.action) && page.query.action && UUID.test(page.query.action)
     ? page.query.action.toLowerCase() : null;
-  const recent = !conversation && !freshChat && !askKey && !requestedActionId
-    ? visible.find(row => row.location_id === requestedScope.locationId) : undefined;
+  const resumeLatest = !conversation && !freshChat && !askKey && !requestedActionId;
+  let recent = resumeLatest ? visible.find(row => row.location_id === requestedScope.locationId) : undefined;
+  if (resumeLatest && !recent && rows.length === STUDIO_CONVERSATION_PAGE) {
+    // A full page of newer all-shop rows can push the latest branch chat off the rail.
+    const [older] = await repo.listConversations({
+      workspaceId, actorId, locationId: requestedScope.locationId, exactLocation: true, limit: 1,
+    });
+    if (older?.status === "active" && older.location_id === requestedScope.locationId) {
+      recent = older;
+      visible.push(older);
+    }
+  }
   const active = conversation ?? recent;
   // The default chat may be shared read-only even when a new chat here would be writable.
   const scope = recent ? resolveStudioScope({ ...input, requestedChatId: recent.id, conversation: recent }) : requestedScope;

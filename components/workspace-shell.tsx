@@ -209,10 +209,11 @@ export function WorkspaceShell({ locale, workspace, children }: { locale: Protot
 export function WorkspacePageFrame({ locale, workspace, demo = false, children }: { locale: string; workspace: ShellWorkspace; demo?: boolean; children: ReactNode }) {
   const safeLocale = normaliseLocale(locale)
   const pathname = usePathname()
-  const searchParams = useSearchParams()
-  const conversationScope = workspace.conversationEnabled && pathname === `/${safeLocale}/owner/${workspace.slug}/conversation`
-    ? JSON.stringify([workspace.slug, workspace.account.email, resolveLocationSlug(searchParams.get("location"), workspace.locations, workspace.defaultLocationSlug)])
-    : "outside-conversation"
+  // StudioView keys its reader on the authorized branch and conversation.
+  // A bookmark's original query can temporarily disagree with that branch
+  // during hydration. Rekeying the shell on the stale query would remount
+  // the previous chat on the next client-side history change.
+  const inStudio = workspace.conversationEnabled && pathname === `/${safeLocale}/owner/${workspace.slug}/conversation`
   useEffect(() => {
     document.documentElement.lang = safeLocale === "zh-HK" ? "zh-HK" : safeLocale === "zh-TW" ? "zh-TW" : "en"
   }, [safeLocale])
@@ -221,7 +222,7 @@ export function WorkspacePageFrame({ locale, workspace, demo = false, children }
       <div className={`workspace-root${demo ? " has-env-bar" : ""}`}>
         <EnvironmentBar locale={safeLocale} show={demo} />
         <StudioDraftProvider key={JSON.stringify([workspace.assistant?.workspaceId, workspace.slug, workspace.account.email])} locale={safeLocale} workspaceSlug={workspace.slug}>
-          <ConversationNavigationProvider key={conversationScope}>
+          <ConversationNavigationProvider key={inStudio ? "studio" : "outside-conversation"}>
             <WorkspaceShell locale={safeLocale} workspace={workspace}>{children}</WorkspaceShell>
           </ConversationNavigationProvider>
         </StudioDraftProvider>

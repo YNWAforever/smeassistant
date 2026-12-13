@@ -84,6 +84,17 @@ function open(query: Record<string, string | undefined>, locationScope: string[]
   return Page({ ...props, searchParams: Promise.resolve(query) });
 }
 
+it("resumes the latest authorized branch chat when newer workspace-wide chats fill the first page", async () => {
+  const global = Array.from({ length: 40 }, (_, i) => ({
+    ...chat, id: "22222222-1111-4222-8333-" + String(i).padStart(12, "0"), location_id: null,
+  }));
+  mocks.list.mockResolvedValueOnce(global).mockResolvedValueOnce([recent]);
+  const view = await open({ location: a.slug });
+  expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ locationId: a.id, exactLocation: true, limit: 1 }));
+  expect(view.props.activeConversationId).toBe(recent.id);
+  expect(view.props.conversations).toContainEqual(expect.objectContaining({ id: recent.id }));
+});
+
 const marker = {
   kind: "campaign", actionId: "aaaaaaaa-1111-4111-8111-111111111111",
   runId: "bbbbbbbb-2222-4222-8222-222222222222", requestId: "cccccccc-3333-4333-8333-333333333333",

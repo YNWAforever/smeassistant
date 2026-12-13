@@ -52,7 +52,15 @@ export function useCampaignStates(
         if (!response.ok) {
           if (response.status === 401 || response.status === 403) return revoke()
           const unavailable = response.status === 404 && await confirmChat(chat, signal)
-          if (!signal.aborted) setSnapshot({ key, rows: new Map(), disconnected: !unavailable, unavailable })
+          if (!signal.aborted) {
+            // A disabled pilot still renders neutral placeholders. Forget all data
+            // from previous pages but keep each focus target for returning owners.
+            rows.clear()
+            if (unavailable) {
+              for (const requestId of requests.split(",")) rows.set(requestId, { requestId, status: "unavailable" })
+            }
+            setSnapshot({ key, rows, disconnected: !unavailable, unavailable })
+          }
           return
         }
         for (const row of response.data) rows.set(row.requestId, row)

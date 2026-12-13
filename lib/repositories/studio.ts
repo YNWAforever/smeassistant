@@ -152,6 +152,8 @@ export type StudioListConversationsInput = {
   workspaceId: string;
   actorId: string;
   locationId?: string | null;
+  /** Default rail includes workspace-wide rows. Resume only the selected scope. */
+  exactLocation?: boolean;
   limit?: number;
 };
 
@@ -608,7 +610,8 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
              WHERE c.workspace_id=$1 AND c.status='active'
                AND (c.created_by=$2 OR sm.user_id IS NOT NULL)
                AND ${memberScope("$2")}
-               AND ($3::uuid IS NULL OR c.location_id=$3 OR c.location_id IS NULL)
+               AND ${input.exactLocation ? "c.location_id IS NOT DISTINCT FROM $3::uuid" :
+                 "($3::uuid IS NULL OR c.location_id=$3 OR c.location_id IS NULL)"}
              ORDER BY c.last_message_at DESC,c.id DESC LIMIT $4`,
             [input.workspaceId, input.actorId, input.locationId ?? null, limit],
           )
