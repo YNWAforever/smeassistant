@@ -20,6 +20,8 @@ type Row = {
   current_offer: boolean;
   version_conflict: boolean;
   usage_pending: boolean;
+  action_usage_pending: boolean;
+  completed: boolean;
   stranded: boolean;
   needs_input: boolean;
   input_hint: "brand_voice" | "offer_change_required" | "offer_conflict" | null;
@@ -37,16 +39,19 @@ function versionOf(version: StoredVersion): CampaignVersion {
 
 function toState(row: Row): CampaignState {
   const work = { requestId: row.request_id, actionId: row.action_id, runId: row.run_id, channel: row.channel };
-  const usagePending = !!row.usage_pending;
-  if (!row.current_offer || row.version_conflict) return { ...work, status: "changed", usagePending };
+  const usagePending = !!row.usage_pending || !!row.action_usage_pending;
+  const changed = () => ({ ...work, status: "changed" as const, usagePending, canStartBrief: !!row.editable_command });
+  if (!row.current_offer || row.version_conflict) return changed();
   const command = row.editable_command ? parseCampaignCommand(row.editable_command) : undefined;
-  const ref = command ? { ...work, command } : work;
+  const canGenerate = !!command && !row.completed && !usagePending;
+  const ref = command ? { ...work, command, canGenerate } : work;
   if (row.state === "queued" || row.state === "running") {
-    return { ...ref, status: row.stranded ? "failed" : "pending", usagePending: usagePending || row.stranded };
+    return { ...ref, canGenerate: false, status: row.stranded ? "failed" : "pending", usagePending: usagePending || row.stranded };
   }
   if (row.state === "succeeded" && row.original) {
     return {
       ...ref, status: "ready", version: versionOf(row.original),
+      ...(usagePending && { usagePending }),
       ...(row.latest_edit && { latestEdit: versionOf(row.latest_edit) }),
       ...(row.posting && { posting: row.posting }),
       newerWork: row.latest_id !== (row.latest_edit ?? row.original).versionId,
@@ -55,8 +60,8 @@ function toState(row: Row): CampaignState {
   if (row.state === "succeeded" && !row.needs_input) return { requestId: row.request_id, status: "unavailable" };
   // A failed attempt can outlive its base. Never invite the owner to re-run
   // yesterday's command against a teammate's new version.
-  if (command && command.baseVersionId !== row.latest_id) return { ...work, status: "changed", usagePending };
-  const retryable = !!command && !usagePending && !row.needs_input && !row.input_hint &&
+  if (command && command.baseVersionId !== row.latest_id) return changed();
+  const retryable = canGenerate && !row.needs_input && !row.input_hint &&
     ["failed", "timed_out", "cancelled"].includes(row.state);
   return { ...ref, status: row.needs_input ? "needs_input" : "failed", usagePending,
     ...(retryable && { retryable }), ...(command && row.input_hint && { inputHint: row.input_hint }) };
@@ -80,6 +85,10 @@ export async function readCampaignStates(
             CASE WHEN c.status='active' AND wm.role IN ('owner','manager')
                  AND (c.created_by=$3 OR sm.role='editor') THEN r.input->'campaign' END AS editable_command,
             r.input #>> '{provider_usage,status}' IN ('pending','unknown','partial') AS usage_pending,
+            a.action_state='completed' AS completed,
+            EXISTS (SELECT 1 FROM action_runs unsettled
+              WHERE unsettled.workspace_id=a.workspace_id AND unsettled.action_id=a.id
+                AND unsettled.input #>> '{provider_usage,status}' IN ('pending','unknown','partial')) AS action_usage_pending,
             COALESCE(r.started_at,r.created_at) <= now()-($6::double precision * interval '1 millisecond') AS stranded,
             jsonb_typeof(r.output->'facts_needed')='array' AND r.output->'facts_needed' <> '[]'::jsonb AS needs_input,
             CASE WHEN r.error='offer_conflict' THEN 'offer_conflict'

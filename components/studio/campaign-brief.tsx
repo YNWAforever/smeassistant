@@ -35,6 +35,7 @@ export type StudioCampaignBriefProps = {
   onCancel?: () => void
   notice?: string
   blocked?: "paused" | "unconfigured"
+  focusOnOpen?: boolean
 }
 
 const fields = ["goal", "audience", "bookingInstruction"] as const
@@ -42,14 +43,14 @@ const channels = ["instagram", "google"] as const
 const voices = ["warm", "professional", "playful", "direct"] as const
 
 export function StudioCampaignBrief({
-  slot, workspaceSlug, locationName, campaign, resume, disabled, onSwitchScope, onPlanInChat, onPrepare, onCancel, blocked, notice,
+  slot, workspaceSlug, locationName, campaign, resume, disabled, onSwitchScope, onPlanInChat, onPrepare, onCancel, blocked, notice, focusOnOpen,
 }: StudioCampaignBriefProps) {
   const id = useId()
   const heading = useRef<HTMLHeadingElement>(null)
-  const editing = !!onCancel
+  const focusHeading = !!onCancel || focusOnOpen
   useEffect(() => {
-    if (editing) heading.current?.focus()
-  }, [editing])
+    if (focusHeading) heading.current?.focus()
+  }, [focusHeading])
   const [composing, setComposing] = useState(false)
   const { session, draft } = useStudioDraft(slot)
   const { locale } = slot

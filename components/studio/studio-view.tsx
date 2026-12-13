@@ -857,10 +857,12 @@ function StudioReader({
     // and scoped inputs even when this saved campaign is in the same shop.
     const resume = role !== "viewer" && selected.status === "active" && selected.accessRole !== "viewer" &&
       result.data.messages.some(message => message.role === "user" && message.parts.some(part => part.kind === "campaign"))
+    const bound = session.read({ ...slot, conversationId: selected.id, locationId: selected.locationId }).brief?.has("new")
     setCampaignOpen(resume)
     syncUrl(selected.id, slug, resume)
     setRailOpen(false)
-    setFocusKey((key) => key + 1)
+    if (bound || resume) setFocusKey(0)
+    else setFocusKey((key) => key + 1)
   }
 
   function newConversation() {
@@ -999,7 +1001,8 @@ function StudioReader({
   }
 
   const blockedNote = archived ? t.notices.archived : aiBlocked ? studioBlockedText(t, aiBlocked) : null
-  const composerDisabled = streaming || sending || recovering || loadingConversation || readOnly || checkingEvidence
+  const readingBusy = streaming || sending || recovering || loadingConversation
+  const composerDisabled = readingBusy || readOnly || checkingEvidence
   // The outgoing reader will abort any turn when the new server page mounts.
   // Allow edits to the destination slot but wait for that page before sending.
   const readerDisabled = composerDisabled || awaitingReader || routing
@@ -1008,9 +1011,10 @@ function StudioReader({
     (initialActiveId ? campaignResume?.conversationId === activeId && activeId === initialActiveId : !campaignResume)
   const campaign = useCampaignConversation({
     slot, messages, workspaceSlug, locationSlug, revoke, sending, setSending,
-    enabled: !invalidScope && !loadingConversation && !awaitingReader,
-    showBrief: showCampaign, fresh: !campaignResume, writable: canSaveVersions && !invalidScope,
-    aiStatus: showCampaign ? campaignInputs?.aiStatus : undefined,
+    enabled: !invalidScope && !loadingConversation && !awaitingReader && !routing,
+    initialInputs: showCampaign ? campaignInputs : undefined, navigation: newChatKey,
+    fresh: showCampaign && !campaignResume, writable: canSaveVersions && !invalidScope,
+    readDisabled: readingBusy || loadingEarlier || awaitingReader || routing || invalidScope,
     disabled: readerDisabled || loadingEarlier,
     begin: beginOperation, current: operation => operationRef.current === operation,
     history: refreshCampaignHistory, bind: bindCreated, focus: () => setFocusKey(key => key + 1),
@@ -1147,13 +1151,12 @@ function StudioReader({
               error={error}
               onRetry={retry}
               canSaveVersions={canSaveVersions}
-              brief={campaign.tail || (campaign.brief && campaignInputs && (
+              brief={campaign.tail || (campaign.brief && (
                 <StudioCampaignBrief
                   key={campaign.brief.resume?.requestId ?? "new"}
                   slot={slot}
                   workspaceSlug={workspaceSlug}
                   locationName={location?.name ?? workspaceName}
-                  campaign={campaignInputs}
                   {...campaign.brief}
                   onSwitchScope={() => {
                     locationSelect.current?.focus()
@@ -1202,7 +1205,7 @@ function StudioReader({
             submitDisabled={submitDisabled}
             blockedNote={refinement?.note ?? blockedNote}
             onClearBlocked={aiBlocked ? () => setAiBlocked(null) : undefined}
-            focusKey={campaignOpen && !focusKey ? undefined : focusKey}
+            focusKey={!focusKey && (campaignOpen || draft.brief?.has("new")) ? undefined : focusKey}
             dictationContext={JSON.stringify([workspaceId, locationSlug, activeId, newChatKey, refinement?.versionId])}
           />
         </section>

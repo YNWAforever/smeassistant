@@ -65,21 +65,24 @@ export function StudioCampaignCard({
   )
 
   const { command, requestId } = state
+  const checkButton = onCheck && <Button size="sm" variant="outline" disabled={disabled} onClick={onCheck}>
+    <RotateCw aria-hidden="true" />{t.check}
+  </Button>
+  const newBrief = onNewBrief && <Button size="sm" variant="ghost" disabled={disabled} onClick={onNewBrief}>{t.newBrief}</Button>
   if (state.status !== "ready") {
     const check = state.status === "pending" || state.usagePending
     const message = state.status === "changed" ? t.changedWork : state.status === "pending" ? t.pending :
       state.usagePending ? t.settling : state.inputHint ? t[state.inputHint] : state.status === "needs_input" ? t.needsInput : t.failed
-    const retry = state.status === "failed" && !check && command && state.retryable && onRetry
+    const retry = state.status === "failed" && !check && command && state.canGenerate !== false && state.retryable && onRetry
     return (
       <CampaignReply locale={locale} requestId={requestId}>
         <p role="status">{message}</p>
         {retry && <p className="studio-campaign-note">{t.cost}</p>}
         <div className="studio-campaign-buttons">
-          {check && onCheck && <Button size="sm" variant="outline" disabled={disabled} onClick={onCheck}>
-            <RotateCw aria-hidden="true" />{t.check}
-          </Button>}
+          {check && checkButton}
           {retry && <Button size="sm" variant="outline" disabled={disabled} onClick={onRetry}>{t.retry}</Button>}
-          {command && !check && state.status !== "changed" && editBrief}
+          {command && !check && state.canGenerate !== false && state.status !== "changed" && editBrief}
+          {state.status === "changed" && state.canStartBrief && newBrief}
           {state.inputHint === "offer_change_required" && <Link prefetch={false} href={withLocation(actions + "/new?mode=offer", locationSlug)}>{t.openOffers}</Link>}
           {state.status === "changed" && <Link prefetch={false} href={withLocation(actions, locationSlug)}>{t.tasks}</Link>}
         </div>
@@ -88,7 +91,7 @@ export function StudioCampaignCard({
   }
 
   const selected = state.latestEdit ?? state.version
-  const canRevise = command && !state.newerWork
+  const canRevise = command && !state.newerWork && !state.usagePending && state.canGenerate !== false
   function reviewLink(version: CampaignVersion, edit = false) {
     if (!command) return null
     const query = new URLSearchParams({ location: locationSlug, chat: command.conversationId, review: requestId, version: version.versionId })
@@ -106,6 +109,7 @@ export function StudioCampaignCard({
         <h3 role="status">{[formatStudioCopy(t.version, { n: selected.versionNo }), t[state.channel],
           state.latestEdit && t.savedEdit, selected.approval === "approved" && t.approved].filter(Boolean).join(" · ")}</h3>
         <Wording version={selected} locale={locale} />
+        {state.usagePending && checkButton && <div className="studio-campaign-buttons"><span role="status">{t.settling}</span>{checkButton}</div>}
         {state.newerWork && <p className="studio-campaign-note">{t.newer} <Link prefetch={false} href={withLocation(`${actions}/${state.actionId}`, locationSlug)}>{t.tasks}</Link></p>}
         {state.latestEdit && (
           <details>
@@ -120,7 +124,7 @@ export function StudioCampaignCard({
             {canRevise && reviewLink(selected, true)}
             {canRevise && onRefine && <Button size="sm" variant="outline" disabled={disabled} onClick={onRefine}>{t.refine}</Button>}
             {canRevise && editBrief}
-            {canRevise && onNewBrief && <Button size="sm" variant="ghost" disabled={disabled} onClick={onNewBrief}>{t.newBrief}</Button>}
+            {!state.newerWork && newBrief}
           </div>
         )}
       </div>

@@ -21,6 +21,8 @@ type Work = Identified & {
   channel: CampaignCommand["channel"];
   /** Only editors can resume a brief. Never expose any other run fields. */
   command?: CampaignCommand;
+  /** A readable version may belong to a closed action or one awaiting settlement. */
+  canGenerate?: boolean;
 };
 
 export type CampaignState =
@@ -28,11 +30,13 @@ export type CampaignState =
   | (Work & {
       status: "pending" | "needs_input" | "failed" | "changed";
       usagePending: boolean;
+      canStartBrief?: boolean;
       retryable?: boolean;
       inputHint?: "brand_voice" | "offer_change_required" | "offer_conflict";
     })
   | (Work & {
       status: "ready";
+      usagePending?: boolean;
       posting?: CampaignPosting;
       version: CampaignVersion;
       /** Only when the latest version is a member edit descended from this run. */

@@ -1,4 +1,5 @@
 import type { PrototypeLocale } from "@/lib/copy"
+import type { StudioCampaignInputs } from "./campaign"
 import type { CampaignState } from "./campaign-state"
 
 import {
@@ -409,6 +410,9 @@ function matchesCampaign(row: unknown, requestId: string, conversationId: string
   if (!isRecord(row) || row.requestId !== requestId) return false
   if (row.status === "unavailable") return true
   if (!campaignId(row.runId) || !campaignId(row.actionId) || (row.channel !== "google" && row.channel !== "instagram")) return false
+  if ((row.canGenerate !== undefined && typeof row.canGenerate !== "boolean") ||
+      (row.canStartBrief !== undefined && typeof row.canStartBrief !== "boolean") ||
+      (row.usagePending !== undefined && typeof row.usagePending !== "boolean")) return false
   const command = row.command
   if (command !== undefined && (row.status === "changed" || !isRecord(command) || command.requestId !== requestId ||
       command.conversationId !== conversationId || command.channel !== row.channel ||
@@ -423,6 +427,30 @@ function matchesCampaign(row: unknown, requestId: string, conversationId: string
   return typeof row.usagePending === "boolean" && (row.retryable === undefined || typeof row.retryable === "boolean") &&
     (row.inputHint === undefined || row.inputHint === "brand_voice" || row.inputHint === "offer_change_required" || row.inputHint === "offer_conflict") &&
     (row.status === "failed" || row.status === "pending" || row.status === "needs_input" || row.status === "changed")
+}
+
+type CampaignScope = {
+  workspaceId: string; conversationId: string; userId: string; locale: PrototypeLocale
+  locationId: string | null; locationSlug: string
+}
+
+export async function readStudioCampaignInputs(
+  scope: CampaignScope, signal?: AbortSignal,
+): Promise<StudioClientResult<StudioCampaignInputs>> {
+  const query = new URLSearchParams({ workspaceId: scope.workspaceId, locale: scope.locale })
+  const url = `/api/studio/conversations/${encodeURIComponent(scope.conversationId)}/campaign-inputs?${query}`
+  const result = await request<CampaignScope & { inputs: StudioCampaignInputs }>(url, { signal })
+  if (!result.ok) return result
+  const { workspaceId, conversationId, userId, locationId, inputs } = result.data
+  if (workspaceId !== scope.workspaceId || userId !== scope.userId || conversationId !== scope.conversationId ||
+      locationId !== scope.locationId || inputs?.locationSlug !== scope.locationSlug) return failureFromBody(403, { error: "forbidden" })
+  if (!Array.isArray(inputs.offers) || !["ready", "no_offers", "unavailable"].includes(inputs.status) ||
+      !["ready", "paused", "unconfigured"].includes(inputs.aiStatus) ||
+      !inputs.offers.every(offer => campaignId(offer?.id) && Number.isSafeInteger(offer.revision) &&
+        typeof offer.title === "string" && typeof offer.validFrom === "string" && typeof offer.validUntil === "string")) {
+    return { ok: false, status: 200, code: "unavailable", error: "invalid_response" }
+  }
+  return { ok: true, data: inputs }
 }
 
 /** No submission side effects. Resolve only the page the UI is currently rendering. */

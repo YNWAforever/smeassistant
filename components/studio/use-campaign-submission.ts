@@ -9,6 +9,7 @@ import type { DraftSlot, useStudioDraft } from "./draft-session"
 export type CampaignOperations = {
   slot: DraftSlot
   disabled: boolean
+  readDisabled: boolean
   begin: () => number
   current: (operation: number) => boolean
   setSending: (sending: boolean) => void
@@ -28,7 +29,7 @@ type Existing = {
   latest: NonNullable<CreatePromotionsResult["actions"][number]["latestVersion"]>
 }
 type Busy = { kind: "pending"; prompt: string } | { kind: "checking" }
-type Notice = "paused" | "unconfigured" | "changedWork" | "busy" | "settling" | "offline" | "limit" | "failed"
+type Notice = "paused" | "unconfigured" | "changedWork" | "busy" | "settling" | "offline" | "limit" | "failed" | "missing"
 
 export function useCampaignSubmission(
   ops: CampaignOperations, session: ReturnType<typeof useStudioDraft>["session"],
@@ -38,6 +39,7 @@ export function useCampaignSubmission(
   const { workspaceId, locationId, conversationId } = slot
   const [busy, setBusy] = useState<Busy>()
   const [notice, setNotice] = useState<Notice>()
+  const [deniedOperation, setDeniedOperation] = useState(0)
   const [existing, setExisting] = useState<Existing>()
   const lock = useRef(false)
 
@@ -46,7 +48,7 @@ export function useCampaignSubmission(
     setExisting(undefined)
   }
   async function perform(mode: Busy, work: (op: number) => Promise<void>) {
-    if (ops.disabled || lock.current) return
+    if (lock.current || (mode.kind === "checking" ? ops.readDisabled : ops.disabled)) return
     lock.current = true
     const operation = ops.begin()
     ops.setSending(true)
@@ -123,6 +125,12 @@ export function useCampaignSubmission(
       const response = await createPromotions(offerId, [channel], { conversationId: chat, expectedOfferRevision })
       if (!current(op)) return
       if (!response.ok) {
+        // A reusable version can belong to a different, archived chat.
+        // Recheck this chat's inputs before deciding that its scope was lost.
+        if (response.status === 403) {
+          setDeniedOperation(op)
+          return setNotice("missing")
+        }
         refused(response)
         if (response.status === 409) await ops.history(chat, afterSeq, op)
         return
@@ -144,5 +152,5 @@ export function useCampaignSubmission(
     if (!existing || existing.campaign.conversationId !== conversationId || session.read(slot).campaignRequest) return
     void perform({ kind: "pending", prompt: existing.campaign.brief.goal }, op => run(op, existing.actionId, existing.campaign, "new"))
   }
-  return { busy, notice, existing, clear, check, resume, submit }
+  return { busy, notice, deniedOperation, existing, clear, check, resume, submit }
 }

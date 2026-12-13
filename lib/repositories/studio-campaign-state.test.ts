@@ -30,3 +30,26 @@ it("points the editor to missing details without leaking raw provider data to vi
   expect(await state(row)).toMatchObject({ status: "needs_input", inputHint: "offer_change_required" });
   expect(await state({ ...row, editable_command: null })).not.toHaveProperty("inputHint");
 })
+
+it("retains the authorized version when a completed action cannot generate", async () => {
+  const original = { versionId: "v1", versionNo: 1, body: "Approved copy", approval: "approved", warnings: [] };
+  expect(await state({ state: "succeeded", original, latest_id: "v1", completed: true }))
+    .toMatchObject({ status: "ready", command, version: original, canGenerate: false });
+  expect(await state({ completed: true })).not.toMatchObject({ retryable: true });
+})
+
+it("a changed offer exposes only fresh-brief eligibility to current writers", async () => {
+  const writer = await state({ current_offer: false });
+  expect(writer).toMatchObject({ status: "changed", canStartBrief: true });
+  expect(writer).not.toHaveProperty("command");
+  expect(await state({ current_offer: false, editable_command: null })).not.toMatchObject({ canStartBrief: true });
+})
+
+it("blocks a ready version while another run on the action is unsettled outside this page", async () => {
+  const original = { versionId: "v1", versionNo: 1, body: "First draft", approval: "draft", warnings: [] };
+  const row = { state: "succeeded", original, latest_id: "v1" };
+  expect(await state({ ...row, action_usage_pending: true })).toMatchObject({
+    status: "ready", version: original, canGenerate: false, usagePending: true,
+  });
+  expect(await state(row)).toMatchObject({ status: "ready", canGenerate: true });
+})

@@ -19,6 +19,13 @@ const props = {
 }
 const card = (state: CampaignState) => <StudioCampaignCard {...props} state={state} />
 
+it("does not advertise generation on a completed action but keeps the authorized review link", () => {
+  render(card({ ...ready, canGenerate: false }))
+  expect(screen.getByRole("link", { name: "Review version 1" })).toBeVisible()
+  expect(screen.queryByRole("button", { name: "Refine in chat" })).toBeNull()
+  expect(screen.queryByRole("button", { name: "Edit brief" })).toBeNull()
+})
+
 it("keeps the exact draft and warnings distinct from its approved edit", () => {
   const latestEdit = { ...version, versionId: "edit", versionNo: 2, body: "Edited wording", approval: "approved", warnings: ["Check location"] }
   render(card({ ...ready, latestEdit }))

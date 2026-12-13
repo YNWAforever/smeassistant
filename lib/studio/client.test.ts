@@ -6,6 +6,7 @@ import {
   parseStudioStreamEvent,
   readStudioConversation,
   readStudioCampaigns,
+  readStudioCampaignInputs,
   isKnownStudioPart,
   streamStudioMessage,
 } from "./client"
@@ -60,6 +61,20 @@ afterEach(() => {
 })
 
 describe("campaign lookups", () => {
+  it("loads only the requested member's current brief scope and rejects stale response identities", async () => {
+    const expected = { workspaceId: "ws", conversationId: conversation.id, locationId: null, userId: "me", locale: "en" as const, locationSlug: "all" }
+    const inputs = { locationSlug: "all", status: "no_offers", aiStatus: "ready", offers: [], offerCount: 0, otherScopes: false, voice: null }
+    const signal = new AbortController().signal
+    const fetcher = stubFetch(() => jsonResponse({ ...expected, inputs }))
+    expect(await readStudioCampaignInputs(expected, signal)).toEqual({ ok: true, data: inputs })
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(`/api/studio/conversations/${conversation.id}/campaign-inputs?workspaceId=ws&locale=en`,
+      expect.objectContaining({ method: "GET", signal }))
+    for (const invalid of [{ userId: "other" }, { workspaceId: "other" }, { conversationId: "other" },
+      { locationId: "other" }, { inputs: { ...inputs, locationSlug: "other" } }]) {
+      stubFetch(() => jsonResponse({ ...expected, inputs, ...invalid }))
+      expect(await readStudioCampaignInputs(expected, signal)).toMatchObject({ ok: false })
+    }
+  })
   const requestId = "44444444-4444-4444-8444-444444444444"
   const part = { kind: "campaign", requestId, actionId: "aaaaaaaa-1111-4111-8111-111111111111", runId: "aaaa1111-2222-4222-8222-222222222222" }
   it("recognizes the persisted marker and rejects malformed ids", () => {
