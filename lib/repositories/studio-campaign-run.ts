@@ -85,7 +85,7 @@ async function checkCurrent(client: Db, input: RunTarget, locked: Awaited<Return
       ["cancelled","dismissed","expired","completed"].includes(action.action_state)) {
     throw new CampaignError("offer_changed");
   }
-  const latest = await latestCampaignVersion(client, offer, actionId, includeBody);
+  const latest = await latestCampaignVersion(client, offer, actionId, includeBody, input.actorId);
   if ((latest?.ref.versionId ?? null) !== command.baseVersionId) throw new CampaignError("version_conflict");
   // An explicit refinement must still point at current copy. A fresh brief
   // may name a stale head after reconfirmation, solely to guard against races.

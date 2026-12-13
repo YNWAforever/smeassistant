@@ -412,6 +412,18 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     expect((await runtime.query("SELECT provided_inputs FROM actions WHERE id=$1", [actionId])).rows[0].provided_inputs).toEqual({});
   });
 
+  it("a fresh conversation cannot use a draft from an archived campaign as model evidence", async () => {
+    const { submit, workspaceId, chat, llm } = await scenario();
+    const first = await submit();
+    expect(first.versionId).toBeTruthy();
+    await runtime.query("UPDATE studio_conversations SET status='archived' WHERE id=$1", [chat.id]);
+    const other = await studioRepository(runtime).createConversation({ workspaceId, actorId });
+    await expect(submit({
+      requestId: randomUUID(), conversationId: other.id, baseVersionId: first.versionId, refinement: "Shorter",
+    })).rejects.toMatchObject({ code: "forbidden" });
+    expect(llm).toHaveBeenCalledTimes(1);
+  });
+
   it("refines the saved edit and uses only its ID after offer reconfirmation", async () => {
     const { actionId, offerId, submit, llm } = await scenario();
     const first = await submit();
