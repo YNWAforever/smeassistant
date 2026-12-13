@@ -8,13 +8,16 @@ import { OfferError } from "../workspace/offers";
 /** The offer lock serializes all channels, including legacy mixed-case dedupe keys. */
 async function openPromotion(locked: LockedOffer, template: string, key: string, evidence: object) {
   const { client, offer } = locked;
+  // Approval holds KEY SHARE on the action while waiting for this offer.
+  // The refresh below changes no referenced key (dedupe_key has a partial
+  // unique index), so both lookup and refresh can coexist with that lock.
   const { rows } = await client.query<{
     id: string; location_id: string | null; dedupe_key: string; revision: string | null; source: string;
   }>(
     `SELECT id, location_id, dedupe_key, evidence->>'offer_revision' AS revision, source
        FROM actions WHERE workspace_id=$1 AND offer_id=$2 AND template_key=$3
         AND action_state NOT IN ('completed','dismissed','cancelled','expired')
-      FOR UPDATE`,
+      FOR NO KEY UPDATE`,
     [offer.workspaceId, offer.id, template],
   );
   const current = rows[0];

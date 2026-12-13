@@ -267,7 +267,7 @@ describe("POST /api/offers/[offerId]/promotions", () => {
     expect(stale.status).toBe(409);
     expect(await stale.json()).toEqual({ error: "offer_changed" });
     expect(query).toHaveBeenCalledTimes(1);
-    expect(query).toHaveBeenCalledWith(expect.stringMatching(/FOR UPDATE/), [WORKSPACE_ID, OFFER_ID, "offer-google-post"]);
+    expect(query).toHaveBeenCalledWith(expect.stringMatching(/FOR NO KEY UPDATE/), [WORKSPACE_ID, OFFER_ID, "offer-google-post"]);
     query.mockResolvedValueOnce({ rows: [prior] }).mockResolvedValueOnce({ rows: [] });
     const reused = await post({ channels: ["google"] });
     expect(await reused.json()).toEqual({ actions: [{ channel: "google", actionId: "legacy", created: false }] });

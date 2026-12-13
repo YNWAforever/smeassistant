@@ -5,13 +5,15 @@ import { applyMigrations } from "../../scripts/neon/migrations";
 import { startNeonDatabaseFixture, type NeonDatabaseFixture } from "./neon-database";
 import { withTransaction } from "../../lib/db/transaction";
 import { actionRunRepository, artifactRepository, type QueueActionRunInput } from "../../lib/repositories/artifacts";
+import { actionMutationRepository } from "../../lib/repositories/action-mutations";
 import { studioRepository } from "../../lib/repositories/studio";
 import { offerRepository } from "../../lib/repositories/offers";
-import { hasActiveCampaign } from "../../lib/repositories/studio-campaign-run";
+import { hasActiveCampaign, lockCampaignChat } from "../../lib/repositories/studio-campaign-run";
 import { readCampaignStates } from "../../lib/repositories/studio-campaign-state";
 import { STUDIO_TURN_LOCK_NAMESPACE } from "../../lib/studio/turn-lock";
 import type { CampaignCommand } from "../../lib/studio/types";
 import { runAgentForAction } from "../../lib/workspace/runs";
+import { withLockedOffer } from "../../lib/workspace/offer-scope";
 import { createVersion } from "../../lib/workspace/versions";
 
 describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transaction boundaries", () => {
@@ -228,6 +230,75 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     await runtime.query("UPDATE workspace_members SET role='viewer' WHERE workspace_id=$1 AND user_id=$2", [workspaceId, actorId]);
     await expect(submit()).rejects.toMatchObject({ code: "forbidden" });
     expect(llm).toHaveBeenCalledTimes(1);
+  });
+
+  it("resumes and refreshes a promotion while approval holds the action and waits for the offer", async () => {
+    const { workspaceId, actionId, offerId, chat, submit } = await scenario();
+    const { versionId } = await submit();
+    expect(versionId).toBeDefined();
+    // Exercise both evidence refresh and canonicalization of a legacy key.
+    await runtime.query(
+      "UPDATE actions SET source='owner_objective',evidence='{}',dedupe_key=upper(dedupe_key) WHERE id=$1", [actionId],
+    );
+    const scope = (await offerRepository(runtime).scope(offerId))!;
+    const { reused, approval } = await withLockedOffer(scope, {
+      workspaceId, userId: actorId, workspaceSlug: "test", email: "campaign@example.test", role: "owner", locationScope: null,
+    }, "promote", async locked => {
+      const { client } = locked;
+      await lockCampaignChat(client, { workspaceId, locationId: null, actorId, conversationId: chat.id });
+      // This is the complete approval RPC on another connection. It cannot
+      // finish until this callback returns and releases the offer lock.
+      const approval = Promise.allSettled([artifactRepository(runtime).approveOutputVersion(versionId!, actorId, null)]);
+      await vi.waitFor(async () => {
+        const blocked = await client.query(
+          "SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)) LIMIT 1",
+        );
+        expect(blocked.rows).toHaveLength(1);
+      }, { timeout: 5000, interval: 20 });
+      const reused = await actionMutationRepository(client).createObjective({
+        workspace_id: workspaceId, location_id: null, offer_id: offerId, template_key: "offer-instagram-post",
+        evidence: { detail: { en: "Lunch" } },
+      }, locked);
+      return { reused, approval };
+    }, runtime);
+    expect(reused).toEqual({ id: actionId, created: false });
+    expect(await approval).toMatchObject([{ status: "fulfilled", value: { kind: "approved", version_id: versionId } }]);
+    const { rows } = await runtime.query(
+      "SELECT a.evidence,a.dedupe_key,v.approval_state FROM actions a JOIN output_versions v ON v.action_id=a.id WHERE a.id=$1", [actionId],
+    );
+    expect(rows).toEqual([{
+      evidence: { detail: { en: "Lunch" }, offer_revision: 1 },
+      dedupe_key: `offer:${offerId}:offer-instagram-post`, approval_state: "approved",
+    }]);
+  });
+
+  it("settles generation without saving when the chat creator removes a shared editor during the provider call", async () => {
+    const { workspaceId, actionId, submit, llm } = await scenario();
+    const creatorId = (await runtime.query("INSERT INTO app_users(email) VALUES('creator@example.test') RETURNING id")).rows[0].id;
+    await runtime.query(
+      "INSERT INTO workspace_members(workspace_id,user_id,email,role,accepted_at) VALUES($1,$2,'creator@example.test','manager',now())",
+      [workspaceId, creatorId],
+    );
+    const studio = studioRepository(runtime, work => withTransaction(work, runtime));
+    const chat = await studio.createConversation({ workspaceId, actorId: creatorId });
+    const share = { workspaceId, conversationId: chat.id, actorId: creatorId, userId: actorId };
+    await studio.addConversationMember({ ...share, role: "editor" });
+    const generate = llm.getMockImplementation()!;
+    llm.mockImplementationOnce(async prompt => {
+      await studio.removeConversationMember(share);
+      return generate(prompt);
+    });
+    const result = await submit({ conversationId: chat.id });
+    expect(llm).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ state: "failed", error: "forbidden" });
+    const { rows } = await runtime.query(
+      `SELECT state,error,output,input_tokens,output_tokens,input #>> '{provider_usage,status}' AS usage
+         FROM action_runs WHERE id=$1`, [result.runId],
+    );
+    expect(rows).toEqual([{ state: "failed", error: "forbidden", output: null, input_tokens: 15, output_tokens: 12, usage: "complete" }]);
+    expect((await runtime.query("SELECT id FROM output_versions WHERE action_id=$1", [actionId])).rows).toEqual([]);
+    await expect(submit({ conversationId: chat.id })).rejects.toMatchObject({ code: "forbidden" });
+    expect(llm).toHaveBeenCalledOnce();
   });
 
   it("queue and finish coexist with the shared offer lock used by approval", async () => {

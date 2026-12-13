@@ -1106,7 +1106,28 @@ describe("offer-backed promotion runs (spec §2.2)", () => {
       expect(llm).not.toHaveBeenCalled();
     });
 
-    it.each(["change the price", "改價錢", "調整價格", "Make it HK$99", "Extend the dates", "Remove the terms", "Ends 2026-10-28"])(
+    it.each([
+      "Make it shorter, don't change the price", "Don’t change the price", "Please do not change our price",
+      "短啲，唔好改價錢", "唔使更改價錢", "請不要調整價格", "請勿修改售價", "別改價格，語氣親切一點",
+    ])("accepts a wording refinement that preserves the confirmed price for %s", async refinement => {
+      const result = await submit({ campaign: { ...campaign, refinement } });
+      expect(result).toMatchObject({ state: "succeeded", versionId: "v-1" });
+      expect(llm).toHaveBeenCalledOnce();
+      expect(llm.mock.calls[0][0]).toContain(refinement);
+    });
+
+    it("still blocks a provider price mismatch after a preservation request", async () => {
+      const result = await submit({
+        campaign: { ...campaign, refinement: "唔好改價錢" },
+        llm: async () => promo("HK$99, 2026-10-05 to 2026-10-19."),
+      });
+      expect(result).toMatchObject({ state: "failed", error: "offer_conflict" });
+      expect(result.versionId).toBeUndefined();
+    });
+
+    it.each(["change the price", "改價錢", "調整價格", "Make it HK$99", "Extend the dates", "Remove the terms", "Ends 2026-10-28",
+      "Don't change the price, but extend the dates", "唔好改價錢，但延長優惠期限", "不要改價格，修改條款",
+      "Don't change the price, use HK$99", "Do not shorten the post. Change the price."])(
       "refers commercial changes to Offers without spending or creating a version for %s", async refinement => {
         const result = await submit({ campaign: { ...campaign, refinement } });
         expect(result).toMatchObject({ state: "succeeded", factsNeeded: ["offer_change_required"] });
