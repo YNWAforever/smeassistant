@@ -75,7 +75,7 @@ The local `pilot/studio-hosted-rehearsal` commit `9c639de4` contains the offer s
 
 The test names and assertions below describe the fixtures to write. Run each task’s focused command after adding the tests, confirm the expected behavior is missing, then run it again after the change and require a pass. A missing dependency or database is an environment problem, not a valid failing test. File paths are relative to the repository root. Extend the existing tests where indicated. New test files live alongside their module or in `test/integration` or `e2e/acceptance`. Quote literal paths with brackets in PowerShell. For each commit stage only that task’s named files, inspect `git diff --cached --check` and `git diff --cached --stat`, then commit the reviewed paths with the suggested subject. Run heavy suites one at a time with `$env:VITEST_MAX_WORKERS='1'`. Use the [development guide](../../DEVELOPMENT.md) for owned PostgreSQL fixtures and browser prerequisites.
 
-## 1 · Bind the screen and unsent work to the authorized conversation
+## Task 1 · Bind the screen and unsent work to the authorized conversation
 
 **Files**
 
@@ -91,7 +91,7 @@ Modify `app/[locale]/owner/[workspaceSlug]/conversation/page.tsx`, `components/s
 - [ ] Mount a bounded in-memory draft store above the location-keyed navigation provider, inside the signed-in workspace. Key by actor, workspace, scope and saved chat or stable new-chat slot. Limit the store to 10 entries per signed-in member. Keep the ordinary unsent message separate from the campaign brief and refinement. Revalidate references before restore. If all 10 slots are dirty, prompt to discard a specific slot or cancel. Warn before losing dirty work on reset or departure. Clear on revocation, sign-out or identity change. Ignore late reads from the prior scope.
 - [ ] Repeat the focused tests and exercise the ordinary conversation switch, archive and sharing cases. Commit `fix(studio): align chat scope and preserve unsent work`.
 
-## 2 · Turn Today starters into editable requests
+## Task 2 · Turn Today starters into editable requests
 
 **Files**
 
@@ -114,7 +114,7 @@ expect(chips.length).toBeLessThanOrEqual(3)
 - [ ] Normalize aliases before deduplication. Rank explicit goal, authorized action, Instagram, then context. Use one ranking pass. Weekly planning requests three dated priorities for the next seven days. A Today goal opens the editor with text the owner can change. If a draft exists, preserve it and offer to append the suggestion. A reload never inserts it twice.
 - [ ] Repeat the tests. Verify opening and selecting a starter cannot incur provider work. Commit `fix(studio): prepare editable goal starters once`.
 
-## 3 · Show a gated, inline brief
+## Task 3 · Show a gated, inline brief
 
 **Files**
 
@@ -132,7 +132,7 @@ Adapt `lib/studio/campaign.ts`, `lib/studio/campaign-inputs.ts`, `lib/copy-studi
 - [ ] Require an exact authorized offer scope including null for workspace-wide offers. Show a scope switch for an eligible offer elsewhere without revealing other shops’ details. Use server expiry and the workspace market. Give an empty state with **Open Offers** and **Plan in chat**. Keep the booking instruction optional and channel-independent. Display usage terms, no model call on entry, no invented CTA.
 - [ ] Repeat the tests and check phone focus, input method composition and all three locales. Keep the submit control disabled until 5 wires it. Commit `feat(studio): add the pilot brief in the conversation`.
 
-## 4 · Extend the existing action run safely
+## Task 4 · Extend the existing action run safely
 
 **Files**
 
@@ -173,7 +173,7 @@ Require UUIDs, positive integer revision, the field limits in 3 and a trimmed re
 - [ ] In `actionRunRepository.finish`, establish the offer-first lock order before `loadRun` locks the action. Recheck authority, offer revision and expected latest version under lock before creating a campaign version. Bind its actual offer revision and base. A stale or revoked completion must settle the run and usage with a safe reason and create no new version. Handle a competing version conflict without rolling back the usage record. Preserve the last good draft. A successful ordinary task run already returns `versionId` and `versionNo`. Never redeem that output as a second assistant version.
 - [ ] Repeat both commands, then run `corepack pnpm exec vitest run lib/studio/turn-session.test.ts lib/studio/turn-cancel.test.ts 'app/api/studio/conversations/[conversationId]/messages/route.test.ts'`. Assert normal task creation, ordinary chat cancellation and existing stale-version protections still pass. Commit `feat(campaign): bind a recoverable promotion run to an authorized conversation`.
 
-## 5 · Refine and resume from the conversation
+## Task 5 · Refine and resume from the conversation
 
 **Files**
 
@@ -190,7 +190,7 @@ Add `app/api/studio/conversations/[conversationId]/campaigns/route.ts` and its a
 - [ ] Render the card from that read. Reconcile edits through the shared editor in 6. Keep status updates accessible and restore focus on return. Reset local state on scope loss, reject late responses and show a generic unavailable state for old or unauthorized references. The transcript contains only the neutral label. Test an imported transcript containing a forged campaign ID. It must not produce a live card. Preserve the normal message stream and stop control.
 - [ ] Repeat the command and existing Studio acceptance cases. Commit `feat(studio): continue a promotion from its saved conversation`.
 
-## 6 · Open the existing task review over Studio
+## Task 6 · Open the existing task review over Studio
 
 **Files**
 
@@ -208,7 +208,7 @@ Modify the conversation page, `components/studio/campaign-card.tsx`, `components
 - [ ] Keep **Approve version N**, **Copy** and **Download text** separate. Deliver only the selected approved body. Use the existing idempotency key per version and mode. Trap focus inside the open panel and restore it to the triggering card on close. Prevent loss of dirty edits. On mobile keep the final line and primary control reachable with the keyboard open.
 - [ ] Repeat the tests and the integration suite from 4. Verify first copy followed by download and the reverse both give one counted delivery. Commit `feat(studio): review and export the selected promotion version in place`.
 
-## 7 · Measure reported use after copy or download
+## Task 7 · Measure reported use after copy or download
 
 **Files**
 
@@ -224,7 +224,7 @@ Extend `recordCopyFollowUp` with `mode?: "copy" | "export"` for the pending deci
 - [ ] Use the same reminder state in Studio and Today. A pending entry is immediately eligible. **Later** is eligible again after 24 hours. **Not yet** suppresses automatic prompts. Both send the expected record ID. A conflicting newer response refreshes state. An existing assertion takes precedence. Show **Posted · reported by you** after a successful assertion. Reuse the existing task-wide retraction with an explicit warning that it withdraws all live owner reports on that task. A correction leaves use unknown. Keep a deliberate manual reporting path.
 - [ ] If the server counted usage but the clipboard failed, show that distinction and offer retry. On reminder failure link to the task without repeating the export. No scheduler or message is needed. Repeat the tests plus the SQL suite from 4 and `corepack pnpm exec vitest run --config vitest.integration.config.ts test/integration/neon-action-applications.integration.test.ts` and verify time boundaries at 23h59m and 24h. Commit `feat(campaign): ask about actual use after copy or download`.
 
-## 8 · Rehearse, then decide whether to expand
+## Task 8 · Rehearse, then decide whether to expand
 
 **Files**
 
