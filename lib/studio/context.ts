@@ -197,8 +197,10 @@ async function resolveDeps(deps: StudioBriefingDeps = {}): Promise<ResolvedDeps>
 }
 
 function resolveLocation(ctx: WorkspaceContext, input: StudioBriefingInput): StudioBriefingLocation | null {
+  // Omission uses the primary shop. An explicit workspace-wide chat does not.
+  if (input.locationSlug === "all" || input.locationId === null) return null;
   const explicitId = input.locationId ?? null;
-  const explicitSlug = input.locationSlug && input.locationSlug !== "all" ? input.locationSlug : null;
+  const explicitSlug = input.locationSlug;
   if (explicitId) {
     const location = ctx.locations.find((entry) => entry.id === explicitId);
     if (!location) throw new AssistantAccessError("not_found");

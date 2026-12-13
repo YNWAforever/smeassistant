@@ -37,6 +37,7 @@ import { interpolate } from "@/lib/share"
 import { accountInitials, resolveLocationSlug, usagePercent } from "@/lib/workspace/shell"
 import { ThemeMenu, WorkspaceTheme } from "@/components/theme/workspace-theme"
 import { ConversationNavigationProvider } from "@/components/workspace/conversation-navigation"
+import { StudioDraftProvider } from "@/components/studio/draft-session"
 import { LocationSelect } from "@/components/workspace/location-select"
 import { useFocusClearOfBars } from "@/hooks/use-focus-clear-of-bars"
 import { DemoBadge, EnvironmentBar, LocaleSelect, type ShellWorkspace } from "@/components/product-ui"
@@ -218,7 +219,11 @@ export function WorkspacePageFrame({ locale, workspace, demo = false, children }
     <WorkspaceTheme>
       <div className={`workspace-root${demo ? " has-env-bar" : ""}`}>
         <EnvironmentBar locale={safeLocale} show={demo} />
-        <ConversationNavigationProvider key={conversationScope}><WorkspaceShell locale={safeLocale} workspace={workspace}>{children}</WorkspaceShell></ConversationNavigationProvider>
+        <StudioDraftProvider key={JSON.stringify([workspace.assistant?.workspaceId, workspace.slug, workspace.account.email])} locale={safeLocale} workspaceSlug={workspace.slug}>
+          <ConversationNavigationProvider key={conversationScope}>
+            <WorkspaceShell locale={safeLocale} workspace={workspace}>{children}</WorkspaceShell>
+          </ConversationNavigationProvider>
+        </StudioDraftProvider>
       </div>
     </WorkspaceTheme>
   )

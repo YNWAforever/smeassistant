@@ -635,7 +635,13 @@ test.describe("Conversation Studio", () => {
     expect((await history.json()).messages).toEqual(expect.arrayContaining([expect.objectContaining({ role: "assistant", content: ANSWER })]));
 
     await page.goto(`/en/owner/${merchant.slug}/conversation?location=other&chat=00000000-0000-4000-8000-000000000000`);
+    await expect(page.getByRole("alert").filter({ hasText: copy.errors.not_found })).toBeVisible();
+    await expect(page.getByText("What should we review?")).toHaveCount(0);
+    await expect(page.getByLabel(copy.composer.label)).toHaveCount(0);
+    await page.goto(`/en/owner/${merchant.slug}/conversation?location=primary&chat=${conversation.id}`);
     await expect(page).toHaveURL(new RegExp(`chat=${conversation.id}`));
+    await expect(page).toHaveURL(/location=other/);
+    await expect(page.getByRole("combobox", { name: copy.context.location })).toHaveValue("other");
     await expect(page.getByRole("article", { name: copy.message.you, exact: true })).toContainText("What should we review?");
     await waitForHydration(page);
     await page.locator(".studio-header").getByRole("button", { name: copy.header.newChat, exact: true }).click();

@@ -81,6 +81,26 @@ beforeEach(() => {
 });
 
 describe("studioRepository.listConversations", () => {
+  it("checks live accepted membership and branch scope before the rail limit, history, export and append", async () => {
+    const db = executor(() => ({ rows: [] }));
+    const repo = studioRepository(db);
+    const ref = { workspaceId: WORKSPACE, actorId: ACTOR, conversationId: CONVERSATION };
+    await repo.listConversations(ref);
+    await repo.getConversation(ref);
+    await repo.listMessages(ref);
+    await repo.listConversationTranscript(ref);
+    transactionQuery.mockResolvedValueOnce({ rows: [] });
+    await expect(repo.appendMessage({ ...ref, role: "user", content: "hello", parts: [] })).rejects.toThrow(StudioConversationNotFoundError);
+    for (const [sql, values] of [...db.query.mock.calls, ...transactionQuery.mock.calls]) {
+      expect(sql).toContain("workspace_members");
+      expect(sql).toContain("accepted_at IS NOT NULL");
+      expect(sql).toContain("workspace_id=c.workspace_id");
+      expect(sql).toContain(`user_id=$${values.indexOf(ACTOR) + 1}`);
+      expect(sql).toContain("c.location_id=ANY(wm.location_scope)");
+      expect(sql).toContain("wm.location_scope IS NULL");
+    }
+  });
+
   it("filters by workspace and creator, active only, newest first, and defaults to 40", async () => {
     const db = executor((sql, values) => {
       expect(sql).toContain("FROM studio_conversations c");

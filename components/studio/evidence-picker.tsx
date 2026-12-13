@@ -28,7 +28,7 @@ function refKey(ref: StudioCitationRef): string {
 }
 
 function readLibraryJson(response: Response): Promise<unknown> {
-  if (!response.ok) return Promise.reject(new Error(`library_http_${response.status}`))
+  if (!response.ok) return Promise.reject(Object.assign(new Error("library_failed"), { status: response.status }))
   return response.json().catch(() => Promise.reject(new Error("library_malformed_json")))
 }
 
@@ -61,6 +61,24 @@ function parseBriefLibrary(body: unknown, locale: PrototypeLocale): Array<{ id: 
     .filter((item): item is { id: string; title: string } => item !== null)
 }
 
+async function loadStudioEvidence(workspaceId: string, locationId: string, locale: PrototypeLocale, signal: AbortSignal) {
+  const options = { credentials: "same-origin", cache: "no-store", signal } as const
+  const [documents, briefs] = await Promise.all([
+    fetch(DOCUMENTS_URL(workspaceId, locationId), options).then(readLibraryJson),
+    fetch(BRIEFS_URL(workspaceId, locationId), options).then(readLibraryJson),
+  ])
+  return { documents: parseDocumentLibrary(documents), briefs: parseBriefLibrary(briefs, locale) }
+}
+
+/** Only restore ids still in this branch's library, with fresh titles and approval. */
+export async function restoreStudioEvidence(workspaceId: string, locationId: string, locale: PrototypeLocale, refs: StudioCitationRef[], signal: AbortSignal) {
+  const { documents, briefs } = await loadStudioEvidence(workspaceId, locationId, locale, signal)
+  const current = new Map<string, StudioCitationRef>()
+  for (const doc of documents) current.set(`document:${doc.id}`, { source: "document", documentVersionId: doc.id, title: doc.title, truncated: doc.truncated === true })
+  for (const brief of briefs) current.set(`search_brief:${brief.id}`, { source: "search_brief", searchBriefId: brief.id, title: brief.title, truncated: false })
+  return refs.flatMap(ref => current.get(refKey(ref)) ?? [])
+}
+
 /**
  * v1.1 evidence picker: attach workbench documents and approved search briefs
  * to the next Studio turn. The server re-reads every selected item in scope; the
@@ -72,6 +90,7 @@ export function StudioEvidencePicker({
   locationId,
   selected,
   onChange,
+  onAccessLost,
   disabled = false,
   canUpload = false,
 }: {
@@ -80,6 +99,7 @@ export function StudioEvidencePicker({
   locationId: string | null
   selected: StudioCitationRef[]
   onChange: (refs: StudioCitationRef[]) => void
+  onAccessLost?: () => void
   disabled?: boolean
   /** Document upload is owner-only server-side; managers and viewers can attach existing documents. */
   canUpload?: boolean
@@ -149,24 +169,22 @@ export function StudioEvidencePicker({
     // A failed or malformed library must not masquerade as "no evidence": the
     // whole load fails so the panel can show the localized error instead of the
     // empty state.
-    Promise.all([
-      fetch(DOCUMENTS_URL(workspaceId, requestLocation), { credentials: "same-origin", signal: controller.signal }).then(readLibraryJson),
-      fetch(BRIEFS_URL(workspaceId, requestLocation), { credentials: "same-origin", signal: controller.signal }).then(readLibraryJson),
-    ])
-      .then(([documentsBody, briefsBody]) => {
+    loadStudioEvidence(workspaceId, requestLocation, locale, controller.signal)
+      .then(({ documents, briefs }) => {
         if (!stillCurrent()) return
-        setDocuments(parseDocumentLibrary(documentsBody))
-        setBriefs(parseBriefLibrary(briefsBody, locale))
+        setDocuments(documents)
+        setBriefs(briefs)
         setLoadedLocation(requestLocation)
         setFailedLocation(null)
       })
       .catch((error: unknown) => {
         if (!stillCurrent()) return
         if ((error as { name?: string }).name === "AbortError") return
+        if (error instanceof Error && "status" in error && [401, 403, 404].includes(Number(error.status))) onAccessLost?.()
         setFailedLocation(requestLocation)
       })
     return () => { active = false; controller.abort() }
-  }, [open, locationId, workspaceId, locale])
+  }, [open, locationId, workspaceId, locale, onAccessLost])
 
   function toggle(ref: StudioCitationRef) {
     const key = refKey(ref)
@@ -234,6 +252,7 @@ export function StudioEvidencePicker({
         signal: controller.signal,
       })
       if (!response.ok) {
+        if (stillCurrent() && [401, 403, 404].includes(response.status)) onAccessLost?.()
         if (stillCurrent()) {
           showUploadError(response.status === 413 ? t.evidence.uploadTooLarge : response.status === 415 ? t.evidence.uploadNotText : t.evidence.uploadFailed)
         }

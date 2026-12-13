@@ -2,23 +2,26 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   load: vi.fn(),
+  list: vi.fn(),
+  get: vi.fn(),
+  messages: vi.fn(),
+  briefing: vi.fn(),
   notFound: vi.fn(() => {
     throw new Error("not_found");
   }),
 }));
 
-vi.mock("next/navigation", () => ({ notFound: mocks.notFound }));
+vi.mock("next/navigation", () => ({ notFound: mocks.notFound, redirect: () => { throw new Error("unexpected_redirect"); } }));
 vi.mock("@/lib/workspace/page-context", () => ({ loadOwnerPage: mocks.load, ownerPageMetadata: vi.fn() }));
 vi.mock("@/components/studio/studio-view", () => ({ StudioView: () => null }));
-vi.mock("@/lib/repositories/studio", () => ({
-  studioRepository: vi.fn(),
-  toStudioConversation: vi.fn(),
-  toStudioMessage: vi.fn(),
+vi.mock("@/lib/repositories/studio", async (original) => ({
+  ...(await original<typeof import("@/lib/repositories/studio")>()),
+  studioRepository: () => ({ listConversations: mocks.list, getConversation: mocks.get, listMessages: mocks.messages }),
 }));
-vi.mock("@/lib/studio/context", () => ({ buildStudioBriefing: vi.fn() }));
-vi.mock("@/lib/studio/chips", () => ({ ensureStudioStarter: vi.fn() }));
+vi.mock("@/lib/studio/context", () => ({ buildStudioBriefing: mocks.briefing }));
 
 import Page from "./page";
+import { resolveStudioScope } from "@/lib/studio/active-scope";
 
 const props = { params: Promise.resolve({ locale: "en", workspaceSlug: "shop" }), searchParams: Promise.resolve({}) };
 
@@ -32,6 +35,107 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+const a = { id: "a", slug: "shop-a", name: "Shop A" };
+const b = { id: "b", slug: "shop-b", name: "Shop B" };
+const chat = {
+  id: "bbbbbbbb-1111-4222-8333-444444444444", workspace_id: "workspace", location_id: b.id,
+  created_by: "actor", status: "active", access_role: "owner", title: "Saved in B",
+};
+const recent = { ...chat, id: "aaaaaaaa-1111-4222-8333-444444444444", location_id: a.id, title: "Recent in A" };
+
+it.each([
+  ["manager", "editor", "active", true],
+  ["manager", "editor", "archived", false],
+  ["owner", "viewer", "active", false],
+  ["viewer", "editor", "active", false],
+] as const)("separates reading from campaign writes for %s / %s / %s", (role, access_role, status, writable) => {
+  const scope = resolveStudioScope({
+    membership: { workspaceId: "workspace", workspaceSlug: "shop", userId: "actor", email: "member@example.test", role, locationScope: [b.id] },
+    locations: [b], requestedLocationSlug: a.slug, requestedChatId: chat.id,
+    conversation: { ...chat, created_by: "teammate", access_role, status, created_at: "", updated_at: "", last_message_at: "" },
+  });
+  expect(scope).toEqual({ workspaceId: "workspace", locationId: b.id, locationSlug: b.slug, conversationId: chat.id, writable });
+});
+
+function open(query: Record<string, string | undefined>, locationScope: string[] | null = null) {
+  vi.stubEnv("CONVERSATION_HOME_ENABLED", "true");
+  vi.stubEnv("CONVERSATION_STUDIO_ENABLED", "true");
+  mocks.load.mockResolvedValue({
+    locale: "en", workspaceSlug: "shop", query, locationSlug: query.location ?? a.slug,
+    ctx: { workspace: { id: "workspace", name: "Shop" }, locations: [a, b] },
+    membership: { workspaceId: "workspace", userId: "actor", role: "manager", locationScope },
+  });
+  mocks.list.mockResolvedValue([recent, chat]);
+  mocks.messages.mockResolvedValue([]);
+  mocks.briefing.mockImplementation(async ({ locationSlug }) => ({
+    contextSummary: { locationName: locationSlug },
+    briefing: { openActions: [] },
+    promptChips: [{ id: "context", label: locationSlug, message: locationSlug }],
+  }));
+  return Page({ ...props, searchParams: Promise.resolve(query) });
+}
+
+it("opens the saved chat at its actual branch", async () => {
+  mocks.get.mockResolvedValue(chat);
+  const view = await open({ location: a.slug, chat: chat.id });
+  expect(view.props).toMatchObject({
+    activeConversationId: chat.id, locationSlug: b.slug, contextSummary: { locationName: b.slug },
+    chips: expect.arrayContaining([expect.objectContaining({ label: b.slug })]),
+    conversations: [expect.objectContaining({ id: chat.id })],
+  });
+  expect(mocks.get).toHaveBeenCalledBefore(mocks.list);
+  expect(mocks.list).toHaveBeenCalledWith(expect.objectContaining({ locationId: b.id }));
+  expect(mocks.messages).toHaveBeenCalledWith(expect.objectContaining({ conversationId: chat.id }));
+});
+
+it("revoked chat has no fallback thread", async () => {
+  mocks.get.mockResolvedValue(null);
+  const view = await open({ location: a.slug, chat: chat.id });
+  expect(view.props).not.toHaveProperty("conversations");
+  expect(mocks.list).not.toHaveBeenCalled();
+  expect(mocks.messages).not.toHaveBeenCalled();
+  expect(mocks.briefing).not.toHaveBeenCalled();
+});
+
+it.each([chat, { ...chat, location_id: null }, { ...chat, workspace_id: "other" }, recent])(
+  "stops before a briefing for an inaccessible or mismatched row %o", async row => {
+    mocks.get.mockResolvedValue(row);
+    await open({ location: a.slug, chat: chat.id }, [a.id]);
+    expect(mocks.list).not.toHaveBeenCalled();
+    expect(mocks.briefing).not.toHaveBeenCalled();
+    expect(mocks.messages).not.toHaveBeenCalled();
+  },
+);
+
+it("does not turn a malformed chat or forbidden location into a recent chat", async () => {
+  await open({ chat: "bad" });
+  await open({ location: b.slug }, [a.id]);
+  expect(mocks.messages).not.toHaveBeenCalled();
+  expect(mocks.briefing).not.toHaveBeenCalled();
+});
+
+it("keeps explicit workspace-wide history separate from the branch in an old link", async () => {
+  mocks.get.mockResolvedValue({ ...chat, status: "archived", location_id: null });
+  const view = await open({ location: a.slug, chat: chat.id });
+  expect(view.props).toMatchObject({
+    activeConversationId: chat.id, locationSlug: "all", contextSummary: { locationName: "all" },
+    conversations: expect.arrayContaining([expect.objectContaining({ id: chat.id, status: "archived" })]),
+  });
+});
+
+it.each([{ new: "1", chat: chat.id, ask: "write_ig" }, { ask: "plan_week" }] as const)(
+  "keeps a fresh goal and filters forbidden rail entries for %o", async query => {
+    const view = await open(query, [a.id]);
+    expect(view.props).toMatchObject({
+      activeConversationId: null, locationSlug: a.slug, locations: [a],
+      conversations: [expect.objectContaining({ id: recent.id })],
+      chips: expect.arrayContaining([expect.objectContaining({ id: `ask:${query.ask}` })]),
+    });
+    expect(mocks.get).not.toHaveBeenCalled();
+    expect(mocks.messages).not.toHaveBeenCalled();
+  },
+);
 
 it("returns not found before reading workspace data when either flag is off", async () => {
   vi.stubEnv("CONVERSATION_HOME_ENABLED", "true");

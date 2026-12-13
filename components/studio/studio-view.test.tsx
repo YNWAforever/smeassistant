@@ -1,14 +1,17 @@
 // @vitest-environment jsdom
+import Link from "next/link"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/en/owner/kam-man-house/studio",
   useSearchParams: () => new URLSearchParams(),
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
+  useRouter: () => ({ push: vi.fn(), replace: (href: string) => window.history.replaceState(null, "", href), refresh: vi.fn() }),
 }))
 
 import { StudioView, type StudioViewProps } from "@/components/studio/studio-view"
+import { StudioDraftProvider } from "@/components/studio/draft-session"
+import { ConversationNavigationProvider } from "@/components/workspace/conversation-navigation"
 import { studioText } from "@/lib/studio/copy"
 import type {
   StudioContextSummary,
@@ -225,7 +228,7 @@ describe("StudioView ??empty state and first conversation", () => {
   })
 
   it("links owners to the existing action creation page from the context panel", () => {
-  render(<StudioView {...baseProps({ locationSlug: "primary" })} />)
+  render(<StudioView {...baseProps({ locationSlug: "primary", locations: [{ id: "loc-1", slug: "primary", name: "Primary" }] })} />)
   expect(screen.getByRole("link", { name: t.context.newAction })).toHaveAttribute(
     "href",
     "/en/owner/kam-man-house/actions/new?location=primary",
@@ -233,7 +236,7 @@ describe("StudioView ??empty state and first conversation", () => {
 })
 
 it("links each open action in the context panel to its detail page", () => {
-  render(<StudioView {...baseProps({ locationSlug: "primary" })} />)
+  render(<StudioView {...baseProps({ locationSlug: "primary", locations: [{ id: "loc-1", slug: "primary", name: "Primary" }] })} />)
   expect(screen.getByRole("link", { name: "Reply to the waiting review" })).toHaveAttribute(
     "href",
     `/en/owner/kam-man-house/actions/${ACTION_ID}?location=primary`,
@@ -279,6 +282,201 @@ it("creates a conversation lazily on the first starter and streams the answer", 
 })
 
 describe("StudioView ??rail and continuity", () => {
+  const locations = [
+    { id: "loc-1", slug: "yik-yam", name: "Yik Yam" },
+    { id: "loc-2", slug: "tin-hau", name: "Tin Hau" },
+  ]
+  const branch = { ...conversationB, locationId: "loc-2" }
+  function switchTo(value: string) {
+    fireEvent.change(screen.getByRole("combobox", { name: t.context.location }), { target: { value } })
+  }
+
+  it("binds the header, evidence, task links, URL and submit to the selected chat's branch", async () => {
+    const message = assistantMessage(1, "Tin Hau answer", [{ kind: "next_step", step: { kind: "open_actions" } }], branch)
+    installFetch(url => {
+      if (url.includes("/messages")) return sseResponse([
+        { type: "user", message: userMessage(2, "Question for B", branch) },
+        { type: "message", message: assistantMessage(3, "Answered in B", [], branch), conversation: branch },
+        { type: "done" },
+      ])
+      if (url.includes("/documents?location_id=loc-2")) return jsonResponse({ versions: [{ id: "menu", title: "Tin Hau menu", truncated: false }] })
+      if (url.includes("/search?location_id=loc-2")) return jsonResponse({ records: [] })
+      if (url.includes(branch.id)) return jsonResponse({ conversation: branch, messages: [message], hasMore: false })
+      return jsonResponse({ conversations: [branch] })
+    })
+    const props = baseProps({ locations, conversations: [conversationA, branch], activeConversationId: conversationA.id })
+    const view = render(<StudioView {...props} />)
+    fireEvent.click(screen.getByRole("button", { name: branch.title }))
+    await screen.findByText("Tin Hau answer")
+    expect(screen.getByRole("combobox", { name: t.context.location })).toHaveValue("tin-hau")
+    expect(screen.getByRole("link", { name: t.message.openAction })).toHaveAttribute("href", `/en/owner/${WORKSPACE_SLUG}/actions?location=tin-hau`)
+    expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({ chat: branch.id, location: "tin-hau" })
+    expect(screen.queryByText("Reply to the waiting review")).toBeNull()
+    view.rerender(<StudioView {...props} locationSlug="tin-hau" activeConversationId={branch.id} initialMessages={[message]}
+      contextSummary={contextSummary({ locationName: "Tin Hau" })} />)
+    expect(screen.getByRole("link", { name: "Reply to the waiting review" })).toHaveAttribute("href", expect.stringContaining("location=tin-hau"))
+    fireEvent.click(screen.getByRole("button", { name: t.evidence.title }))
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Tin Hau menu" }))
+    expect(fetchMock.mock.calls.some(([, init]) => init.method === "POST")).toBe(false)
+    fireEvent.change(composer(), { target: { value: "Question for B" } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    await screen.findByText("Answered in B")
+    expect(messagesPostCall()).toMatchObject({ url: expect.stringContaining(branch.id), body: { locationId: "loc-2", documentVersionIds: ["menu"] } })
+  })
+
+  it("restores only this member’s unsent draft", async () => {
+    let reads = 0
+    installFetch(url => {
+      if (url.includes("/documents?location_id=loc-1")) return jsonResponse({ versions: [{ id: "menu", title: ++reads === 1 ? "Menu" : "Current menu", truncated: false }] })
+      if (url.includes("/search?location_id=loc-1")) return jsonResponse({ records: reads === 1
+        ? [{ id: "old", approvedAt: "2026-01-01", brief: { en: { title: "Former brief" } } }] : [] })
+      return jsonResponse({ conversations: [] })
+    })
+    const props = baseProps({ locations, locationSlug: "yik-yam" })
+    const view = render(<StudioView {...props} />)
+    fireEvent.change(composer(), { target: { value: "Unsent at A" } })
+    fireEvent.click(screen.getByRole("button", { name: t.evidence.title }))
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Menu" }))
+    fireEvent.click(screen.getByRole("checkbox", { name: "Former brief" }))
+    switchTo("tin-hau")
+    expect(composer()).toHaveValue("")
+    fireEvent.change(composer(), { target: { value: "Unsent at B" } })
+    switchTo("yik-yam")
+    expect(composer()).toHaveValue("Unsent at A")
+    expect(window.location.search).toContain("new=1")
+    expect(window.location.search).not.toContain("Unsent")
+    expect(screen.queryByText("Menu")).toBeNull()
+    await screen.findByRole("button", { name: `${t.evidence.remove}: Current menu` })
+    expect(screen.queryByText("Former brief")).toBeNull()
+    view.rerender(<StudioView {...props} userId="user-2" />)
+    expect(composer()).toHaveValue("")
+    expect(screen.queryByText("Current menu")).toBeNull()
+    view.rerender(<StudioView {...props} />)
+    expect(composer()).toHaveValue("")
+    expect(fetchMock.mock.calls.some(([, init]) => init.method === "POST")).toBe(false)
+  })
+
+  it("preserves both a saved conversation and the separate new slot, warning before reset or departure", async () => {
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    vi.stubGlobal("confirm", confirm)
+    installFetch(() => jsonResponse({ conversation: conversationA, messages: [], hasMore: false }))
+    render(<StudioView {...baseProps({ conversations: [conversationA] })} />)
+    const startNew = () => fireEvent.click(screen.getAllByRole("button", { name: t.header.newChat })[0])
+    const select = () => fireEvent.click(within(screen.getByRole("navigation", { name: t.rail.listLabel })).getByRole("button", { name: conversationA.title }))
+    fireEvent.change(composer(), { target: { value: "New draft" } })
+    const departure = new Event("beforeunload", { cancelable: true })
+    window.dispatchEvent(departure)
+    expect(departure.defaultPrevented).toBe(true)
+    select()
+    await waitFor(() => expect(composer()).toHaveValue(""))
+    fireEvent.change(composer(), { target: { value: "Saved chat draft" } })
+    startNew()
+    expect(composer()).toHaveValue("New draft")
+    startNew()
+    expect(composer()).toHaveValue("New draft")
+    startNew()
+    expect(composer()).toHaveValue("")
+    select()
+    await waitFor(() => expect(composer()).toHaveValue("Saved chat draft"))
+    expect(confirm).toHaveBeenCalledTimes(2)
+  })
+
+  it("protects ten dirty slots until a named discard is confirmed", async () => {
+    const shops = Array.from({ length: 11 }, (_, i) => ({ id: String(i), slug: `shop-${i}`, name: `Shop ${i}` }))
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true)
+    vi.stubGlobal("confirm", confirm)
+    installFetch(() => jsonResponse({ conversations: [] }))
+    render(<StudioView {...baseProps({ locations: shops, locationSlug: shops[0].slug })} />)
+    for (const shop of shops.slice(0, 10)) {
+      switchTo(shop.slug)
+      fireEvent.change(composer(), { target: { value: `draft ${shop.id}` } })
+    }
+    expect(confirm).not.toHaveBeenCalled()
+    switchTo("shop-10")
+    fireEvent.change(composer(), { target: { value: "eleventh" } })
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Shop 0"))
+    expect(composer()).toHaveValue("")
+    fireEvent.change(composer(), { target: { value: "eleventh" } })
+    switchTo("shop-0")
+    expect(composer()).toHaveValue("")
+    switchTo("shop-1")
+    expect(composer()).toHaveValue("draft 1")
+    switchTo("shop-10")
+    expect(composer()).toHaveValue("eleventh")
+    await act(async () => {})
+  })
+
+  it("clears the thread, drafts and controls when the next history read loses access", async () => {
+    installFetch(() => jsonResponse({ error: "not_found" }, 404))
+    const props = baseProps({ conversations: [conversationA], activeConversationId: conversationA.id, initialHasMore: true,
+      initialMessages: [assistantMessage(3, "Private history")] })
+    render(<StudioView {...props} />)
+    fireEvent.change(composer(), { target: { value: "Private draft" } })
+    fireEvent.click(screen.getByRole("button", { name: t.thread.loadEarlier }))
+    await screen.findByRole("alert")
+    expect(screen.queryByText("Private history")).toBeNull()
+    expect(screen.queryByDisplayValue("Private draft")).toBeNull()
+    expect(screen.queryByRole("button", { name: conversationA.title })).toBeNull()
+    expect(screen.queryByLabelText(t.composer.label)).toBeNull()
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true)
+  })
+
+  it("ignores a late detail when server navigation has replaced the scope", async () => {
+    let release!: (response: Response) => void
+    installFetch(() => new Promise<Response>(resolve => { release = resolve }))
+    const view = render(<StudioView {...baseProps({ locations, conversations: [conversationA] })} />)
+    fireEvent.click(within(screen.getByRole("navigation", { name: t.rail.listLabel })).getByRole("button", { name: conversationA.title }))
+    view.rerender(<StudioView {...baseProps({ locations, locationSlug: "tin-hau", conversations: [branch],
+      activeConversationId: branch.id, initialMessages: [assistantMessage(1, "Current thread", [], branch)] })} />)
+    await act(async () => release(jsonResponse({ conversation: conversationA, messages: [assistantMessage(1, "Stale thread")], hasMore: false })))
+    expect(screen.getByText("Current thread")).toBeInTheDocument()
+    expect(screen.queryByText("Stale thread")).toBeNull()
+  })
+
+  it("keeps a draft across location-keyed navigation and warns on workspace departure", () => {
+    const confirm = vi.fn(() => false)
+    vi.stubGlobal("confirm", confirm)
+    function workspace(slug: string) {
+      return <StudioDraftProvider locale="en" workspaceSlug={WORKSPACE_SLUG}>
+        <ConversationNavigationProvider key={slug}>
+          <Link href="/en/owner/select-workspace">Switch workspace</Link>
+          <StudioView {...baseProps({ locations, locationSlug: slug })} />
+        </ConversationNavigationProvider>
+      </StudioDraftProvider>
+    }
+    const view = render(workspace("yik-yam"))
+    fireEvent.change(composer(), { target: { value: "Still in A" } })
+    view.rerender(workspace("tin-hau"))
+    expect(composer()).toHaveValue("")
+    expect(fireEvent.click(screen.getByRole("link", { name: "Switch workspace" }))).toBe(false)
+    expect(confirm).toHaveBeenCalledOnce()
+    view.rerender(workspace("yik-yam"))
+    expect(composer()).toHaveValue("Still in A")
+  })
+
+  it("does not offer rail edits or version changes for archived history", () => {
+    const archived = { ...conversationA, status: "archived" as const }
+    render(<StudioView {...baseProps({ conversations: [archived], activeConversationId: archived.id,
+      initialMessages: [assistantMessage(2, "Archived", [artifactPart])] })} />)
+    expect(screen.queryByRole("button", { name: `${t.rail.rename}: ${archived.title}` })).toBeNull()
+    expect(screen.queryByRole("button", { name: t.message.saveVersion })).toBeNull()
+    expect(composer()).toBeDisabled()
+  })
+
+  it.each(["evidence", "sharing"] as const)("clears the editor when the %s read reports lost access", async source => {
+    installFetch(() => jsonResponse({ error: "forbidden" }, 403))
+    render(<StudioView {...baseProps({ locations, locationSlug: "tin-hau", conversations: [branch], activeConversationId: branch.id,
+      initialMessages: [assistantMessage(2, "Private answer", [], branch)] })} />)
+    fireEvent.change(composer(), { target: { value: "Private text" } })
+    if (source === "sharing") {
+      fireEvent.click(screen.getByLabelText(t.header.more))
+      fireEvent.click(screen.getByRole("button", { name: t.share.action }))
+    } else fireEvent.click(screen.getByRole("button", { name: t.evidence.title }))
+    await screen.findByRole("alert")
+    expect(screen.queryByText("Private answer")).toBeNull()
+    expect(screen.queryByLabelText(t.composer.label)).toBeNull()
+  })
+
   it("loads the selected conversation, keeps the old one in the rail and syncs ?chat=", async () => {
     const older = userMessage(1, "What changed since the last scan?", conversationB)
     installFetch((url, init) => {
@@ -371,10 +569,12 @@ describe("StudioView ??inline work", () => {
   })
 
   it.each(["yik-yam", "all"])("uses the selected conversation rather than the initial conversation in a saved draft review link (%s)", async locationSlug => {
+    const locationId = locationSlug === "all" ? null : "loc-1"
+    const selected = { ...conversationB, locationId }
     const olderDraft = assistantMessage(2, "Draft from the older discussion.", [artifactPart], conversationB)
     installFetch((url, init) => {
       if (init.method === "GET" && url.startsWith(`/api/studio/conversations/${conversationB.id}`)) {
-        return jsonResponse({ conversation: conversationB, messages: [olderDraft], hasMore: false })
+        return jsonResponse({ conversation: selected, messages: [olderDraft], hasMore: false })
       }
       if (url.endsWith(`/api/actions/${ACTION_ID}/versions`) && init.method === "POST") {
         return jsonResponse({ versionId: VERSION_ID, versionNo: 1 }, 201)
@@ -382,7 +582,7 @@ describe("StudioView ??inline work", () => {
       return jsonResponse({ error: "unavailable" }, 500)
     })
     render(<StudioView {...baseProps({
-      conversations: [conversationA, conversationB],
+      conversations: [{ ...conversationA, locationId }, selected],
       activeConversationId: conversationA.id,
       locationSlug,
     })} />)

@@ -31,10 +31,9 @@ import {
  * Conversation Studio persistence on plain `pg`
  * (neon/migrations/0021_studio_conversations.sql, design §5).
  *
- * The caller has already authorised the workspace membership; this module adds
- * the second, non-negotiable rule: a conversation is private to the member who
- * created it. Every read filters `workspace_id` and every actor-owned method
- * also filters `created_by`, so a conversation id from another workspace or
+ * Recheck current accepted membership and location scope alongside ownership
+ * or explicit sharing. Every read filters `workspace_id` and every actor-owned
+ * method also filters `created_by`, so a conversation id from another workspace or
  * another member is indistinguishable from a missing row — never a 403 and
  * never an existence leak. There is deliberately no method that accepts a
  * caller-supplied SQL fragment, column list or sort.
@@ -319,6 +318,17 @@ function normalizeImportNotes(notes: string[]): string[] {
     .map((note) => Array.from(note).slice(0, STUDIO_MESSAGE_MAX).join(""));
 }
 
+// An old creator/share row does not confer current branch access. Apply this
+// inside the query (before LIMIT or mutation), including on direct API reads.
+// Only fixed SQL identifiers and bind positions may enter this fragment.
+function memberScope(actor: "$2" | "$3", table: "c" | "studio_conversations" = "c") {
+  return `EXISTS (
+    SELECT 1 FROM workspace_members wm
+    WHERE wm.workspace_id=${table}.workspace_id AND wm.user_id=${actor} AND wm.accepted_at IS NOT NULL
+      AND (wm.role IN ('owner','viewer') OR (wm.role='manager' AND
+        (wm.location_scope IS NULL OR ${table}.location_id=ANY(wm.location_scope)))))`;
+}
+
 /**
  * Shared import body for the single and bulk convergence routes: create the
  * conversation, insert the notes as ordered user turns and touch
@@ -587,6 +597,7 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
                ON sm.conversation_id=c.id AND sm.workspace_id=$1 AND sm.user_id=$2
              WHERE c.workspace_id=$1 AND c.status='active'
                AND (c.created_by=$2 OR sm.user_id IS NOT NULL)
+               AND ${memberScope("$2")}
                AND ($3::uuid IS NULL OR c.location_id=$3 OR c.location_id IS NULL)
              ORDER BY c.last_message_at DESC,c.id DESC LIMIT $4`,
             [input.workspaceId, input.actorId, input.locationId ?? null, limit],
@@ -611,6 +622,7 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
              LEFT JOIN studio_conversation_members sm
                ON sm.conversation_id=c.id AND sm.workspace_id=$2 AND sm.user_id=$3
              WHERE c.id=$1 AND c.workspace_id=$2
+               AND ${memberScope("$3")}
                AND (c.created_by=$3 OR sm.user_id IS NOT NULL)`,
             [input.conversationId, input.workspaceId, input.actorId],
           )
@@ -711,6 +723,7 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
           await db().query<StudioConversationRow>(
             `UPDATE studio_conversations SET title=$4,updated_at=now()
              WHERE id=$1 AND workspace_id=$2 AND created_by=$3
+               AND status='active' AND ${memberScope("$3", "studio_conversations")}
              RETURNING ${conversationColumns()}`,
             [input.conversationId, input.workspaceId, input.actorId, title],
           )
@@ -727,6 +740,7 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
           await db().query<StudioConversationRow>(
             `UPDATE studio_conversations SET status='archived',updated_at=now()
              WHERE id=$1 AND workspace_id=$2 AND created_by=$3
+               AND ${memberScope("$3", "studio_conversations")}
              RETURNING ${conversationColumns()}`,
             [input.conversationId, input.workspaceId, input.actorId],
           )
@@ -746,6 +760,7 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
           await db().query<{ id: string }>(
             `SELECT c.id FROM studio_conversations c
              WHERE c.id=$1 AND c.workspace_id=$2
+               AND ${memberScope("$3")}
                AND (c.created_by=$3 OR EXISTS(
                  SELECT 1 FROM studio_conversation_members me
                  WHERE me.conversation_id=c.id AND me.workspace_id=$2 AND me.user_id=$3))`,
@@ -779,6 +794,7 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
           await db().query<{ id: string }>(
             `SELECT c.id FROM studio_conversations c
              WHERE c.id=$1 AND c.workspace_id=$2
+               AND ${memberScope("$3")}
                AND (c.created_by=$3 OR EXISTS(
                  SELECT 1 FROM studio_conversation_members me
                  WHERE me.conversation_id=c.id AND me.workspace_id=$2 AND me.user_id=$3))`,
@@ -818,7 +834,8 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
           const owned = (
             await tx.query<{ id: string }>(
               `SELECT id FROM studio_conversations
-               WHERE id=$1 AND workspace_id=$2 AND created_by=$3 FOR UPDATE`,
+               WHERE id=$1 AND workspace_id=$2 AND created_by=$3 AND status='active'
+                 AND ${memberScope("$3", "studio_conversations")} FOR UPDATE`,
               [input.conversationId, input.workspaceId, input.actorId],
             )
           ).rows[0];
@@ -852,7 +869,8 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
         const owned = (
           await db().query<{ id: string }>(
             `SELECT id FROM studio_conversations
-             WHERE id=$1 AND workspace_id=$2 AND created_by=$3`,
+             WHERE id=$1 AND workspace_id=$2 AND created_by=$3
+               AND ${memberScope("$3", "studio_conversations")}`,
             [input.conversationId, input.workspaceId, input.actorId],
           )
         ).rows[0];
@@ -879,6 +897,7 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
             `SELECT ${messageColumns("m.")} FROM studio_messages m
              JOIN studio_conversations c ON c.id=m.conversation_id AND c.workspace_id=m.workspace_id
              WHERE m.workspace_id=$1 AND m.conversation_id=$2
+               AND ${memberScope("$3")}
                AND (c.created_by=$3 OR EXISTS(
                  SELECT 1 FROM studio_conversation_members sm
                  WHERE sm.conversation_id=c.id AND sm.workspace_id=$1 AND sm.user_id=$3))
@@ -907,6 +926,7 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
             `SELECT ${messageColumns("m.")} FROM studio_messages m
              JOIN studio_conversations c ON c.id=m.conversation_id AND c.workspace_id=m.workspace_id
              WHERE m.workspace_id=$1 AND m.conversation_id=$2
+               AND ${memberScope("$3")}
                AND (c.created_by=$3 OR EXISTS(
                  SELECT 1 FROM studio_conversation_members sm
                  WHERE sm.conversation_id=c.id AND sm.workspace_id=$1 AND sm.user_id=$3))
@@ -947,6 +967,7 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
                LEFT JOIN studio_conversation_members sm
                  ON sm.conversation_id=c.id AND sm.workspace_id=$2 AND sm.user_id=$3
                WHERE c.id=$1 AND c.workspace_id=$2
+                 AND ${memberScope("$3")}
                  AND (c.created_by=$3 OR sm.user_id IS NOT NULL)
                FOR UPDATE OF c`,
               [input.conversationId, input.workspaceId, input.actorId],

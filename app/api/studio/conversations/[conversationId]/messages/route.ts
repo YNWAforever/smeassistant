@@ -1,4 +1,5 @@
 import { authorizeWorkspaceRequest, inLocationScope } from "@/lib/auth";
+import { canAccessStudioLocation } from "@/lib/studio/active-scope";
 import { AssistantAccessError } from "@/lib/assistant/errors";
 import { artifactRepository } from "@/lib/repositories/artifacts";
 import { conversationSearchRepository } from "@/lib/repositories/conversation-search";
@@ -146,15 +147,12 @@ async function handlePost(request: Request, params: Promise<{ conversationId: st
     console.error("[api/studio/messages] failed", { category: "conversation_read_failed" });
     return jsonStatus("unavailable");
   }
-  if (!conversation) return jsonStatus("not_found");
+  if (!conversation || conversation.id !== conversationId || conversation.workspace_id !== membership.workspaceId) return jsonStatus("not_found");
+  const effectiveLocationId = conversation.location_id;
+  if ((locationId !== undefined && locationId !== effectiveLocationId) ||
+      !canAccessStudioLocation(membership, effectiveLocationId)) return jsonStatus("not_found");
   if (conversation.status !== "active") return jsonStatus("archived");
   if (conversation.access_role === "viewer") return jsonStatus("forbidden");
-
-  const effectiveLocationId = locationId ?? conversation.location_id;
-  if (effectiveLocationId && !inLocationScope(membership, effectiveLocationId)) return jsonStatus("not_found");
-  // The conversation must belong to the workspace the caller was authorised
-  // for; the repository enforces that, and this restates it for the audit row.
-  if (conversation.workspace_id !== membership.workspaceId) return jsonStatus("not_found");
 
   // Attached workbench evidence (documents and approved search briefs) is
   // re-read here, in the same workspace/location scope as the conversation; the

@@ -77,10 +77,44 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Conversation Studio persis
   async function setup() {
     const workspaceId = await workspace();
     const actorId = await member();
+    await runtime.query(
+      "INSERT INTO workspace_members(workspace_id,user_id,email,role,accepted_at) VALUES($1,$2,$3,'owner',now())",
+      [workspaceId, actorId, `${actorId}@studio.test`],
+    );
     // The repository's default transaction opens on the app pool; this owned
     // fixture must bind both reads and the append transaction to runtime.
     return { workspaceId, actorId, repo: studioRepository(runtime, (run) => withTransaction(run, runtime)) as StudioRepository };
   }
+
+  it("cuts off old branch and workspace-wide chats after a membership change, including shared rows", async () => {
+    const { workspaceId, actorId, repo } = await setup();
+    const a = await location(workspaceId);
+    const b = await location(workspaceId);
+    const teammate = await member();
+    await runtime.query("INSERT INTO workspace_members(workspace_id,user_id,email,role,accepted_at) VALUES($1,$2,$3,'manager',now())",
+      [workspaceId, teammate, `${teammate}@studio.test`]);
+    const allowed = await repo.createConversation({ workspaceId, actorId, locationId: a });
+    const other = await repo.createConversation({ workspaceId, actorId, locationId: b });
+    await repo.createConversation({ workspaceId, actorId });
+    const ref = { workspaceId, actorId, conversationId: other.id };
+    await repo.appendMessage({ ...ref, role: "user", content: "B only", parts: [] });
+    await repo.addConversationMember({ ...ref, userId: teammate, role: "editor" });
+    expect(await repo.listConversations({ workspaceId, actorId: teammate })).toHaveLength(1);
+    await runtime.query("UPDATE workspace_members SET role='manager',location_scope=ARRAY[$2::uuid] WHERE workspace_id=$1", [workspaceId, a]);
+    expect(await repo.listConversations({ workspaceId, actorId, limit: 1 })).toMatchObject([{ id: allowed.id }]);
+    expect(await repo.listConversations({ workspaceId, actorId: teammate })).toEqual([]);
+    for (const user of [actorId, teammate]) {
+      const denied = { ...ref, actorId: user };
+      expect(await repo.getConversation(denied)).toBeNull();
+      expect(await repo.listMessages(denied)).toEqual([]);
+      expect(await repo.listConversationTranscript(denied)).toEqual([]);
+      await expect(repo.appendMessage({ ...denied, role: "user", content: "late", parts: [] })).rejects.toThrow(StudioConversationNotFoundError);
+    }
+    expect(await repo.renameConversation({ ...ref, title: "late" })).toBeNull();
+    expect(await repo.archiveConversation(ref)).toBeNull();
+    await runtime.query("DELETE FROM workspace_members WHERE workspace_id=$1", [workspaceId]);
+    expect(await repo.getConversation({ ...ref, conversationId: allowed.id })).toBeNull();
+  });
 
   it("creates, reads, lists and maps a conversation through the runtime RLS policy", async () => {
     const { workspaceId, actorId, repo } = await setup();
@@ -308,10 +342,8 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Conversation Studio persis
   });
 
   it("cascades content with the conversation, the workspace and the creator, and nulls a removed location", async () => {
-    const workspaceId = await workspace();
-    const actorId = await member();
+    const { workspaceId, actorId, repo } = await setup();
     const shopLocation = await location(workspaceId);
-    const repo = studioRepository(runtime, (run) => withTransaction(run, runtime));
     const conversation = await repo.createConversation({ workspaceId, actorId, locationId: shopLocation });
     await repo.appendMessage({ workspaceId, actorId, conversationId: conversation.id, role: "user", content: "hello", parts: [] });
 
@@ -324,16 +356,14 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Conversation Studio persis
     expect((await owner.query("SELECT count(*)::int AS n FROM studio_messages WHERE conversation_id=$1", [conversation.id])).rows[0].n).toBe(0);
 
     // creator deleted -> conversations cascade.
-    const otherWorkspace = await workspace();
-    const otherActor = await member();
+    const { workspaceId: otherWorkspace, actorId: otherActor } = await setup();
     const owned = await repo.createConversation({ workspaceId: otherWorkspace, actorId: otherActor });
     await repo.appendMessage({ workspaceId: otherWorkspace, actorId: otherActor, conversationId: owned.id, role: "user", content: "x", parts: [] });
     await runtime.query("DELETE FROM app_users WHERE id=$1", [otherActor]);
     expect((await owner.query("SELECT count(*)::int AS n FROM studio_conversations WHERE id=$1", [owned.id])).rows[0].n).toBe(0);
 
     // workspace deleted -> its conversations and messages cascade.
-    const doomedWorkspace = await workspace();
-    const doomedActor = await member();
+    const { workspaceId: doomedWorkspace, actorId: doomedActor } = await setup();
     const doomed = await repo.createConversation({ workspaceId: doomedWorkspace, actorId: doomedActor });
     await repo.appendMessage({ workspaceId: doomedWorkspace, actorId: doomedActor, conversationId: doomed.id, role: "user", content: "x", parts: [] });
     await runtime.query("DELETE FROM workspaces WHERE id=$1", [doomedWorkspace]);

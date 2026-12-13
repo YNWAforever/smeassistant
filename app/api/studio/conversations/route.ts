@@ -1,4 +1,5 @@
-import { authorizeWorkspaceRequest, inLocationScope } from "@/lib/auth";
+import { authorizeWorkspaceRequest } from "@/lib/auth";
+import { canAccessStudioLocation } from "@/lib/studio/active-scope";
 import { StudioLocationNotFoundError, studioRepository, toStudioConversation } from "@/lib/repositories/studio";
 import { authorizationOrUnavailable } from "@/lib/security/authorization-boundary";
 import { conversationStudioEnabled } from "@/lib/studio/flag";
@@ -36,7 +37,7 @@ export async function GET(request: Request): Promise<Response> {
   const auth = await authorizationOrUnavailable(() => authorizeWorkspaceRequest({ id: workspaceId }));
   if (!auth) return studioError("unavailable");
   if (!auth.ok) return authFailure(auth);
-  if (locationId && !inLocationScope(auth.membership, locationId)) return studioError("not_found");
+  if (locationId && !canAccessStudioLocation(auth.membership, locationId)) return studioError("not_found");
 
   try {
     const rows = await studioRepository().listConversations({
@@ -45,7 +46,10 @@ export async function GET(request: Request): Promise<Response> {
       locationId: locationId ?? null,
       limit: STUDIO_CONVERSATION_PAGE,
     });
-    return studioJson({ conversations: rows.map(toStudioConversation) });
+    const visible = rows.filter(row => row.workspace_id === auth.membership.workspaceId &&
+      canAccessStudioLocation(auth.membership, row.location_id) &&
+      (!locationId || row.location_id === null || row.location_id === locationId));
+    return studioJson({ conversations: visible.map(toStudioConversation) });
   } catch {
     logFailure("conversation_list_failed");
     return studioError("unavailable");
@@ -77,7 +81,7 @@ export async function POST(request: Request): Promise<Response> {
   const auth = await authorizationOrUnavailable(() => authorizeWorkspaceRequest({ id: workspaceId }));
   if (!auth) return studioError("unavailable");
   if (!auth.ok) return authFailure(auth);
-  if (locationId && !inLocationScope(auth.membership, locationId)) return studioError("not_found");
+  if (!canAccessStudioLocation(auth.membership, locationId ?? null)) return studioError("not_found");
 
   try {
     const row = await studioRepository().createConversation({

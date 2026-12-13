@@ -294,6 +294,13 @@ describe("pre-stream failures are JSON with the assistant route's status mapping
     expect(mocks.enforceRateLimit).not.toHaveBeenCalled();
   });
 
+  it.each([null, "another-branch"])("never overrides the saved location (%s) with the posted one", async location_id => {
+    mocks.getConversation.mockResolvedValue({ ...row, location_id });
+    const res = await send(body({ locationId: LOCATION_ID }));
+    expect(res.status).toBe(404);
+    expect(mocks.buildStudioBriefing).not.toHaveBeenCalled();
+  });
+
   it("refuses a location outside a scoped manager's scope with 404 before the limiter", async () => {
     mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", [OTHER_LOCATION_ID]));
     const res = await send(body({ locationId: LOCATION_ID }));
