@@ -1,30 +1,65 @@
 import { readFile } from "node:fs/promises";
 import type { Locator, Page, TestInfo } from "@playwright/test";
-import { expect, signIn, test, waitForHydration } from "../../test/e2e/fixtures";
+import { expect, restrictToLoopback, signIn, test, waitForHydration } from "../../test/e2e/fixtures";
 import { seedMerchant, type MerchantSeed } from "../../test/e2e/seed";
 import { studioCampaignCopy } from "../../lib/copy-studio-campaign";
 import { studioText } from "../../lib/studio/copy";
-import { sql } from "../../test/e2e/environment";
+import { sql, type AcceptanceEnvironment } from "../../test/e2e/environment";
 
 const markets = {
   hk: { price: 88, amount: "HK$88", currency: "HKD", timeZone: "Asia/Hong_Kong", channel: "google", label: "Google Business" },
   tw: { price: 180, amount: "NT$180", currency: "TWD", timeZone: "Asia/Taipei", channel: "instagram", label: "Instagram" },
 } as const;
 
-async function confirmLunch(page: Page, merchant: MerchantSeed, market: keyof typeof markets) {
+type Branch = "primary" | "other";
+const booking = "Book at the counter";
+const refinement = "Use a warmer tone";
+
+async function confirmLunch(page: Page, merchant: MerchantSeed, market: keyof typeof markets, branch: Branch = "primary") {
   const { price, amount, currency, timeZone } = markets[market];
   const now = Date.now();
   const day = (offset: number) => new Date(now + offset * 86_400_000).toLocaleDateString("en-CA", { timeZone });
-  const response = await page.request.post(`/api/workspaces/${merchant.workspaceId}/offers`, { data: {
+  const data = {
     title: "Weekday lunch", details: "Rice bowl and tea for one", terms: "Dine in only", price_amount: price, currency,
-    valid_from: day(0), valid_until: day(14), location_id: merchant.locationId, claims: [], prohibited_terms: [],
-  } });
+    valid_from: day(0), valid_until: day(14), location_id: branch === "primary" ? merchant.locationId : merchant.otherLocationId,
+    claims: [], prohibited_terms: [],
+  };
+  const response = await page.request.post(`/api/workspaces/${merchant.workspaceId}/offers`, { data });
   expect(response.status()).toBe(201);
   const { offer } = await response.json();
   const confirmed = await page.request.post(`/api/offers/${offer.id}/confirm`, { data: { expected_revision: offer.revision } });
   expect(confirmed.status()).toBe(200);
   const body = `Weekday lunch for ${amount}. Dine in only from ${day(0)} to ${day(14)}. Book at the counter.`;
-  return { offerId: offer.id as string, body };
+  return { offerId: offer.id as string, revision: offer.revision as number, data, body };
+}
+
+async function modelRequests(llm: string): Promise<{ messages: { content: string }[] }[]> {
+  const response = await fetch(`${llm}/requests`);
+  expect(response.status).toBe(200);
+  return response.json();
+}
+
+// Read what reached the fixture model, independent of the scripted response.
+function campaignInput(request: { messages: { content: string }[] }) {
+  const prompt = request.messages.map(message => message.content).join("\n");
+  const evidence = prompt.split("-----BEGIN UNTRUSTED EVIDENCE-----")[1].split("-----END UNTRUSTED EVIDENCE-----")[0];
+  return JSON.parse(evidence).campaign;
+}
+
+function watchPrivateText(page: Page, fields: string[]) {
+  const leaks = new Set<string>();
+  function inspect(value: string) {
+    const url = new URL(value);
+    // URLSearchParams decodes both '+' and '%20', including values on SPA navigations.
+    const parts = [decodeURIComponent(url.pathname + url.hash), ...url.searchParams.values()];
+    for (const text of fields) if (parts.some(part => part.includes(text))) leaks.add(text);
+  }
+  page.on("framenavigated", frame => { if (frame === page.mainFrame()) inspect(frame.url()); });
+  page.context().on("request", request => inspect(request.url()));
+  return () => {
+    inspect(page.url());
+    expect([...leaks]).toEqual([]);
+  };
 }
 
 async function setLunchOutput(llm: string, body: string | null) {
@@ -34,10 +69,10 @@ async function setLunchOutput(llm: string, body: string | null) {
   expect(response.ok).toBe(true);
 }
 
-async function fillLunchBrief(page: Page, merchant: MerchantSeed, market: keyof typeof markets) {
+async function fillLunchBrief(page: Page, merchant: MerchantSeed, market: keyof typeof markets, branch: Branch = "primary") {
   const t = studioCampaignCopy.en;
   const { amount, channel } = markets[market];
-  await page.goto(`/en/owner/${merchant.slug}?location=primary`);
+  await page.goto(`/en/owner/${merchant.slug}?location=${branch}`);
   await page.getByRole("link", { name: t.starter, exact: true }).click();
   const brief = page.getByRole("region", { name: t.title });
   await expect(brief).toBeVisible({ timeout: 35_000 });
@@ -46,13 +81,95 @@ async function fillLunchBrief(page: Page, merchant: MerchantSeed, market: keyof 
   await expect(brief).toContainText("Dine in only");
   const goal = "Fill quiet tables at lunch";
   await brief.getByLabel(t.goal).fill(goal);
-  await brief.getByLabel(t.bookingInstruction).fill("Book at the counter");
+  await brief.getByLabel(t.bookingInstruction).fill(booking);
   await brief.getByRole("radio", { name: t[channel] }).check();
   const voice = brief.getByRole("combobox", { name: t.voice });
   if (await voice.count()) await voice.selectOption("warm");
   const prepare = brief.getByRole("button", { name: t.prepare });
   await expect(prepare).toBeEnabled();
-  return { goal, prepare };
+  return { goal, prepare, brief };
+}
+
+async function openHongKongBrief(page: Page, env: AcceptanceEnvironment, branch: Branch = "primary") {
+  const merchant = await seedMerchant(env, "hk", "campaign");
+  await signIn(page, env, merchant);
+  const lunch = await confirmLunch(page, merchant, "hk", branch);
+  const fields = await fillLunchBrief(page, merchant, "hk", branch);
+  return { merchant, lunch, ...fields };
+}
+
+const waitForRun = (page: Page) => page.waitForResponse(r => r.request().method() === "POST" &&
+  /\/api\/actions\/[^/]+\/run$/.test(new URL(r.url()).pathname), { timeout: 60_000 });
+
+async function firstDraft(page: Page, env: AcceptanceEnvironment, branch: Branch = "primary") {
+  const { merchant, lunch, prepare } = await openHongKongBrief(page, env, branch);
+  await setLunchOutput(env.llm, lunch.body);
+  try {
+    const run = waitForRun(page);
+    await prepare.click();
+    const response = await run;
+    expect(response.status()).toBe(200);
+    const draft = await response.json();
+    expect(draft).toMatchObject({ state: "succeeded", versionNo: 1 });
+    await expect(page.getByText(lunch.body, { exact: true })).toBeVisible({ timeout: 30_000 });
+    const chat = new URL(page.url()).searchParams.get("chat");
+    expect(chat).toMatch(/^[0-9a-f-]{36}$/);
+    const review = page.getByRole("link", { name: "Review version 1", exact: true });
+    await expect(review).toHaveAttribute("href", new RegExp(draft.versionId));
+    return { merchant, lunch, review, versionId: draft.versionId as string, chat };
+  } finally {
+    await setLunchOutput(env.llm, null);
+  }
+}
+
+async function changeOffer(tab: Page, lunch: Awaited<ReturnType<typeof confirmLunch>>) {
+  const path = `/api/offers/${lunch.offerId}`;
+  const edit = await tab.request.patch(path, {
+    data: { ...lunch.data, expected_revision: lunch.revision, price_amount: 98 },
+  });
+  expect(edit.status()).toBe(200);
+  const { offer } = await edit.json();
+  expect(offer.revision).toBe(lunch.revision + 1);
+  const confirmed = await tab.request.post(`${path}/confirm`, { data: { expected_revision: offer.revision } });
+  expect(confirmed.status()).toBe(200);
+}
+
+async function holdDuringRun(page: Page, env: AcceptanceEnvironment, output: string,
+  submit: Locator, change: () => Promise<void>) {
+  const before = (await modelRequests(env.llm)).length;
+  await setLunchOutput(env.llm, output);
+  try {
+    expect((await fetch(`${env.llm}/hold`, { method: "POST" })).ok).toBe(true);
+    const run = waitForRun(page);
+    try {
+      await submit.click();
+      // The fake model has received the request, so both server locks and UI setup are real.
+      await expect.poll(async () => (await modelRequests(env.llm)).length, { timeout: 40_000 }).toBe(before + 1);
+      await change();
+    } finally {
+      expect((await fetch(`${env.llm}/release`, { method: "POST" })).ok).toBe(true);
+    }
+    const response = await run;
+    expect(response.status()).toBe(200);
+    expect((await modelRequests(env.llm)).length).toBe(before + 1);
+    return response.json();
+  } finally {
+    await setLunchOutput(env.llm, null);
+  }
+}
+
+function expectNoDelivery(env: AcceptanceEnvironment, merchant: MerchantSeed) {
+  const scope = `workspace_id='${merchant.workspaceId}'`;
+  expect(sql(env.db, `SELECT (SELECT count(*) FROM deliveries WHERE ${scope}),
+    (SELECT count(*) FROM action_applications WHERE ${scope}),
+    (SELECT coalesce(sum(approved_deliveries),0) FROM workspace_usage WHERE ${scope})`)).toBe("0|0|0");
+}
+
+function expectNoDraft(env: AcceptanceEnvironment, merchant: MerchantSeed) {
+  expectNoDelivery(env, merchant);
+  const scope = `workspace_id='${merchant.workspaceId}'`;
+  expect(sql(env.db, `SELECT (SELECT count(*) FROM action_runs WHERE ${scope}),
+    (SELECT count(*) FROM output_versions WHERE ${scope})`)).toBe("0|0");
 }
 
 async function checkOwnerReport(page: Page, turn: Locator, db: string, merchant: MerchantSeed,
@@ -211,6 +328,8 @@ test.describe("Owner Studio guided promotion", () => {
       try {
         await setLunchOutput(environment.llm, body);
         const { goal, prepare } = await fillLunchBrief(page, merchant, market);
+        const before = (await modelRequests(environment.llm)).length;
+        const expectPrivate = watchPrivateText(page, [goal, booking, refinement, body]);
         // Keep the overflow menu on the same line as the New conversation
         // control even with a long English label at phone width.
         const menu = await page.locator(".studio-more-toggle").boundingBox();
@@ -218,16 +337,17 @@ test.describe("Owner Studio guided promotion", () => {
         expect(menu).toBeTruthy();
         expect(newChat).toBeTruthy();
         expect(Math.abs((menu!.y + menu!.height / 2) - (newChat!.y + newChat!.height / 2))).toBeLessThan(3);
-        const runResponse = () => page.waitForResponse(r => r.request().method() === "POST" &&
-          /\/api\/actions\/[^/]+\/run$/.test(new URL(r.url()).pathname), { timeout: 60_000 });
-        const first = runResponse();
+        const first = waitForRun(page);
         await prepare.click();
         const initial = await (await first).json();
         expect(initial).toMatchObject({ state: "succeeded", versionNo: 1 });
         await expect(page.getByText(body, { exact: true })).toBeVisible({ timeout: 30_000 });
         const chat = new URL(page.url()).searchParams.get("chat");
         expect(chat).toMatch(/^[0-9a-f-]{36}$/);
-        expect(page.url()).not.toContain(encodeURIComponent(goal));
+        expectPrivate();
+        const generated = (await modelRequests(environment.llm)).slice(before);
+        expect(generated).toHaveLength(1);
+        expect(campaignInput(generated[0])).toMatchObject({ brief: { goal, bookingInstruction: booking } });
         expect(count("action_runs")).toBe("1");
         expect(count("output_versions")).toBe("1");
         await page.reload();
@@ -236,12 +356,15 @@ test.describe("Owner Studio guided promotion", () => {
         const finalText = "Join us! " + body;
         await setLunchOutput(environment.llm, finalText);
         await page.getByRole("button", { name: t.refine, exact: true }).click();
-        await page.getByLabel(studioText("en").composer.label).fill("Use a warmer tone");
-        const next = runResponse();
+        await page.getByLabel(studioText("en").composer.label).fill(refinement);
+        const next = waitForRun(page);
         await page.getByRole("button", { name: studioText("en").composer.send, exact: true }).click();
         const revised = await (await next).json();
         expect(revised).toMatchObject({ state: "succeeded", versionNo: 2 });
         expect(revised.versionId).not.toBe(initial.versionId);
+        const requests = (await modelRequests(environment.llm)).slice(before);
+        expect(requests).toHaveLength(2);
+        expect(campaignInput(requests[1])).toMatchObject({ brief: { goal, bookingInstruction: booking }, baseBody: body, refinement });
         await expect(page.getByText(finalText, { exact: true })).toBeVisible({ timeout: 30_000 });
         const review = page.getByRole("link", { name: "Review version 2", exact: true });
         await expect(review).toHaveAttribute("href", new RegExp(revised.versionId));
@@ -311,18 +434,256 @@ test.describe("Owner Studio guided promotion", () => {
         expect(count("deliveries")).toBe(deliveries);
         expect(usage()).toBe("1");
         expect(publishing).toEqual([]);
+        expectPrivate();
       } finally {
         await setLunchOutput(environment.llm, null);
       }
     });
   }
 
+  for (const role of ["viewer", "editor"] as const) {
+    const scenario = role === "viewer" ? "chat viewer can read the draft but cannot change or approve it"
+      : "revoked chat editor loses the open review and cannot fall back to a different chat";
+    test(`HK · Other · scoped manager · ${scenario}`, async ({ browser, page, environment }) => {
+      const { merchant, lunch, chat, versionId } = await firstDraft(page, environment, "other");
+      const { workspaceId } = merchant;
+      const context = await browser.newContext({ baseURL: environment.app });
+      try {
+        await restrictToLoopback(context);
+        const manager = await context.newPage();
+        await signIn(manager, environment, merchant, "manager");
+        const members = `/api/studio/conversations/${chat}/members`;
+        const candidates = await page.request.get(`${members}?workspaceId=${workspaceId}`);
+        expect(candidates.status()).toBe(200);
+        const { userId } = (await candidates.json()).candidates.find((candidate: { email: string }) =>
+          candidate.email === merchant.emails.manager);
+        const share = await page.request.post(members, { data: { workspaceId, userId, role } });
+        expect(share.status()).toBe(201);
+        await manager.goto(page.url());
+        await waitForHydration(manager);
+        await expect(manager.getByText(lunch.body, { exact: true })).toBeVisible();
+        const approve = `/api/versions/${versionId}/approve`;
+        if (role === "viewer") {
+          await expect(manager.getByText(studioText("en").notices.viewerShared)).toBeVisible();
+          await expect(manager.getByLabel(studioText("en").composer.label)).toBeDisabled();
+          await expect(manager.getByRole("link", { name: "Review version 1" })).toHaveCount(0);
+          await expect(manager.getByRole("button", { name: /Refine in chat|Edit brief|I posted it/ })).toHaveCount(0);
+          const refused = await manager.request.post(`/api/offers/${lunch.offerId}/promotions`, {
+            data: { channels: ["google"], conversationId: chat, expectedOfferRevision: lunch.revision },
+          });
+          expect(refused.status()).toBe(403);
+          expect((await manager.request.post(approve, { data: {} })).status()).toBe(404);
+        } else {
+          const other = await manager.request.post("/api/studio/conversations", {
+            data: { workspaceId, locationId: merchant.otherLocationId, title: "Unrelated planning" },
+          });
+          expect(other.status()).toBe(201);
+          const fallback = (await other.json()).conversation.id;
+          await manager.getByRole("link", { name: "Review version 1", exact: true }).click();
+          const panel = manager.getByRole("dialog");
+          const confirm = panel.getByRole("button", { name: "Approve version 1", exact: true });
+          await expect(confirm).toBeEnabled({ timeout: 30_000 });
+          await expect(panel.locator("#draft-content")).toHaveValue(lunch.body);
+          const savedLink = manager.url();
+          const revoke = await page.request.delete(`${members}?workspaceId=${workspaceId}&userId=${userId}`);
+          expect(revoke.status()).toBe(200);
+          const refusal = manager.waitForResponse(r => r.url().endsWith(approve) && r.request().method() === "POST");
+          await confirm.click();
+          expect((await refusal).status()).toBe(404);
+          const denied = manager.getByRole("alert").filter({ hasText: studioText("en").errors.not_found });
+          await expect(denied).toBeVisible();
+          await expect(panel).toHaveCount(0);
+          await expect(manager.getByText(lunch.body, { exact: true })).toHaveCount(0);
+          await expect(manager.locator("#draft-content")).toHaveCount(0);
+          const read = await manager.request.get(`/api/studio/conversations/${chat}?workspaceId=${workspaceId}`);
+          expect(read.status()).toBe(404);
+          expect(await read.text()).not.toContain(lunch.body);
+          await manager.goto(savedLink);
+          await waitForHydration(manager);
+          await expect(denied).toBeVisible();
+          await expect(manager.getByLabel(studioText("en").composer.label)).toHaveCount(0);
+          await expect(manager.getByText(lunch.body, { exact: true })).toHaveCount(0);
+          expect(new URL(manager.url()).searchParams.get("chat")).not.toBe(fallback);
+        }
+        expect(sql(environment.db, `SELECT id, approval_state FROM output_versions WHERE workspace_id='${workspaceId}'`))
+          .toBe(`${versionId}|draft`);
+        expectNoDelivery(environment, merchant);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  for (const change of ["reconfirmed", "expired"] as const) {
+    test(`HK · Primary · owner cannot submit an open brief after its offer is ${change}`, async ({ page, environment }) => {
+      const { merchant, lunch, prepare } = await openHongKongBrief(page, environment);
+      const attempts = (await modelRequests(environment.llm)).length;
+      if (change === "reconfirmed") {
+        const second = await page.context().newPage();
+        try {
+          await second.goto(`/en/owner/${merchant.slug}/actions/new?mode=offer&location=primary`);
+          await expect(second.getByText("Weekday lunch", { exact: true })).toBeVisible();
+          await changeOffer(second, lunch);
+        } finally {
+          await second.close();
+        }
+      } else {
+        // Move only the disposable offer's window into the past. Preserve the
+        // confirmed revision to isolate expiry from the optimistic edit lock.
+        expect(sql(environment.db, `UPDATE offers o SET
+          valid_from=(now() AT TIME ZONE w.timezone)::date - 15,
+          valid_until=(now() AT TIME ZONE w.timezone)::date - 1
+          FROM workspaces w WHERE o.workspace_id=w.id AND w.id='${merchant.workspaceId}'
+          AND o.id='${lunch.offerId}' RETURNING o.status,o.revision,public.offer_is_expired(o.valid_until,w.id)`))
+          .toBe(`confirmed|${lunch.revision}|t`);
+      }
+      const submit = page.waitForResponse(r => r.url().endsWith(`/api/offers/${lunch.offerId}/promotions`));
+      await prepare.click();
+      const refused = await submit;
+      expect(refused.status()).toBe(409);
+      expect(refused.request().postDataJSON().expectedOfferRevision).toBe(lunch.revision);
+      expect(await refused.json()).toMatchObject({ error: change === "expired" ? "offer_expired" : "offer_changed" });
+      await expect(page.getByRole("link", { name: /Review version/ })).toHaveCount(0);
+      await page.goto(`/en/owner/${merchant.slug}/conversation?new=1&ask=promote_offer&location=primary`);
+      const brief = page.getByRole("region", { name: studioCampaignCopy.en.title });
+      await expect(brief).toContainText(change === "expired" ? studioCampaignCopy.en.no_offers : "HK$98");
+      await expect(brief).not.toContainText("HK$88");
+      if (change === "expired") await expect(brief.getByRole("button", { name: "Prepare draft" })).toHaveCount(0);
+      expect((await modelRequests(environment.llm)).length).toBe(attempts);
+      expect(sql(environment.db, `SELECT count(*) FROM actions WHERE workspace_id='${merchant.workspaceId}' AND offer_id IS NOT NULL`)).toBe("0");
+      expectNoDraft(environment, merchant);
+    });
+  }
+
+  test("HK · Primary · owner reconfirms the offer in a second tab during generation", async ({ page, environment }) => {
+    const { merchant, lunch, prepare } = await openHongKongBrief(page, environment);
+    const second = await page.context().newPage();
+    try {
+      await second.goto(`/en/owner/${merchant.slug}/actions/new?mode=offer&location=primary`);
+      await expect(second.getByText("Weekday lunch", { exact: true })).toBeVisible();
+      const result = await holdDuringRun(page, environment, lunch.body, prepare, () => changeOffer(second, lunch));
+      expect(result).toMatchObject({ state: "failed", error: "offer_changed" });
+      await expect(page.getByText(studioCampaignCopy.en.changedWork)).toBeVisible();
+      await page.reload();
+      await expect(page.getByText(studioCampaignCopy.en.changedWork)).toBeVisible();
+      await expect(page.getByText(lunch.body, { exact: true })).toHaveCount(0);
+      await expect(page.getByRole("link", { name: /Review version/ })).toHaveCount(0);
+      expect(sql(environment.db, `SELECT count(*) FROM output_versions WHERE workspace_id='${merchant.workspaceId}'`)).toBe("0");
+      expect(sql(environment.db, `SELECT state,error,input_tokens>0,output_tokens>0 FROM action_runs
+        WHERE workspace_id='${merchant.workspaceId}'`)).toBe("failed|offer_changed|t|t");
+      expectNoDelivery(environment, merchant);
+    } finally {
+      await second.close();
+    }
+  });
+
+  test("HK · Primary · owner's competing edit in another tab wins over an in-flight refinement", async ({ page, environment }) => {
+    const { merchant, lunch, review, versionId } = await firstDraft(page, environment);
+    const second = await page.context().newPage();
+    try {
+      await second.goto(new URL((await review.getAttribute("href"))!, environment.app).href);
+      await waitForHydration(second);
+      const panel = second.getByRole("dialog");
+      await panel.getByRole("button", { name: "Edit text", exact: true }).click();
+      const manual = `Today's special! ${lunch.body}`;
+      await panel.locator("#draft-content").fill(manual);
+      await page.getByRole("button", { name: "Refine in chat" }).click();
+      await page.getByLabel(studioText("en").composer.label).fill(refinement);
+      const stale = `Join us! ${lunch.body}`;
+      const send = page.getByRole("button", { name: studioText("en").composer.send, exact: true });
+      const result = await holdDuringRun(page, environment, stale, send, async () => {
+        const saved = second.waitForResponse(r => r.url().endsWith("/versions") && r.request().method() === "POST");
+        await panel.getByRole("button", { name: "Save my edits", exact: true }).click();
+        const response = await saved;
+        expect(response.status()).toBe(201);
+        expect(response.request().postDataJSON()).toMatchObject({ base_version_id: versionId, body: manual });
+        expect(await response.json()).toMatchObject({ versionNo: 2 });
+      });
+      expect(result).toMatchObject({ state: "failed", error: "version_conflict" });
+      await expect(page.getByText(studioCampaignCopy.en.changedWork)).toBeVisible();
+      await page.reload();
+      await expect(page.getByText(manual, { exact: true })).toBeVisible();
+      await expect(page.getByText(stale, { exact: true })).toHaveCount(0);
+      await expect(page.getByRole("link", { name: "Review version 2", exact: true })).toBeVisible();
+      expect(sql(environment.db, `SELECT version_no,author_type,approval_state FROM output_versions
+        WHERE workspace_id='${merchant.workspaceId}' ORDER BY version_no`)).toBe("1|agent|superseded\n2|user|draft");
+      expect(sql(environment.db, `SELECT error,input_tokens>0,output_tokens>0 FROM action_runs
+        WHERE workspace_id='${merchant.workspaceId}' AND state='failed'`)).toBe("version_conflict|t|t");
+      expectNoDelivery(environment, merchant);
+    } finally {
+      await second.close();
+    }
+  });
+
+  test("HK · Primary · owner can keep editing when generation pauses (simulated 503)", async ({ page, environment }) => {
+    const { merchant, goal, brief, prepare } = await openHongKongBrief(page, environment);
+    const t = studioCampaignCopy.en;
+    const before = (await modelRequests(environment.llm)).length;
+    let calls = 0;
+    await page.route("**/api/actions/*/run", route => {
+      calls++;
+      return route.fulfill({ status: 503, json: { error: "ai_paused" } });
+    });
+    await prepare.click();
+    await expect(brief).toContainText(t.paused);
+    await expect(prepare).toBeDisabled();
+    await expect(brief.getByLabel(t.goal)).toHaveValue(goal);
+    await expect(brief.getByLabel(t.bookingInstruction)).toHaveValue(booking);
+    await brief.getByLabel(t.goal).fill("Fill the last lunch tables");
+    await expect(brief.getByLabel(t.goal)).toHaveValue("Fill the last lunch tables");
+    await expect(brief.getByRole("link", { name: t.tasks })).toHaveAttribute("href",
+      `/en/owner/${merchant.slug}/actions?location=primary`);
+    await expect(prepare).toBeDisabled();
+    expect(calls).toBe(1);
+    expect((await modelRequests(environment.llm)).length).toBe(before);
+    expectNoDraft(environment, merchant);
+  });
+
+  test("HK · Primary · owner keeps a delivered task when the pilot closes mid-flow (simulated 404)", async ({ page, environment }) => {
+    const { merchant, lunch, review, versionId } = await firstDraft(page, environment);
+    await review.click();
+    const panel = page.getByRole("dialog");
+    const task = await panel.getByRole("link", { name: "Open task", exact: true }).getAttribute("href");
+    expect(task).toContain(`version=${versionId}`);
+    await panel.getByRole("button", { name: "Approve version 1" }).click();
+    const download = page.waitForEvent("download");
+    const pending = page.waitForResponse(r => r.url().endsWith("/copy-follow-up"));
+    await panel.getByRole("button", { name: "Download text" }).click();
+    expect(await readFile(await (await download).path(), "utf8")).toBe(lunch.body);
+    expect((await pending).status()).toBe(200);
+    await panel.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(page.getByTestId("studio-campaign-posting")).toBeVisible();
+
+    const { prepare } = await fillLunchBrief(page, merchant, "hk");
+    const before = (await modelRequests(environment.llm)).length;
+    let calls = 0;
+    // Only the scoped pilot command is intercepted. Chat and Tasks keep their real authorization.
+    await page.route(`**/api/offers/${lunch.offerId}/promotions`, route => {
+      calls++;
+      return route.fulfill({ status: 404, json: { error: "not_found" } });
+    });
+    await prepare.click();
+    await expect(page.getByText(studioCampaignCopy.en.missing, { exact: true })).toBeVisible();
+    await expect(prepare).toHaveCount(0);
+    await expect(page.getByLabel(studioText("en").composer.label)).toBeEnabled();
+    await page.goto(task!);
+    await expect(page.locator("#draft-content")).toHaveValue(lunch.body);
+    await expect(page.locator(".approval-panel").getByRole("button", { name: "Copy text", exact: true })).toBeEnabled();
+    expect(calls).toBe(1);
+    expect((await modelRequests(environment.llm)).length).toBe(before);
+    const scope = `workspace_id='${merchant.workspaceId}'`;
+    expect(sql(environment.db, `SELECT id,approval_state FROM output_versions WHERE ${scope}`)).toBe(`${versionId}|approved`);
+    expect(sql(environment.db, `SELECT version_id,mode,counted FROM deliveries WHERE ${scope}`)).toBe(`${versionId}|export|t`);
+    expect(sql(environment.db, `SELECT sum(approved_deliveries) FROM workspace_usage WHERE ${scope}`)).toBe("1");
+    expect(sql(environment.db, `SELECT count(*) FROM action_applications WHERE ${scope}`)).toBe("0");
+  });
+
   test("HK · Primary · owner recovers a lost run response and a blocked clipboard without claiming a post", async ({ page, environment }) => {
     const merchant = await seedMerchant(environment, "hk", "campaign");
     await signIn(page, environment, merchant);
     const { body } = await confirmLunch(page, merchant, "hk");
     const { prepare } = await fillLunchBrief(page, merchant, "hk");
-    const attempts = async () => (await (await fetch(`${environment.llm}/requests`)).json()).length;
+    const attempts = async () => (await modelRequests(environment.llm)).length;
     const before = await attempts();
     const workspace = `workspace_id='${merchant.workspaceId}'`;
     const usage = () => sql(environment.db, `SELECT sum(approved_deliveries) FROM workspace_usage WHERE ${workspace}`);

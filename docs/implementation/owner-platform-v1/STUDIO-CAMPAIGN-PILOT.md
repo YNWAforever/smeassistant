@@ -43,7 +43,7 @@ Proceed only if all three criteria hold and the safety checks pass. Stop immedia
 
 ## Local fixture evidence · 13 December 2026
 
-All eight [campaign browser cases](../../../e2e/acceptance/studio-campaign.spec.ts) passed in local Chromium with retries disabled. The ordinary Studio baseline had already passed the starter, send and reload check. The campaign cases covered the unlisted owner, workspace viewer, scoped manager and editable briefs in English, Hong Kong Chinese and Taiwan Chinese at 390 and 1440 px.
+The initial eight [campaign browser cases](../../../e2e/acceptance/studio-campaign.spec.ts) passed in local Chromium with retries disabled. The ordinary Studio baseline had already passed the starter, send and reload check. The campaign cases covered the unlisted owner, workspace viewer, scoped manager and editable briefs in English, Hong Kong Chinese and Taiwan Chinese at 390 and 1440 px.
 
 | Test shop | Approved version 2 | Posting check |
 | --- | --- | --- |
@@ -52,7 +52,9 @@ All eight [campaign browser cases](../../../e2e/acceptance/studio-campaign.spec.
 
 Both clipboard and file text matched the approved wording. Approval used no delivery allowance. All three exports together counted once per shop. No posting report existed until the explicit answer. Withdrawal restored unknown status after reload without another reminder or charge. A separate case recovered a lost response with one fixture model call. A blocked clipboard still counted the receipt, created no reminder and allowed a download. **Not yet** left use unknown.
 
-These results cover disposable fixtures only. Physical phone input, a protected rehearsal and owner outcomes remain unverified.
+A follow-up Chromium run passed ten targeted cases with retries disabled. It repeated both market journeys, checking the booking instruction, original draft and requested revision in the fixture model’s input and checking decoded URLs for brief text. Eight additional cases covered a chat viewer, access revoked during review, an offer reconfirmed before submission, expiry with the same confirmed revision, two changes during generation, a pause and a rollback refusal.
+
+The access checks used separate signed-in members. The offer and editing checks used real application writes in the disposable workspace. To isolate expiry, the fixture moved the validity window into the past. The server refused the open brief without generating. When a second tab changed the price or saved an edit during generation, the stale result never became current. Browser interception supplied only the paused-run and disabled-pilot responses for those two cases. Physical phone input, an actual deployment rollback and owner outcomes remain unverified.
 
 ## Historical rehearsal
 

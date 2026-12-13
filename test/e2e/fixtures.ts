@@ -1,14 +1,20 @@
-import { test as base, expect, type Page } from "@playwright/test";
+import { test as base, expect, type BrowserContext, type Page } from "@playwright/test";
 import { startEnvironment, type AcceptanceEnvironment } from "./environment";
 import { clearMerchantActionRuns, seedMerchant, type MerchantSeed } from "./seed";
 import { observePageReads, prepareFixtureDocument } from "./page-readiness";
+
+/** Apply the same local-only transport policy to secondary signed-in members. */
+export async function restrictToLoopback(context: BrowserContext) {
+  await context.route("**/*", route => {
+    const url = new URL(route.request().url());
+    return ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ? route.continue() : route.abort("blockedbyclient");
+  });
+}
+
 export const test = base.extend<{ merchant: MerchantSeed }, { environment: AcceptanceEnvironment }>({
   environment: [async ({}, runFixture) => { const env = await startEnvironment(); try { await runFixture(env); } finally { await env.stop(); } }, { scope: "worker", timeout: 240000 }],
   context: async ({ context }, runFixture) => {
-    await context.route('**/*', route => {
-      const url=new URL(route.request().url());
-      return ['localhost','127.0.0.1','[::1]'].includes(url.hostname) ? route.continue() : route.abort('blockedbyclient');
-    });
+    await restrictToLoopback(context);
     await runFixture(context);
   },
   // Every full page load waits for React to hydrate before the test acts (components/hydration-marker.tsx).
