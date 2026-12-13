@@ -1109,6 +1109,7 @@ describe("offer-backed promotion runs (spec §2.2)", () => {
     it.each([
       "Make it shorter, don't change the price", "Don’t change the price", "Please do not change our price",
       "短啲，唔好改價錢", "唔使更改價錢", "請不要調整價格", "請勿修改售價", "別改價格，語氣親切一點",
+      "請別調整價格", "簡短些，別改價格",
     ])("accepts a wording refinement that preserves the confirmed price for %s", async refinement => {
       const result = await submit({ campaign: { ...campaign, refinement } });
       expect(result).toMatchObject({ state: "succeeded", versionId: "v-1" });
@@ -1126,6 +1127,7 @@ describe("offer-backed promotion runs (spec §2.2)", () => {
     });
 
     it.each(["change the price", "改價錢", "調整價格", "Make it HK$99", "Extend the dates", "Remove the terms", "Ends 2026-10-28",
+      "請按會員級別調整價格", "依商品類別調整價格", "請分別調整價格",
       "Don't change the price, but extend the dates", "唔好改價錢，但延長優惠期限", "不要改價格，修改條款",
       "Don't change the price, use HK$99", "Do not shorten the post. Change the price."])(
       "refers commercial changes to Offers without spending or creating a version for %s", async refinement => {

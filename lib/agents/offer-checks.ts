@@ -136,6 +136,10 @@ export function conflictingOfferFacts(text: string, offer: OfferEvidence): boole
 const EN_OFFER_EDIT = /\b(?:change|edit|set|update|replace|remove|extend|shorten|raise|lower|reduce|alter|drop|increase|decrease)\s+(?:(?:the|our|offer|validity|end|start|expiry)\s+){0,3}(?:price|pricing|dates?|terms|conditions|currency|validity|expiry|eligibility)\b/gi;
 const ZH_OFFER_EDIT = /(?:更改|修改|改|調整|提高|降低|延長|縮短|取消|刪除|更換|改變|更新)\s*(?:優惠)?(?:價錢|價格|售價|價|金額|幣別|貨幣|日期|有效期|期限|條款|條件|資格)|(?:價格|價錢|日期|條款|期限)\s*(?:改為|改做|改成|調整為)/gu;
 
+// 別 can end a noun or adverb (級別, 類別, 分別). Treat it as a prohibition
+// only at a phrase boundary or following a common imperative cue.
+const ZH_EDIT_NEGATION = /(?:唔好|唔使|唔需要|不用|無需|毋須|不要|不必|不需(?:要)?|不得|不可|不能|勿|咪|不|唔|(?:^|[\s\p{P}]|請|千萬|記得|但|先|也)別)\s*(?:再|去|把|將)?\s*$/u;
+
 /** A negation applies only to the immediately following edit. Check explicit
  * values independently, including when a different clause asks to preserve them. */
 export function requestsOfferChange(text: string, offer: OfferEvidence): boolean {
@@ -144,7 +148,7 @@ export function requestsOfferChange(text: string, offer: OfferEvidence): boolean
     if (!/\b(?:not|don['’]?t|never|shouldn['’]?t|mustn['’]?t|not\s+to)\s+$/i.test(text.slice(0, edit.index))) return true;
   }
   for (const edit of text.matchAll(ZH_OFFER_EDIT)) {
-    if (!/(?:唔好|唔使|唔需要|不用|無需|毋須|不要|不必|不需(?:要)?|不得|不可|不能|別|勿|咪|不|唔)\s*(?:再|去|把|將)?\s*$/u.test(text.slice(0, edit.index))) return true;
+    if (!ZH_EDIT_NEGATION.test(text.slice(0, edit.index))) return true;
   }
   return false;
 }
