@@ -10,6 +10,7 @@ import { LocationSelect } from "@/components/workspace/location-select"
 import { TemplateIcon } from "@/components/workspace/template-icon"
 import type { PrototypeLocale } from "@/lib/copy"
 import { homeCopyV2 } from "@/lib/copy-home-v2"
+import { studioCampaignCopy } from "@/lib/copy-studio-campaign"
 import { LinkPendingArrow } from "@/components/kinnso/link-pending"
 import { fill } from "@/lib/copy-ui"
 import { resultsNextCopy } from "@/lib/copy-results-next"
@@ -35,6 +36,7 @@ export function HomeView({
   brief,
   role,
   studioEnabled = false,
+  campaignEnabled = false,
   problems,
   followUps,
   gettingStarted,
@@ -47,6 +49,7 @@ export function HomeView({
   brief: HomeBrief
   role: WorkspaceRole
   studioEnabled?: boolean
+  campaignEnabled?: boolean
   problems?: ReactNode
   followUps?: ReactNode
   gettingStarted?: ReactNode
@@ -82,7 +85,7 @@ export function HomeView({
         : priority?.displayPhaseKey === "answers_saved"
           ? copy.continueTask
           : copy.open
-  const askHref = (ask: "write_ig" | "reply_reviews" | "plan_week") =>
+  const askHref = (ask: "promote_offer" | "write_ig" | "reply_reviews" | "plan_week") =>
     withLocation(`${base}/conversation?new=1&ask=${ask}`, location)
   const allTasks = <Link href={withLocation(`${base}/actions`, location)}>{copy.seeAllTasks}<ArrowRight aria-hidden="true" /></Link>
 
@@ -181,7 +184,9 @@ export function HomeView({
             <strong>{copy.askCta}<ArrowRight aria-hidden="true" /></strong>
           </Link>
           <div className="home-v2-ask-suggestions">
-            <Link href={askHref("write_ig")}>{copy.askIg}</Link>
+            {campaignEnabled && role !== "viewer"
+              ? <Link prefetch={false} href={askHref("promote_offer")}>{studioCampaignCopy[locale].starter}</Link>
+              : <Link href={askHref("write_ig")}>{copy.askIg}</Link>}
             <Link href={askHref("reply_reviews")}>{copy.askReply}</Link>
             <Link href={askHref("plan_week")}>{copy.askPlan}</Link>
           </div>

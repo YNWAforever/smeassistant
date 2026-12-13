@@ -7,7 +7,9 @@ import { HomeView } from "@/components/workspace/home/home-view";
 import { NeedsAttentionCard } from "@/components/workspace/needs-attention-card";
 import { filterToLocation } from "@/lib/ops/owner-actions";
 import { currentScanConsentPolicyVersion } from "@/lib/scan/consent";
-import { conversationStudioEnabled } from "@/lib/studio/flag";
+import { resolveStudioScope } from "@/lib/studio/active-scope";
+import { canOpenBrief } from "@/lib/studio/campaign";
+import { conversationStudioEnabled, studioCampaignEnabled } from "@/lib/studio/flag";
 import { conversationHomeEnabled } from "@/lib/workspace/conversation-flag";
 import { loadOwnerPage, ownerPageMetadata, type OwnerPageProps } from "@/lib/workspace/page-context";
 import { loadWorkspaceProblems } from "@/lib/workspace/problems";
@@ -39,12 +41,16 @@ export default async function WorkspaceHome(props: OwnerPageProps) {
   ]);
   const locationId = page.locationSlug === "all" ? "all" : page.ctx.locations.find((l) => l.slug === page.locationSlug)?.id ?? "all";
   const forbidden = page.query.forbidden === "1";
+  const scope = studioCampaignEnabled(page.ctx.workspace.id) && page.ctx.workspace.id === page.membership.workspaceId
+    ? resolveStudioScope({ membership: page.membership, locations: page.ctx.locations, requestedLocationSlug: brief.locationSlug, conversation: null })
+    : null;
   return (
     <>
       {forbidden && <RoleNotice kind="forbidden" locale={page.locale} />}
       <HomeView
         locale={page.locale}
         studioEnabled={conversationHomeEnabled() && conversationStudioEnabled()}
+        campaignEnabled={!!scope && canOpenBrief({ membership: page.membership, scope, locale: page.locale, market: page.ctx.workspace.market })}
         workspaceSlug={page.workspaceSlug}
         timezone={page.ctx.workspace.timezone}
         locations={page.locations}

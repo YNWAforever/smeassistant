@@ -11,6 +11,7 @@ export function StudioEmptyState({
   workspaceName,
   chips,
   draftText,
+  hasEvidence,
   disabled = false,
   onStarter,
 }: {
@@ -18,6 +19,7 @@ export function StudioEmptyState({
   workspaceName: string
   chips: StudioPromptChip[]
   draftText: string
+  hasEvidence: boolean
   disabled?: boolean
   onStarter: (message: string) => void
 }) {
@@ -35,7 +37,7 @@ export function StudioEmptyState({
           {starters.map((chip) => (
             <li key={chip.id}>
               <button type="button" className="studio-starter" disabled={disabled} onClick={() => onStarter(chip.message)}>
-                <span>{draftText && !draftText.includes(chip.message)
+                <span>{(draftText || hasEvidence) && !draftText.includes(chip.message)
                   ? formatStudioCopy(t.empty.appendStarter, { label: chip.label })
                   : chip.label}</span>
               </button>

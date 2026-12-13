@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   get: vi.fn(),
   messages: vi.fn(),
+  offers: vi.fn(),
+  states: vi.fn(),
   briefing: vi.fn(),
   notFound: vi.fn(() => {
     throw new Error("not_found");
@@ -19,6 +21,8 @@ vi.mock("@/lib/repositories/studio", async (original) => ({
   studioRepository: () => ({ listConversations: mocks.list, getConversation: mocks.get, listMessages: mocks.messages }),
 }));
 vi.mock("@/lib/studio/context", () => ({ buildStudioBriefing: mocks.briefing }));
+vi.mock("@/lib/repositories/offers", () => ({ offerRepository: () => ({ list: mocks.offers }) }));
+vi.mock("@/lib/repositories/studio-campaign-state", () => ({ readCampaignStates: mocks.states }));
 
 import Page from "./page";
 import { resolveStudioScope } from "@/lib/studio/active-scope";
@@ -38,8 +42,9 @@ afterEach(() => vi.unstubAllEnvs());
 
 const a = { id: "a", slug: "shop-a", name: "Shop A" };
 const b = { id: "b", slug: "shop-b", name: "Shop B" };
+const workspaceId = "47880b7e-61ea-43b2-8f9e-19c40b688b6c";
 const chat = {
-  id: "bbbbbbbb-1111-4222-8333-444444444444", workspace_id: "workspace", location_id: b.id,
+  id: "bbbbbbbb-1111-4222-8333-444444444444", workspace_id: workspaceId, location_id: b.id,
   created_by: "actor", status: "active", access_role: "owner", title: "Saved in B",
 };
 const recent = { ...chat, id: "aaaaaaaa-1111-4222-8333-444444444444", location_id: a.id, title: "Recent in A" };
@@ -51,30 +56,103 @@ it.each([
   ["viewer", "editor", "active", false],
 ] as const)("separates reading from campaign writes for %s / %s / %s", (role, access_role, status, writable) => {
   const scope = resolveStudioScope({
-    membership: { workspaceId: "workspace", workspaceSlug: "shop", userId: "actor", email: "member@example.test", role, locationScope: [b.id] },
+    membership: { workspaceId, workspaceSlug: "shop", userId: "actor", email: "member@example.test", role, locationScope: [b.id] },
     locations: [b], requestedLocationSlug: a.slug, requestedChatId: chat.id,
     conversation: { ...chat, created_by: "teammate", access_role, status, created_at: "", updated_at: "", last_message_at: "" },
   });
-  expect(scope).toEqual({ workspaceId: "workspace", locationId: b.id, locationSlug: b.slug, conversationId: chat.id, writable });
+  expect(scope).toEqual({ workspaceId, locationId: b.id, locationSlug: b.slug, conversationId: chat.id, writable });
 });
 
-function open(query: Record<string, string | undefined>, locationScope: string[] | null = null) {
+function open(query: Record<string, string | undefined>, locationScope: string[] | null = null, locale = "en") {
   vi.stubEnv("CONVERSATION_HOME_ENABLED", "true");
   vi.stubEnv("CONVERSATION_STUDIO_ENABLED", "true");
   mocks.load.mockResolvedValue({
-    locale: "en", workspaceSlug: "shop", query, locationSlug: query.location ?? a.slug,
-    ctx: { workspace: { id: "workspace", name: "Shop" }, locations: [a, b] },
-    membership: { workspaceId: "workspace", userId: "actor", role: "manager", locationScope },
+    locale, workspaceSlug: "shop", query, locationSlug: query.location ?? a.slug,
+    ctx: { workspace: { id: workspaceId, name: "Shop", market: "tw" }, locations: [a, b] },
+    membership: { workspaceId, userId: "actor", role: "manager", locationScope },
   });
   mocks.list.mockResolvedValue([recent, chat]);
   mocks.messages.mockResolvedValue([]);
   mocks.briefing.mockImplementation(async ({ locationSlug }) => ({
     contextSummary: { locationName: locationSlug },
-    briefing: { openActions: [] },
+    briefing: { openActions: [], brand: { voice: "direct" } },
     promptChips: [{ id: "context", label: locationSlug, message: locationSlug }],
   }));
   return Page({ ...props, searchParams: Promise.resolve(query) });
 }
+
+const marker = {
+  kind: "campaign", actionId: "aaaaaaaa-1111-4111-8111-111111111111",
+  runId: "bbbbbbbb-2222-4222-8222-222222222222", requestId: "cccccccc-3333-4333-8333-333333333333",
+};
+const turn = { conversation_id: chat.id, role: "user", parts: [marker], content: "Promotion" };
+function pilot() {
+  vi.stubEnv("OFFER_PROMOTIONS_ENABLED", "true");
+  vi.stubEnv("STUDIO_CAMPAIGN_ENABLED", "true");
+  vi.stubEnv("STUDIO_CAMPAIGN_WORKSPACE_IDS", workspaceId);
+  mocks.offers.mockResolvedValue([{
+    workspaceId, id: "tea", title: "Tea", status: "confirmed", confirmedAt: "2026-12-01",
+    locationId: b.id, priceAmount: 80, currency: "TWD", expired: false, revision: 2,
+  }]);
+}
+
+it.each(["en", "zh-HK", "zh-TW"])("opens only the scoped promotion goal in %s without creating a chat", async locale => {
+  pilot();
+  const view = await open({ new: "1", ask: "promote_offer", location: b.slug }, [b.id], locale);
+  expect(view.props).toMatchObject({
+    activeConversationId: null, campaignInputs: {
+      locationSlug: b.slug, voice: "direct", offers: [expect.objectContaining({ id: "tea", price: "NT$80" })],
+    },
+  });
+  expect(view.props.initialGoalId).toBeUndefined();
+  expect(view.props.chips.map((chip: { id: string }) => chip.id)).toContain("starter_ig");
+  expect(mocks.offers).toHaveBeenCalledExactlyOnceWith(workspaceId);
+  expect(mocks.messages).not.toHaveBeenCalled();
+  expect(mocks.states).not.toHaveBeenCalled();
+});
+
+it("skips selectors on ordinary, disabled, forbidden and read-only visits", async () => {
+  pilot();
+  const entry = { new: "1", ask: "promote_offer" };
+  await open({});
+  await open({ new: "1", ask: "write_ig" });
+  await open({ ...entry, location: b.slug }, [a.id]);
+  mocks.get.mockResolvedValue(chat);
+  await open({ chat: chat.id, ask: "promote_offer" });
+  for (const row of [{ ...chat, access_role: "viewer" }, { ...chat, status: "archived" }]) {
+    mocks.get.mockResolvedValueOnce(row);
+    mocks.messages.mockResolvedValueOnce([turn]);
+    await open({ chat: chat.id });
+  }
+  mocks.list.mockResolvedValueOnce([{ ...recent, access_role: "viewer" }]);
+  mocks.messages.mockResolvedValueOnce([{ ...turn, conversation_id: recent.id }]);
+  await open({});
+  vi.stubEnv("STUDIO_CAMPAIGN_ENABLED", "false");
+  await open(entry);
+  mocks.messages.mockResolvedValueOnce([turn]);
+  await open({ chat: chat.id });
+  expect(mocks.states).not.toHaveBeenCalled();
+  expect(mocks.offers).not.toHaveBeenCalled();
+});
+
+it("only resumes a campaign with a matching authorized command at the saved conversation's scope", async () => {
+  pilot();
+  const command = { requestId: marker.requestId, conversationId: chat.id, offerId: "tea", expectedOfferRevision: 2,
+    channel: "google", brief: { goal: "Afternoons" }, baseVersionId: null };
+  mocks.get.mockResolvedValue(chat);
+  const resume = () => {
+    mocks.messages.mockResolvedValueOnce([turn]);
+    return open({ location: a.slug, chat: chat.id });
+  };
+  mocks.states.mockResolvedValueOnce([{ requestId: marker.requestId, status: "unavailable" }]);
+  await resume();
+  expect(mocks.offers).not.toHaveBeenCalled();
+  mocks.states.mockResolvedValueOnce([{ ...marker, status: "needs_input", command }]);
+  const view = await resume();
+  expect(mocks.states).toHaveBeenCalledWith(expect.objectContaining({ conversationId: chat.id, locationId: b.id }), "actor", [marker.requestId]);
+  expect(view.props).toMatchObject({ campaignInputs: { locationSlug: b.slug }, campaignResume: command });
+  expect(mocks.offers).toHaveBeenCalledOnce();
+});
 
 it("opens the saved chat at its actual branch", async () => {
   mocks.get.mockResolvedValue(chat);

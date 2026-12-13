@@ -17,6 +17,7 @@ import { ConversationNavigationProvider } from "@/components/workspace/conversat
 import { WorkspacePageFrame } from "@/components/workspace-shell"
 import { RescanButton } from "@/components/workspace/rescan-button"
 import { copy } from "@/lib/copy"
+import type { StudioCampaignInputs } from "@/lib/studio/campaign"
 import { resolveStudioStarters } from "@/lib/studio/chips"
 import { studioText } from "@/lib/studio/copy"
 import type {
@@ -218,6 +219,79 @@ afterEach(() => {
   window.history.replaceState(null, "", "/")
 })
 
+describe("Studio promotion entry", () => {
+  const campaignInputs: StudioCampaignInputs = {
+    status: "ready", aiStatus: "ready", locationSlug: "all", voice: "warm", otherScopes: true, offerCount: 1,
+    offers: [{ id: "lunch", title: "Lunch", price: "HK$88", details: "Rice and tea", terms: "Dine in",
+      revision: 2, validFrom: "2026-12-01", validUntil: "2026-12-20" }],
+  }
+
+  it.each([
+    ["en", "Promotion brief", "Prepare draft"],
+    ["zh-HK", "推廣簡報", "準備草稿"],
+    ["zh-TW", "推廣簡報", "準備草稿"],
+  ] as const)("opening a brief has no side effects in %s", (locale, heading, prepare) => {
+    installFetch(() => jsonResponse({}, 500))
+    render(<StrictMode><StudioView {...baseProps({ locale, campaignInputs })} /></StrictMode>)
+    const log = within(screen.getByRole("log"))
+    expect(log.getByRole("heading", { name: heading })).toBeInTheDocument()
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(log.getByText("HK$88")).toBeInTheDocument()
+    expect(log.getByText("Dine in")).toBeInTheDocument()
+    expect(screen.getByLabelText(studioText(locale).composer.label)).not.toHaveFocus()
+    const goal = log.getAllByRole("textbox")[0]
+    fireEvent.change(goal, { target: { value: "Lunch crowds" } })
+    fireEvent.click(log.getByRole("radio", { name: /Instagram/ }))
+    expect(log.getByRole("button", { name: prepare })).toBeDisabled()
+    expect(window.location.href).not.toContain("Lunch")
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("keeps promotion choices separate through a branch switch and back", async () => {
+    installFetch(() => jsonResponse({ conversations: [] }))
+    window.history.replaceState(null, "", "/conversation?new=1&ask=promote_offer&location=all")
+    const props = baseProps({ campaignInputs })
+    const view = render(<StudioView {...props} />)
+    fireEvent.change(screen.getByLabelText(/What should this promotion achieve/), { target: { value: "Lunch crowds" } })
+    fireEvent.click(screen.getByRole("radio", { name: /Google Business/ }))
+    fireEvent.click(screen.getByRole("button", { name: "Switch location" }))
+    const picker = screen.getByRole("combobox", { name: t.context.location })
+    expect(picker).toHaveFocus()
+    fireEvent.change(picker, { target: { value: "yik-yam" } })
+    await waitFor(() => expect(window.location.search).toContain("location=yik-yam"))
+    expect(window.location.search).toContain("ask=promote_offer")
+    expect(screen.queryByText("HK$88")).toBeNull()
+    expect(screen.queryByDisplayValue("Lunch crowds")).toBeNull()
+    expect(picker).toBeEnabled()
+    const other = { ...campaignInputs, locationSlug: "yik-yam", offers: [], offerCount: 0, status: "no_offers" as const }
+    view.rerender(<StudioView {...props} locationSlug="yik-yam" campaignInputs={other} />)
+    expect(screen.getByRole("link", { name: "Open Offers" })).toHaveAttribute("href", "/en/owner/kam-man-house/actions/new?mode=offer&location=yik-yam")
+    fireEvent.change(composer(), { target: { value: "My notes" } })
+    fireEvent.click(screen.getByRole("button", { name: "Plan in chat" }))
+    expect(composer().value).toMatch(/^My notes\n.+/)
+    expect(composer()).toHaveFocus()
+    expect(fetchMock.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true)
+    view.rerender(<StudioView {...props} />)
+    expect(screen.getByLabelText(/What should this promotion achieve/)).toHaveValue("Lunch crowds")
+    expect(screen.getByRole("radio", { name: /Google Business/ })).toBeChecked()
+    expect(composer()).toHaveValue("")
+  })
+
+  it("hides the brief for inconsistent scope, lost rights or New chat", () => {
+    const props = baseProps({ campaignInputs })
+    const view = render(<StudioView {...props} locationSlug="yik-yam" />)
+    expect(screen.queryByText("HK$88")).toBeNull()
+    view.rerender(<StudioView {...props} role="viewer" />)
+    expect(screen.queryByText("HK$88")).toBeNull()
+    view.rerender(<StudioView {...props} />)
+    expect(screen.getByText("HK$88")).toBeInTheDocument()
+    const main = within(screen.getByRole("region", { name: t.nav.aria }))
+    fireEvent.click(main.getByRole("button", { name: t.header.newChat }))
+    expect(screen.queryByText("HK$88")).toBeNull()
+    expect(screen.getByRole("heading", { name: t.empty.title })).toBeInTheDocument()
+  })
+})
+
 describe("StudioView ??empty state and first conversation", () => {
   it("shows a genuine question with starters and the authority boundary", () => {
     installFetch(() => jsonResponse({ conversations: [] }))
@@ -285,6 +359,16 @@ it("links each open action in the context panel to its detail page", () => {
       })
     }
   }
+
+  it("offers to append to an evidence-only draft", async () => {
+    installFetch(url => jsonResponse(url.includes("/documents?") ? { versions: [{ id: "menu", title: "Menu", truncated: false }] } : { records: [] }))
+    render(<StudioView {...baseProps({ locationSlug: "yik-yam" })} />)
+    fireEvent.click(screen.getByRole("button", { name: t.evidence.title }))
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Menu" }))
+    fireEvent.click(screen.getByRole("button", { name: "Add “What changed?” to draft" }))
+    expect(composer()).toHaveValue(chips[1].message)
+    expect(screen.getByRole("button", { name: `${t.evidence.remove}: Menu` })).toBeInTheDocument()
+  })
 
   it("keeps a restored draft, offers to append the goal once and leaves other shops alone", () => {
     installFetch(() => jsonResponse({ error: "unexpected" }, 500))

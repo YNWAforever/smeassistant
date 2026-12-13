@@ -6,13 +6,18 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/en/owner/shop",
   useSearchParams: () => new URLSearchParams(),
 }))
-vi.mock("@/lib/workspace/page-context", () => ({
-  loadOwnerPage: async () => ({
-    locale: "en", workspaceSlug: "shop", locationSlug: "branch", locations: [], query: {},
-    ctx: { workspace: { id: "ws", timezone: "Asia/Hong_Kong" }, locations: [] },
-    membership: { role: "owner" },
-  }),
-}))
+const workspaceId = "47880b7e-61ea-43b2-8f9e-19c40b688b6c"
+const page = vi.hoisted(() => vi.fn())
+vi.mock("@/lib/workspace/page-context", () => ({ loadOwnerPage: page }))
+function openHome(locale = "en", role = "owner", locationScope: string[] | null = null) {
+  const locations = [{ id: "b", slug: "branch", name: "Branch" }]
+  page.mockResolvedValue({
+    locale, workspaceSlug: "shop", locationSlug: "branch", locations, query: {},
+    ctx: { workspace: { id: workspaceId, market: "hk", timezone: "Asia/Hong_Kong" }, locations },
+    membership: { role, locationScope, workspaceId, userId: "user" },
+  })
+  return WorkspaceHome({ params: Promise.resolve({ locale, workspaceSlug: "shop" }) })
+}
 vi.mock("@/lib/workspace/queries-pages", () => ({ getHomeBrief: async () => brief() }))
 vi.mock("@/lib/workspace/problems", () => ({ loadWorkspaceProblems: async () => null }))
 vi.mock("@/lib/workspace/getting-started", () => ({ loadGettingStarted: async () => null }))
@@ -61,7 +66,7 @@ describe("owner home v2", () => {
     vi.stubEnv("VERCEL_ENV", "preview")
     vi.stubEnv("CONVERSATION_HOME_ENABLED", home)
     vi.stubEnv("CONVERSATION_STUDIO_ENABLED", studio)
-    const html = renderToStaticMarkup(await WorkspaceHome({ params: Promise.resolve({ locale: "en", workspaceSlug: "shop" }) }))
+    const html = renderToStaticMarkup(await openHome())
     if (home === "true" && studio === "true") {
       expect(html).toContain("Ask Kinnso to write or change something")
       for (const ask of ["write_ig", "reply_reviews", "plan_week"]) {
@@ -74,6 +79,32 @@ describe("owner home v2", () => {
       expect(html).toContain('href="/en/owner/shop/actions?location=branch"')
     }
     expect(html).not.toContain("assistant-launcher")
+  })
+
+  it.each([
+    ["en", "Promote an offer"], ["zh-HK", "推廣優惠"], ["zh-TW", "推廣優惠"],
+  ])("replaces only the Instagram goal for eligible editors in %s", async (locale, label) => {
+    vi.stubEnv("CONVERSATION_HOME_ENABLED", "true")
+    vi.stubEnv("CONVERSATION_STUDIO_ENABLED", "true")
+    vi.stubEnv("OFFER_PROMOTIONS_ENABLED", "true")
+    vi.stubEnv("STUDIO_CAMPAIGN_ENABLED", "true")
+    vi.stubEnv("STUDIO_CAMPAIGN_WORKSPACE_IDS", workspaceId)
+    for (const [role, scope, eligible] of [
+      ["owner", null, true], ["manager", ["b"], true], ["manager", ["a"], false], ["viewer", null, false],
+    ] as const) {
+      const html = renderToStaticMarkup(await openHome(locale, role, scope && [...scope]))
+      expect(html.match(/ask=/g)).toHaveLength(3)
+      expect(html).toContain("ask=reply_reviews")
+      expect(html).toContain("ask=plan_week")
+      if (eligible) {
+        expect(html).toContain(`href="/${locale}/owner/shop/conversation?new=1&amp;ask=promote_offer&amp;location=branch"`)
+        expect(html).toContain(label)
+        expect(html).not.toContain("ask=write_ig")
+      } else {
+        expect(html).not.toContain("ask=promote_offer")
+        expect(html).toContain("ask=write_ig")
+      }
+    }
   })
 
   it("leads with one next step and its action link", () => {

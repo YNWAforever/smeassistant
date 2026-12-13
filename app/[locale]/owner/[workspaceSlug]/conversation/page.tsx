@@ -5,13 +5,16 @@ import { StudioView } from "@/components/studio/studio-view";
 import { StudioUnavailable } from "@/components/studio/draft-session";
 import { canAccessStudioLocation, resolveStudioScope } from "@/lib/studio/active-scope";
 import { studioRepository, toStudioConversation, toStudioMessage } from "@/lib/repositories/studio";
+import { readCampaignStates } from "@/lib/repositories/studio-campaign-state";
+import { loadStudioCampaignInputs } from "@/lib/studio/campaign-inputs";
 import { buildStudioBriefing, type StudioBriefingResult } from "@/lib/studio/context";
 import { resolveStudioStarters, studioGoalId } from "@/lib/studio/chips";
-import { conversationStudioEnabled } from "@/lib/studio/flag";
+import { conversationStudioEnabled, studioCampaignEnabled } from "@/lib/studio/flag";
 import { studioText, formatStudioCopy } from "@/lib/studio/copy";
 import {
   STUDIO_CONVERSATION_PAGE,
   STUDIO_MESSAGE_PAGE,
+  type CampaignCommand,
   type StudioContextSummary,
   type StudioMessage,
 } from "@/lib/studio/types";
@@ -61,12 +64,12 @@ export default async function StudioPage(props: OwnerPageProps) {
   const defaultLocation = locations.find(location => location.slug === page.locationSlug) ?? locations[0];
   const requestedLocationSlug = page.query.location ?? defaultLocation?.slug ?? "all";
   const input = { membership, locations, requestedLocationSlug };
-  const scope = resolveStudioScope({ ...input, requestedChatId, conversation });
-  if (!scope) return unavailable;
+  const requestedScope = resolveStudioScope({ ...input, requestedChatId, conversation });
+  if (!requestedScope) return unavailable;
 
-  const rows = await repo.listConversations({ workspaceId, actorId, locationId: scope.locationId, limit: STUDIO_CONVERSATION_PAGE });
+  const rows = await repo.listConversations({ workspaceId, actorId, locationId: requestedScope.locationId, limit: STUDIO_CONVERSATION_PAGE });
   const visible = rows.filter(row => row.status === "active" &&
-    (scope.locationId === null || row.location_id === null || row.location_id === scope.locationId) &&
+    (requestedScope.locationId === null || row.location_id === null || row.location_id === requestedScope.locationId) &&
     resolveStudioScope({ ...input, requestedChatId: row.id, conversation: row }));
   // Only resume within the exact scope. Workspace-wide rows can still be
   // selected explicitly from a branch, and vice versa from the all-shops rail.
@@ -74,8 +77,11 @@ export default async function StudioPage(props: OwnerPageProps) {
   const requestedActionId = !conversation && !Array.isArray(raw?.action) && page.query.action && UUID.test(page.query.action)
     ? page.query.action.toLowerCase() : null;
   const recent = !conversation && !freshChat && !askKey && !requestedActionId
-    ? visible.find(row => row.location_id === scope.locationId) : undefined;
+    ? visible.find(row => row.location_id === requestedScope.locationId) : undefined;
   const active = conversation ?? recent;
+  // The default chat may be shared read-only even when a new chat here would be writable.
+  const scope = recent ? resolveStudioScope({ ...input, requestedChatId: recent.id, conversation: recent }) : requestedScope;
+  if (!scope) return unavailable;
   const conversations = visible.map(toStudioConversation);
   if (conversation) {
     const index = conversations.findIndex(row => row.id === conversation.id);
@@ -121,6 +127,26 @@ export default async function StudioPage(props: OwnerPageProps) {
     messages = (hasMore ? rows.slice(rows.length - STUDIO_MESSAGE_PAGE) : rows).map((row) => toStudioMessage(row, actorId));
   }
 
+  const eligible = scope.writable && studioCampaignEnabled(workspaceId);
+  const entry = freshChat && !Array.isArray(raw?.new) && askKey === "promote_offer";
+  let campaignResume: CampaignCommand | undefined;
+  if (eligible && active) {
+    // A marker alone cannot grant access to the one-time inputs. Check the
+    // latest visible run against the current conversation and task permissions.
+    const marker = messages.findLast(message => message.conversationId === active.id && message.role === "user" &&
+      message.parts.some(part => part.kind === "campaign"))?.parts.find(part => part.kind === "campaign");
+    if (marker) {
+      const [state] = await readCampaignStates(scope, actorId, [marker.requestId]).catch(() => []);
+      if (state && state.status !== "unavailable" && state.runId === marker.runId && state.actionId === marker.actionId &&
+          state.command?.conversationId === active.id && state.command.requestId === marker.requestId) {
+        campaignResume = state.command;
+      }
+    }
+  }
+  const campaignInputs = eligible && (entry || campaignResume)
+    ? await loadStudioCampaignInputs({ membership, scope, locale, market: page.ctx.workspace.market, voice: briefing?.briefing.brand.voice })
+    : null;
+
   // Contextual owner links use an allowlisted `?ask=` key, never free text.
   const askCopy = askKey === "explain_priority"
     ? text.deepLink.explainPriority
@@ -163,6 +189,8 @@ export default async function StudioPage(props: OwnerPageProps) {
       contextSummary={contextSummary}
       chips={chips}
       initialGoalId={studioGoalId(askKey)}
+      campaignInputs={campaignInputs}
+      campaignResume={campaignInputs ? campaignResume : undefined}
     />
   );
 }

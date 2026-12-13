@@ -1,0 +1,58 @@
+import type { PrototypeLocale } from "./copy"
+import type { CampaignCommand } from "./studio/types"
+
+type Voice = NonNullable<CampaignCommand["voice"]>
+
+export const studioCampaignCopy = {
+  en: {
+    starter: "Promote an offer", title: "Promotion brief", all: "All locations", switchScope: "Switch location",
+    offer: "Confirmed offer", choose: "Choose an offer", capped: "Showing {shown} of {count} offers.",
+    no_offers: "No confirmed, unexpired offers here.", unavailable: "Offers couldn’t be loaded.",
+    changed: "This offer changed or is no longer available. Check the details in Offers.",
+    openOffers: "Open Offers", plan: "Plan in chat",
+    question: "Help me plan a promotion. Ask me to confirm any missing offer details before drafting.",
+    channel: "Channel", instagram: "Instagram caption", google: "Google Business post",
+    voice: "Brand voice", chooseVoice: "Choose a voice",
+    voices: { warm: "Warm", professional: "Professional", playful: "Playful", direct: "Direct" },
+    goal: "What should this promotion achieve?", audience: "Who is it for? (optional)",
+    bookingInstruction: "Booking instruction (optional)", tooLong: "Use 240 characters or fewer.",
+    usage: "These details apply to this draft only. Preparing it may incur AI costs. The first copy or download of an approved version counts towards your allowance.",
+    review: "You approve the exact version in the task review panel. Nothing posts automatically.",
+    paused: "AI drafting is paused.", unconfigured: "AI drafting is unavailable.", tasks: "Open Tasks",
+    prepare: "Prepare draft",
+  },
+  "zh-HK": {
+    starter: "推廣優惠", title: "推廣簡報", all: "所有分店", switchScope: "轉分店",
+    offer: "已確認優惠", choose: "揀一個優惠", capped: "顯示 {count} 個優惠之中嘅 {shown} 個。",
+    no_offers: "呢度暫時冇已確認又未過期嘅優惠。", unavailable: "暫時載入唔到優惠。",
+    changed: "呢個優惠改咗或者已經用唔到，請去優惠頁核對詳情。",
+    openOffers: "開啟優惠", plan: "喺對話度規劃",
+    question: "幫我規劃推廣。優惠資料有咩未齊，請先問我，等我確認咗先寫草稿。",
+    channel: "發佈渠道", instagram: "Instagram 帖文文案", google: "Google 商家帖文",
+    voice: "品牌語氣", chooseVoice: "揀一種語氣",
+    voices: { warm: "親切", professional: "專業", playful: "活潑", direct: "直接" },
+    goal: "呢次推廣想達到咩目標？", audience: "想吸引邊啲客人？（選填）",
+    bookingInstruction: "訂座指示（選填）", tooLong: "請用 240 字或以內。",
+    usage: "呢啲資料只用於今次草稿。準備草稿可能會產生 AI 費用。已批准嘅版本首次複製或下載先會扣一次額度。",
+    review: "你喺任務審核面板核對同批准指定版本，系統唔會自動發佈。",
+    paused: "AI 草擬暫停咗。", unconfigured: "暫時用唔到 AI 草擬。", tasks: "開啟任務",
+    prepare: "準備草稿",
+  },
+  "zh-TW": {
+    starter: "推廣優惠", title: "推廣簡報", all: "所有分店", switchScope: "切換分店",
+    offer: "已確認的優惠", choose: "選擇優惠", capped: "顯示 {count} 個優惠中的 {shown} 個。",
+    no_offers: "這裡目前沒有已確認且未過期的優惠。", unavailable: "目前無法載入優惠。",
+    changed: "這個優惠已變更或無法使用，請到優惠頁核對詳細資料。",
+    openOffers: "開啟優惠", plan: "在對話中規劃",
+    question: "請幫我規劃推廣活動。如果缺少優惠資訊，請先詢問我，等我確認後再寫草稿。",
+    channel: "發布管道", instagram: "Instagram 貼文文案", google: "Google 商家貼文",
+    voice: "品牌語氣", chooseVoice: "選擇語氣",
+    voices: { warm: "溫暖", professional: "專業", playful: "活潑", direct: "直接" },
+    goal: "這次推廣想達成什麼目標？", audience: "想吸引哪些客人？（選填）",
+    bookingInstruction: "訂位指示（選填）", tooLong: "請輸入 240 字以內。",
+    usage: "這些資訊只用於這次草稿。準備草稿可能產生 AI 費用。首次複製或下載已核准的版本會扣除一次額度。",
+    review: "請在任務審核面板確認並核准指定版本，系統不會自動發布。",
+    paused: "AI 草擬已暫停。", unconfigured: "目前無法使用 AI 草擬。", tasks: "開啟任務",
+    prepare: "準備草稿",
+  },
+} satisfies Record<PrototypeLocale, Record<string, string | Record<Voice, string>>>

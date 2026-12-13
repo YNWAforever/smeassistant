@@ -7,6 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 
 import { Button } from "@/components/ui/button"
 import type { PrototypeLocale } from "@/lib/copy"
+import type { StudioCampaignInputs } from "@/lib/studio/campaign"
 import {
   archiveStudioConversation,
   cancelStudioTurn,
@@ -25,6 +26,7 @@ import {
 import { studioText } from "@/lib/studio/copy"
 import { STUDIO_MESSAGE_MAX } from "@/lib/studio/types"
 import type {
+  CampaignCommand,
   StudioCitationRef,
   StudioContextSummary,
   StudioConversation,
@@ -34,6 +36,7 @@ import type {
 } from "@/lib/studio/types"
 import type { WorkspaceRole } from "@/lib/workspace/authorize-workspace"
 
+import { StudioCampaignBrief } from "./campaign-brief"
 import { StudioComposer } from "./composer"
 import { StudioContextPanel } from "./context-panel"
 import { StudioConversationRail } from "./conversation-rail"
@@ -62,6 +65,8 @@ export type StudioViewProps = {
   contextSummary: StudioContextSummary
   chips: StudioPromptChip[]
   initialGoalId?: string
+  campaignInputs?: StudioCampaignInputs | null
+  campaignResume?: CampaignCommand
 }
 
 type AiBlocked = "ai_paused" | "ai_unavailable"
@@ -152,7 +157,7 @@ export function StudioView(props: StudioViewProps) {
   const { workspaceId, userId, locale, workspaceSlug, locationSlug, activeConversationId, locations, role, allowWorkspaceWide } = props
   const active = props.conversations.find(row => row.id === activeConversationId)
   const scope = JSON.stringify([userId, workspaceId, role, locationSlug, activeConversationId, active?.status, active?.accessRole,
-    allowWorkspaceWide, locations.map(location => location.id), props.initialGoalId])
+    allowWorkspaceWide, locations.map(location => location.id), props.initialGoalId, !!props.campaignInputs, props.campaignResume?.requestId])
   // Server navigation replaces the entire reader, including pending operations.
   // The workspace draft provider deliberately outlives that reader.
   return (
@@ -174,7 +179,7 @@ function accessLost(failure: { code?: string; status?: number }) {
     ["unauthenticated", "forbidden", "not_found"].includes(failure.code ?? "")
 }
 
-function studioUrl(location: string, chat: string | null, keepGoal = false) {
+function studioUrl(location: string, chat: string | null, goal?: "preserve" | "promote_offer") {
   const url = new URL(window.location.href)
   url.searchParams.set("location", location)
   if (chat) {
@@ -184,9 +189,10 @@ function studioUrl(location: string, chat: string | null, keepGoal = false) {
     url.searchParams.delete("chat")
     url.searchParams.set("new", "1")
   }
-  if (chat || !keepGoal) {
+  if (chat || goal !== "preserve") {
     url.searchParams.delete("ask")
     url.searchParams.delete("action")
+    if (!chat && goal === "promote_offer") url.searchParams.set("ask", goal)
   }
   return `${url.pathname}${url.search}${url.hash}`
 }
@@ -209,6 +215,8 @@ function StudioReader({
   contextSummary,
   chips,
   initialGoalId,
+  campaignInputs,
+  campaignResume,
 }: StudioViewProps & { revoke: () => void }) {
   const router = useRouter()
   const t = studioText(locale)
@@ -220,6 +228,7 @@ function StudioReader({
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   const [loadingConversation, setLoadingConversation] = useState(false)
   const [locationSlug, setLocationSlug] = useState(initialLocationSlug)
+  const [campaignOpen, setCampaignOpen] = useState(!!campaignInputs)
   const [awaitingReader, setAwaitingReader] = useState(false)
   const [routing, startNavigation] = useTransition()
   const [verified, setVerified] = useState<StudioCitationRef[] | null>(null)
@@ -243,6 +252,7 @@ function StudioReader({
 
   const abortRef = useRef<AbortController | null>(null)
   const moreSummaryRef = useRef<HTMLElement>(null)
+  const locationSelect = useRef<HTMLSelectElement>(null)
   // Every navigation or new turn owns its asynchronous results. A stopped
   // request may still settle after the owner starts another discussion.
   const archivedConversationIds = useRef(new Set<string>())
@@ -321,7 +331,7 @@ function StudioReader({
 
   useLayoutEffect(() => {
     if (invalidScope) return
-    const href = studioUrl(initialLocationSlug, initialActiveId, true)
+    const href = studioUrl(initialLocationSlug, initialActiveId, "preserve")
     if (href !== window.location.pathname + window.location.search + window.location.hash) {
       window.history.replaceState(null, "", href)
     }
@@ -383,9 +393,9 @@ function StudioReader({
     setContextOpen(false)
   }
 
-  function syncUrl(chat: string | null, slug = locationSlug) {
-    const href = studioUrl(slug, chat)
-    if (slug !== locationSlug || awaitingReader || routing) {
+  function syncUrl(chat: string | null, slug = locationSlug, campaign = false) {
+    const href = studioUrl(slug, chat, campaign ? "promote_offer" : undefined)
+    if (campaign || slug !== locationSlug || awaitingReader || routing) {
       // While a replacement is outstanding, route every selection through
       // Next. Only the exact original branch AND chat can reuse this reader.
       // A different pair mounts a fresh StudioAccess with its own reader.
@@ -818,7 +828,12 @@ function StudioReader({
     }
     setOptimisticUser(null)
     setPending(null)
-    syncUrl(selected.id, slug)
+    // A rail read contains references only. Ask the page for fresh permissions
+    // and scoped inputs even when this saved campaign is in the same shop.
+    const resume = role !== "viewer" && selected.status === "active" && selected.accessRole !== "viewer" &&
+      result.data.messages.some(message => message.role === "user" && message.parts.some(part => part.kind === "campaign"))
+    setCampaignOpen(resume)
+    syncUrl(selected.id, slug, resume)
     setRailOpen(false)
     setFocusKey((key) => key + 1)
   }
@@ -843,7 +858,9 @@ function StudioReader({
     setShareOpen(false)
     setVerified(null)
     pendingGapRef.current = null
-    syncUrl(null)
+    const restore = role !== "viewer" && !!session.read({ ...slot, conversationId: null }).brief
+    setCampaignOpen(restore)
+    syncUrl(null, locationSlug, restore)
     setRailOpen(false)
     setFocusKey((key) => key + 1)
   }
@@ -885,7 +902,9 @@ function StudioReader({
     setPending(null)
     setError(null)
     setRetryIntent(null)
-    syncUrl(null, slug)
+    const restore = role !== "viewer" && (campaignOpen || !!session.read({ ...slot, locationId: next?.id ?? null, conversationId: null }).brief)
+    setCampaignOpen(restore)
+    syncUrl(null, slug, restore)
     setRailOpen(false)
     void loadList(next?.id ?? null)
   }
@@ -953,6 +972,9 @@ function StudioReader({
   // The outgoing reader will abort any turn when the new server page mounts.
   // Allow edits to the destination slot but wait for that page before sending.
   const submitDisabled = composerDisabled || awaitingReader || routing
+  const showCampaign = campaignOpen && canSaveVersions && !awaitingReader && !routing &&
+    initialLocationSlug === locationSlug && campaignInputs?.locationSlug === locationSlug &&
+    (initialActiveId ? campaignResume?.conversationId === activeId && activeId === initialActiveId : !campaignResume)
   const homeHref = `/${locale}/owner/${workspaceSlug}?location=${encodeURIComponent(locationSlug)}`
   const notesHref = `/${locale}/owner/${workspaceSlug}/conversation/notes?location=${encodeURIComponent(locationSlug)}`
 
@@ -992,7 +1014,7 @@ function StudioReader({
               {locations.length > 0 && (
                 <label className="studio-location">
                   <span className="sr-only">{t.context.location}</span>
-                  <select value={locationSlug} onChange={(event) => changeLocation(event.target.value)} disabled={streaming || sending} aria-label={t.context.location}>
+                  <select ref={locationSelect} value={locationSlug} onChange={(event) => changeLocation(event.target.value)} disabled={streaming || sending} aria-label={t.context.location}>
                     {locations.map((location) => (
                       <option key={location.id} value={location.slug}>{location.name}</option>
                     ))}
@@ -1081,12 +1103,28 @@ function StudioReader({
               error={error}
               onRetry={retry}
               canSaveVersions={canSaveVersions}
+              brief={showCampaign && campaignInputs && (
+                <StudioCampaignBrief
+                  slot={slot}
+                  workspaceSlug={workspaceSlug}
+                  locationName={location?.name ?? workspaceName}
+                  campaign={campaignInputs}
+                  resume={campaignResume}
+                  disabled={submitDisabled}
+                  onSwitchScope={() => {
+                    locationSelect.current?.focus()
+                    try { locationSelect.current?.showPicker?.() } catch { /* The focused native select remains usable. */ }
+                  }}
+                  onPlanInChat={prepareStarter}
+                />
+              )}
               empty={
                 <StudioEmptyState
                   locale={locale}
                   workspaceName={workspaceName}
                   chips={initialLocationSlug === locationSlug ? chips : []}
                   draftText={draftText}
+                  hasEvidence={draft.evidence.length > 0 && !readOnly}
                   disabled={submitDisabled}
                   onStarter={prepareStarter}
                 />
@@ -1118,7 +1156,7 @@ function StudioReader({
             submitDisabled={submitDisabled}
             blockedNote={blockedNote}
             onClearBlocked={aiBlocked ? () => setAiBlocked(null) : undefined}
-            focusKey={focusKey}
+            focusKey={campaignOpen && !focusKey ? undefined : focusKey}
             dictationContext={JSON.stringify([workspaceId, locationSlug, activeId, newChatKey])}
           />
         </section>
