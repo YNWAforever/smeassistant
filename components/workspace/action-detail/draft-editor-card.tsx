@@ -17,7 +17,7 @@ import { effortLabel, formatDateTime, stateLabel, withLocation } from "@/lib/wor
 import { WithdrawReports } from "../copy-follow-up-card"
 import { campaignReviewCopy } from "./campaign-copy"
 import { originLabel } from "@/components/workspace/action-detail/helpers"
-import { guardrailText } from "@/lib/workspace/guardrail-text"
+import { guardrailText, ownerNotes } from "@/lib/workspace/guardrail-text"
 import { DraftInputs } from "@/components/workspace/action-detail/draft-inputs"
 import { editorStep } from "./owner-steps"
 import type { ActionEditor } from "@/components/workspace/action-detail/use-action-editor"
@@ -82,7 +82,7 @@ export function DraftEditorCard({ ed }: { ed: ActionEditor }) {
   </div>
   if (ed.campaignReview && selectedVersion) {
     const review = campaignReviewCopy[locale]
-    const warnings = [...guardrailFlags.map(flag => guardrailText(flag, locale)), ...selectedVersion.agentNotes]
+    const warnings = [...guardrailFlags.map(flag => guardrailText(flag, locale)), ...ownerNotes(selectedVersion.agentNotes, locale)]
     return <SectionCard className="draft-editor-card">
       <h2 className="text-lg font-semibold">{versionName}</h2>
       {offerCard}
@@ -126,7 +126,7 @@ export function DraftEditorCard({ ed }: { ed: ActionEditor }) {
           : <p><ShieldCheck /> {selectedVersion?.checked
               ? ac.editor.checkedClean
               : ac.editor.notAgentChecked}</p>}
-        {(selectedVersion?.agentNotes ?? []).map((note) => <p key={note} className="limitation-note"><AlertTriangle /> {note}</p>)}
+        {ownerNotes(selectedVersion?.agentNotes ?? [], locale).map((note) => <p key={note} className="limitation-note"><AlertTriangle /> {note}</p>)}
         <p className="limitation-note">{ac.editor.noInventedFacts}</p></div></details>
       {needsRunReconciliation && <div className="conflict-state" role="alert"><CircleAlert /><div><strong>{ac.editor.reconcileTitle}</strong><p>{ac.editor.reconcileBody}</p><Button variant="outline" onClick={() => window.location.reload()}>{ac.editor.reconcileReload}</Button></div></div>}
       {lastRunError && !needsRunReconciliation && <p className="limitation-note" role="alert"><CircleAlert /> {ac.editor.lastRunFailed}{runErrorLabel(locale, lastRunError)}</p>}

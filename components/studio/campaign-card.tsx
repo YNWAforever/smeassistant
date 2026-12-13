@@ -10,8 +10,7 @@ import type { PrototypeLocale } from "@/lib/copy"
 import { studioCampaignCopy } from "@/lib/copy-studio-campaign"
 import type { CampaignState, CampaignVersion } from "@/lib/studio/campaign-state"
 import { formatStudioCopy, studioText } from "@/lib/studio/copy"
-import { classifyGuardrailWarning } from "@/lib/workspace/version-meta"
-import { guardrailText } from "@/lib/workspace/guardrail-text"
+import { ownerNotes } from "@/lib/workspace/guardrail-text"
 import { withLocation } from "@/lib/workspace/format"
 import "./campaign.css"
 
@@ -48,10 +47,7 @@ function Wording({ version, locale }: { version: CampaignVersion; locale: Protot
       <p className="studio-message-text" dir="auto">{version.body}</p>
       {version.warnings.length > 0 && (
         <section className="studio-warnings" aria-label={studioText(locale).message.warnings}>
-          <ul>{version.warnings.map((text, index) => {
-            const flag = classifyGuardrailWarning(text)
-            return <li key={index} dir="auto">{flag ? guardrailText(flag, locale) : text}</li>
-          })}</ul>
+          <ul>{ownerNotes(version.warnings, locale).map(text => <li key={text} dir="auto">{text}</li>)}</ul>
         </section>
       )}
     </>
@@ -78,7 +74,8 @@ export function StudioCampaignCard({
   const newBrief = onNewBrief && <Button size="sm" variant="ghost" disabled={disabled} onClick={onNewBrief}>{t.newBrief}</Button>
   if (state.status !== "ready") {
     const check = state.status === "pending" || state.usagePending
-    const message = state.status === "changed" ? t.changedWork : state.status === "pending" ? t.pending :
+    const changed = state.inputHint === "offer_conflict" ? t.previousConflict : t.changedWork
+    const message = state.status === "changed" ? changed : state.status === "pending" ? t.pending :
       state.usagePending ? t.settling : state.inputHint ? t[state.inputHint] : state.status === "needs_input" ? t.needsInput : t.failed
     const retry = state.status === "failed" && !check && command && state.canGenerate !== false && state.retryable && onRetry
     return (

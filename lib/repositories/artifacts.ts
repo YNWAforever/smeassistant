@@ -416,6 +416,7 @@ export interface FinishActionRunInput extends RunAttribution {
  factsNeeded?: string[];
  error?: string;
  reason?: string;
+ offerIssue?: "offer_price_mismatch" | "offer_dates_missing" | "offer_prohibited_term";
  finishedAt: Date;
  /** The offer revision the run read (P4.1); bound onto the version by createOutputVersion. */
  offerRevision?: number;
@@ -638,8 +639,12 @@ export function actionRunRepository(transaction: RunTransaction = withTransactio
      }
     }
     const state=input.error?'failed':'succeeded';
+    // Only the server's category survives rejection. Never store the failed copy.
+    const storedOutput = input.error === 'offer_conflict' && input.offerIssue
+      ? { offer_issue: input.offerIssue }
+      : input.output ?? (factsNeeded.length ? { facts_needed: factsNeeded } : null);
     await client.query('UPDATE action_runs SET state=$2,output=$3,error=$4,input_tokens=$5,output_tokens=$6,cost_usd=$7,finished_at=$8 WHERE id=$1',
-     [row.id,state,JSON.stringify(input.output ?? (factsNeeded.length?{facts_needed:factsNeeded}:null)),input.error ?? null,input.usage.inputTokens,input.usage.outputTokens,input.costUsd,input.finishedAt]);
+     [row.id,state,JSON.stringify(storedOutput),input.error ?? null,input.usage.inputTokens,input.usage.outputTokens,input.costUsd,input.finishedAt]);
     await restoreRecordedUsage(client,row);
     if(!input.error) await client.query('UPDATE actions SET action_state=$2,updated_at=$3 WHERE id=$1',[row.action_id,factsNeeded.length?'needs_input':'in_progress',input.finishedAt]);
     // Provider warnings and missing-fact questions can quote the private brief.

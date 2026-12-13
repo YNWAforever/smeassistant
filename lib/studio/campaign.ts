@@ -46,8 +46,7 @@ export function selectCampaignOffers(source: CampaignSource, rows: Offer[]) {
   const offers: StudioCampaignOffer[] = here.slice(0, 8).map(row => ({
     id: row.id, title: row.title, details: row.details, terms: row.terms,
     revision: row.revision, validFrom: row.validFrom, validUntil: row.validUntil,
-    // zh-TW formats TWD as a bare "$". Keep the market visible in a multilingual workspace.
-    price: formatOfferPrice(row.priceAmount, row.currency, locale)?.replace(/^\$/, market === "tw" ? "NT$" : "HK$") ?? null,
+    price: formatOfferPrice(row.priceAmount, row.currency, locale),
   }));
   return { offers, offerCount: here.length, otherScopes: eligible.length > here.length };
 }

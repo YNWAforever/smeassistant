@@ -4,10 +4,11 @@ import {
   actionRunRepository,
   type ArtifactRepository,
   type ActionRunRepository,
+  type FinishActionRunInput,
 } from "@/lib/repositories/artifacts";
 import { assetRepository } from "@/lib/repositories/assets";
 import { offerRepository, type OfferRepository } from "@/lib/repositories/offers";
-import { conflictingOfferFacts, requestsOfferChange, type OfferEvidence } from "@/lib/agents/offer-checks";
+import { conflictingOfferFacts, offerPriceMismatch, requestsOfferChange, type OfferEvidence } from "@/lib/agents/offer-checks";
 import { CampaignReplay } from "@/lib/repositories/studio-campaign-run";
 import { CampaignError, parseCampaignCommand } from "@/lib/studio/campaign-command";
 import type { CampaignCommand } from "@/lib/studio/types";
@@ -618,6 +619,7 @@ async function executeActionRun(db: ArtifactRepository, input: RunAgentInput): P
   // Until a provider attempt starts, no model work has happened. The first
   // outcome (or thrown transport) replaces this with measured or unknown usage.
   let usage: LLMUsage = { inputTokens: 0, outputTokens: 0 };
+  let offerIssue: FinishActionRunInput["offerIssue"];
   let output: AgentOutput | null = null,
     reason: string | undefined,
     attempts = 0;
@@ -714,10 +716,15 @@ async function executeActionRun(db: ArtifactRepository, input: RunAgentInput): P
         ...output,
         warnings: [...output.warnings, ...agent.acceptance(ctx, output)],
       });
-      if (campaign && offerBlock && !output.facts_needed.length && (
-        output.warnings.some(code => ["offer_price_mismatch", "offer_dates_missing", "offer_prohibited_term"].includes(code)) ||
-        conflictingOfferFacts(`${output.title}\n${output.body}\n${output.alt_text ?? ""}`, offerBlock)
-      )) {
+      if (campaign && offerBlock && !output.facts_needed.length) {
+        const text = `${output.title}\n${output.body}\n${output.alt_text ?? ""}`;
+        // The exported body must stand alone, even if the title mentions the price.
+        if (offerPriceMismatch(output.body, offerBlock) || offerPriceMismatch(text, offerBlock) ||
+            output.warnings.includes("offer_price_mismatch")) offerIssue = "offer_price_mismatch";
+        else if (output.warnings.includes("offer_dates_missing") || conflictingOfferFacts(text, offerBlock)) offerIssue = "offer_dates_missing";
+        else if (output.warnings.includes("offer_prohibited_term")) offerIssue = "offer_prohibited_term";
+      }
+      if (offerIssue) {
         reason = "offer_conflict";
         output = null;
       } else if (unconfirmedDraftBusinessFacts(ctx, output).length || blockingReviewWarnings(ctx, output.warnings).length) {
@@ -753,6 +760,7 @@ async function executeActionRun(db: ArtifactRepository, input: RunAgentInput): P
     usage,
     costUsd: computeCostUsd(usage),
     output,
+    ...(offerIssue && { offerIssue }),
     ...(reason ? { error: reason === "offer_conflict" ? reason :
       runErrorLabel(locale, reason) === reason ? FRIENDLY_ERROR[locale] : runErrorLabel(locale, reason), reason } : {}),
     ...(offer ? { offerRevision: offer.revision } : {}),

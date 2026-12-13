@@ -1089,6 +1089,9 @@ describe("offer-backed promotion runs (spec §2.2)", () => {
         brief: campaign.brief, baseBody: "Authorized last edit", voice: "playful", refinement: campaign.refinement,
       } });
       expect(after).toContain("bookingInstruction");
+      expect(after).toContain("NT$");
+      expect(after).toContain("both four-digit years");
+      expect(after).toContain("owner-facing");
       for (const text of ["Authorized last edit", campaign.brief.goal, campaign.refinement]) expect(before + after).not.toContain(text);
       for (const text of ["Prior task claim", "Old evidence", "gbp.response_rate_pct", campaign.requestId, campaign.conversationId]) {
         expect(prompt).not.toContain(text);
@@ -1115,6 +1118,16 @@ describe("offer-backed promotion runs (spec §2.2)", () => {
       expect(result).toMatchObject({ state: "succeeded", versionId: "v-1" });
       expect(llm).toHaveBeenCalledOnce();
       expect(llm.mock.calls[0][0]).toContain(refinement);
+    });
+
+    it.each([
+      ["HK$99, 2026-10-05 to 2026-10-19.", "offer_price_mismatch"],
+      ["HK$1,280 today.", "offer_dates_missing"],
+      ["HK$1,280, 2026-10-05 to 2026-10-19 and 2026-11-01.", "offer_dates_missing"],
+      ["Cheapest HK$1,280, 2026-10-05 to 2026-10-19.", "offer_prohibited_term"],
+    ])("classifies the rejected offer without saving its text for %s", async (body, offerIssue) => {
+      expect(await submit({ llm: async () => promo(body) })).toMatchObject({ state: "failed", error: "offer_conflict" });
+      expect(finish.mock.calls[0][0]).toMatchObject({ output: null, offerIssue });
     });
 
     it("still blocks a provider price mismatch after a preservation request", async () => {

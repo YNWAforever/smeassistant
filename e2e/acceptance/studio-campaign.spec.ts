@@ -853,6 +853,44 @@ test.describe("Owner Studio guided promotion", () => {
     }
   });
 
+  test("TW · Primary · zh-TW · explain rejected dates, recover in the brief and show NT$ in review", async ({ page, environment }) => {
+    const merchant = await seedMerchant(environment, "tw", "campaign");
+    await signIn(page, environment, merchant);
+    const { data } = await confirmLunch(page, merchant, "tw");
+    const t = studioCampaignCopy["zh-TW"];
+    await page.goto(`/zh-TW/owner/${merchant.slug}/conversation?location=primary&new=1&ask=promote_offer`);
+    const brief = page.getByRole("region", { name: t.title });
+    await expect(brief).toContainText("NT$180", { timeout: 35_000 });
+    await waitForHydration(page);
+    await brief.getByRole("radio", { name: t.instagram }).check();
+    const voice = brief.getByRole("combobox", { name: t.voice });
+    if (await voice.count()) await voice.selectOption("warm");
+    await brief.getByLabel(t.goal).fill("邀請附近的上班族來吃午餐");
+    const prepare = brief.getByRole("button", { name: t.prepare });
+    try {
+      await setLunchOutput(environment.llm, "平日單人午餐 NT$180，限內用。");
+      const failed = waitForRun(page);
+      await prepare.click();
+      expect(await (await failed).json()).toMatchObject({ state: "failed", error: "offer_conflict" });
+      await expect(page.getByText(t.offer_dates_missing)).toBeVisible();
+      await page.reload();
+      await expect(page.getByText(t.offer_dates_missing)).toBeVisible();
+      await page.getByRole("button", { name: t.editBrief, exact: true }).click();
+      await expect(brief.getByLabel(t.goal)).toHaveValue("邀請附近的上班族來吃午餐");
+      const body = `平日單人午餐 NT$180。優惠期間 ${data.valid_from} 至 ${data.valid_until}，限內用，請至櫃檯訂位。`;
+      await setLunchOutput(environment.llm, body);
+      await brief.getByLabel(t.goal).fill("請保留完整起訖日期，邀請附近的上班族來吃午餐");
+      await prepare.click();
+      await page.getByRole("link", { name: "審核版本 1", exact: true }).click({ timeout: 35_000 });
+      const panel = page.getByRole("dialog");
+      await expect(panel.getByText("NT$180", { exact: true })).toBeVisible();
+      await expect(panel.getByRole("textbox", { name: "草稿" })).toHaveValue(body);
+      expectNoDelivery(environment, merchant);
+    } finally {
+      await setLunchOutput(environment.llm, null);
+    }
+  });
+
   for (const [market, locale, width] of [["hk", "en", 1440], ["tw", "zh-HK", 390], ["hk", "zh-TW", 390]] as const) {
     test(`editable offer from Today · owner · Primary · ${market.toUpperCase()} · ${locale} · 390 and 1440 px`, async ({ page, environment }, info) => {
       const merchant = await seedMerchant(environment, market, "campaign");

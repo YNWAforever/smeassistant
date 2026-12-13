@@ -24,7 +24,7 @@ type Row = {
   completed: boolean;
   stranded: boolean;
   needs_input: boolean;
-  input_hint: "brand_voice" | "offer_change_required" | "offer_conflict" | null;
+  input_hint: Extract<CampaignState, { usagePending: boolean }>["inputHint"] | null;
   facts_needed: unknown;
   live_reports: CampaignPosting[] | null;
   editable_command: unknown;
@@ -81,7 +81,14 @@ function toState(row: Row): CampaignState {
   if (row.state === "succeeded" && !row.needs_input) return { requestId: row.request_id, status: "unavailable" };
   // A failed attempt can outlive its base. Never invite the owner to re-run
   // yesterday's command against a teammate's new version.
-  if (command && command.baseVersionId !== row.latest_id) return changed();
+  if (command && command.baseVersionId !== row.latest_id) {
+    // Keep the original failure understandable after the owner has fixed it.
+    // Never offer to resubmit a stale command.
+    if (row.input_hint?.startsWith("offer_") && row.input_hint !== "offer_change_required") {
+      return { ...changed(), inputHint: "offer_conflict", canStartBrief: false };
+    }
+    return changed();
+  }
   const hint = row.input_hint ?? (row.needs_input && missingField(row.facts_needed));
   const retryable = canGenerate && !row.needs_input && !row.input_hint &&
     ["failed", "timed_out", "cancelled"].includes(row.state);
@@ -114,7 +121,9 @@ export async function readCampaignStates(
             COALESCE(r.started_at,r.created_at) <= now()-($6::double precision * interval '1 millisecond') AS stranded,
             jsonb_typeof(r.output->'facts_needed')='array' AND r.output->'facts_needed' <> '[]'::jsonb AS needs_input,
             r.output->'facts_needed' AS facts_needed,
-            CASE WHEN r.error='offer_conflict' THEN 'offer_conflict'
+            CASE WHEN r.error='offer_conflict' AND r.output->>'offer_issue' IN
+                      ('offer_price_mismatch','offer_dates_missing','offer_prohibited_term') THEN r.output->>'offer_issue'
+                 WHEN r.error='offer_conflict' THEN 'offer_conflict'
                  WHEN r.output ? 'body' THEN NULL
                  WHEN (r.output->'facts_needed') ? 'offer_change_required' THEN 'offer_change_required'
                  WHEN (r.output->'facts_needed') ? 'brand_voice' THEN 'brand_voice' END AS input_hint,

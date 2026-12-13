@@ -418,6 +418,15 @@ describe("Studio campaign review", () => {
         requestId="request" review={campaign()} /></>;
   }
 
+  it("translates saved technical notes in review", async () => {
+    const data = campaign({ ...original, agentNotes: ["No photo_alt_text was supplied, so no alt_text is included.", "Check opening days"] });
+    renderLive(<CampaignReview locale="en" workspaceSlug="shop" locationSlug="central" conversationId="chat"
+      requestId="request" review={data} />);
+    await screen.findByText("Check opening days");
+    expect(screen.queryByText(/alt_text/)).toBeNull();
+    expect(screen.getByText(/photo/i)).toBeVisible();
+  });
+
   it("traps focus, guards unsaved edits and returns to the originating chat and card", async () => {
     const confirm = vi.fn(() => false);
     vi.stubGlobal("confirm", confirm);

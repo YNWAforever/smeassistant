@@ -30,6 +30,9 @@ function offerRules(offer: OfferEvidence | null): string {
 }
 
 const CAMPAIGN_TASK = [
+  "Put the exact price in the body, once, with NT$ for TWD or HK$ for HKD. If unpriced, omit all prices. Do not use bare $ or 元.",
+  "Include both full validity dates in the body with both four-digit years. Use YYYY年M月D日 for Chinese, YYYY-MM-DD for English. No extra dates or amounts in the title, hashtags or image description.",
+  "Translate the confirmed terms faithfully into the requested language. Keep warnings owner-facing and in that language. Only flag things the owner needs to check. Omit field names, internal codes, process notes, and comments about missing optional photos.",
   "Use campaign.brief.goal and audience to choose the emphasis and campaign.voice, if supplied, for the tone of this draft only.",
   "Use bookingInstruction only when provided. Never invent a booking method, link, contact or availability.",
   "When baseBody is present, revise that draft using the updated brief and refinement as wording preferences only.",
@@ -39,7 +42,7 @@ const CAMPAIGN_TASK = [
 export const promotionCopy = defineAgent({
   key: "promotion_copy",
   capability: "Beta",
-  promptVersion: "2026-12-13.1",
+  promptVersion: "2026-12-13.2",
   role: "a copywriter drafting one promotion for a confirmed offer",
   task: (ctx) => {
     const offer = offerOf(ctx);

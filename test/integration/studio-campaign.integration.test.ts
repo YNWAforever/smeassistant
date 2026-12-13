@@ -674,6 +674,18 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     expect((await runtime.query("SELECT workspace_id FROM brand_profiles WHERE workspace_id=$1", [workspaceId])).rows).toEqual([]);
   });
 
+  it("recovers a specific offer issue without saving rejected text", async () => {
+    const { submit, llm, workspaceId, campaign, chat } = await scenario();
+    llm.mockResolvedValueOnce({ text: JSON.stringify({ title: "Lunch", body: "Rejected wording HK$199" }), usage: { inputTokens: 8, outputTokens: 2 } });
+    expect(await submit()).toMatchObject({ state: "failed", error: "offer_conflict" });
+    const [state] = await readCampaignStates({ workspaceId, locationId: null, conversationId: chat.id }, actorId, [campaign.requestId], runtime);
+    expect(state).toMatchObject({ status: "failed", inputHint: "offer_price_mismatch" });
+    expect(state).not.toHaveProperty("retryable");
+    const row = (await runtime.query("SELECT output FROM action_runs WHERE workspace_id=$1", [workspaceId])).rows[0];
+    expect(row.output).toEqual({ offer_issue: "offer_price_mismatch" });
+    expect((await runtime.query("SELECT id FROM output_versions WHERE workspace_id=$1", [workspaceId])).rows).toEqual([]);
+  });
+
   it("recovers unresolved facts without storing the question or warnings in activity", async () => {
     const { submit, llm, workspaceId } = await scenario();
     llm.mockResolvedValueOnce({ text: JSON.stringify({ facts_needed: ["Private booking detail"] }), usage: { inputTokens: 8, outputTokens: 2 } });

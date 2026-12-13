@@ -446,6 +446,7 @@ function matchesCampaign(row: unknown, requestId: string, conversationId: string
   }
   return typeof row.usagePending === "boolean" && (row.retryable === undefined || typeof row.retryable === "boolean") &&
     (row.inputHint === undefined || row.inputHint === "brand_voice" || row.inputHint === "offer_change_required" || row.inputHint === "offer_conflict" ||
+      row.inputHint === "offer_price_mismatch" || row.inputHint === "offer_dates_missing" || row.inputHint === "offer_prohibited_term" ||
       row.inputHint === "booking_method" || row.inputHint === "target_audience" || row.inputHint === "promotion_goal") &&
     (row.status === "failed" || row.status === "pending" || row.status === "needs_input" || row.status === "changed")
 }

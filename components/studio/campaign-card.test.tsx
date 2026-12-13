@@ -28,6 +28,28 @@ it("does not advertise generation on a completed action but keeps the authorized
   expect(screen.queryByRole("button", { name: "Edit brief" })).toBeNull()
 })
 
+it.each(["en", "zh-HK", "zh-TW"] as const)("translates stored technical warnings in %s", locale => {
+  const warnings = ["No photo_alt_text was supplied, so no alt_text is included.",
+    "The Google Business button type is not specified in the evidence; confirm it before publishing.",
+    "此稿依 refinement 省略店名，且未加入任何未確認的食材、過敏原、價格、日期、容量、政策或法律聲明。",
+    "本稿為純文字貼文，未提供或描述照片。", "Check dates", "too_many_hashtags"]
+  render(<StudioCampaignCard {...props} locale={locale} state={{ ...ready, version: { ...version, warnings } }} />)
+  expect(screen.getByText(version.body)).toBeVisible()
+  expect(screen.getByText("Check dates")).toBeVisible()
+  const notes = screen.getByRole("list")
+  expect(notes).not.toHaveTextContent(/alt_text|refinement|evidence|too_many_hashtags/i)
+  expect(notes).toHaveTextContent(locale === "en" ? /photo/i : /照片|相片/)
+  expect(notes).toHaveTextContent(locale === "en" ? /button/i : /按鈕|按鍵/)
+  expect(notes).toHaveTextContent(locale === "en" ? /shop name/i : /店名/)
+})
+
+it("explains older offer conflicts without inviting a blind retry", () => {
+  render(<StudioCampaignCard {...props} locale="zh-TW" state={{ ...work, status: "failed", usagePending: false, inputHint: "offer_conflict" }} />)
+  expect(screen.getByRole("status")).toHaveTextContent(/幣別.*日期.*編輯簡報/)
+  expect(screen.getByRole("button", { name: "編輯簡報" })).toBeEnabled()
+  expect(screen.queryByRole("button", { name: "重試" })).toBeNull()
+})
+
 it("keeps the exact draft and warnings distinct from its approved edit", () => {
   const latestEdit = { ...version, versionId: "edit", versionNo: 2, body: "Edited wording", approval: "approved", warnings: ["Check location"] }
   render(card({ ...ready, latestEdit }))

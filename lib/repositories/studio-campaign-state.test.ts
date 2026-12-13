@@ -16,6 +16,13 @@ async function state(row: Record<string, unknown>) {
   return result;
 }
 
+it("explains superseded conflicts without restoring the stale command", async () => {
+  const old = await state({ latest_id: "fixed", input_hint: "offer_dates_missing" });
+  expect(old).toMatchObject({ status: "changed", inputHint: "offer_conflict", canStartBrief: false });
+  expect(old).not.toHaveProperty("command");
+  expect(await state({ latest_id: "fixed", input_hint: "offer_conflict", editable_command: null })).not.toHaveProperty("inputHint");
+});
+
 it("only marks a settled failure with current inputs as retryable", async () => {
   expect(await state({})).toMatchObject({ status: "failed", retryable: true, command });
   for (const row of [{ usage_pending: true }, { state: "running", stranded: true }, { editable_command: null },
