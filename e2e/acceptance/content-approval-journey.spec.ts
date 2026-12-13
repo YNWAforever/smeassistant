@@ -80,7 +80,7 @@ test.beforeEach(async ({ environment, merchant, page }) => {
   deliveriesByTest.set(page, forbidden);
   page.context().on("request", request => {
     const path = new URL(request.url()).pathname;
-    if (request.method() !== "GET" && /\/(?:export|publish|schedule|applied)(?:\/|$)/.test(path)) forbidden.push(path);
+    if (request.method() !== "GET" && /\/(?:export|publish|publish-instagram|schedule|applied|copy-follow-up)(?:\/|$)/.test(path)) forbidden.push(path);
   });
   record("fixture-identity", {
     container: environment.db,

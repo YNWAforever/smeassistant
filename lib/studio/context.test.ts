@@ -186,6 +186,14 @@ function deps(overrides: Partial<StudioBriefingDeps> = {}): StudioBriefingDeps {
 const input = (overrides: Partial<Parameters<typeof buildStudioBriefing>[0]> = {}) => ({ membership, locale: "en" as const, deps: deps(), ...overrides });
 
 describe("buildStudioBriefing", () => {
+  it.each([{ locationSlug: "all" }, { locationId: null }])("keeps an explicit workspace-wide briefing off the primary shop for %o", async scope => {
+    const getHomeBrief = vi.fn(async () => homeBrief({ snapshot: null }));
+    const result = await buildStudioBriefing(input({ ...scope, deps: deps({ getHomeBrief }) }));
+    expect(result.briefing.location).toBeNull();
+    expect(result.contextSummary.locationName).toBeNull();
+    expect(getHomeBrief).toHaveBeenCalledWith(expect.anything(), "all");
+  });
+
   it("copies the score, coverage and observed time from the snapshot instead of recomputing them", async () => {
     const result = await buildStudioBriefing(input());
     expect(result.briefing.latestScan).toMatchObject({ score: 71.4, coverage: 0.78, observedAt: "2026-08-25T01:42:00Z", scoringVersion: "2026.08", factType: "Observed" });

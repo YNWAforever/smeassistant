@@ -67,6 +67,32 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("GET /api/studio/conversations", () => {
+  it("checks the mounted identity without reading conversations and denies stale creation", async () => {
+    const { HEAD, POST } = await import("./route");
+    const url = `https://app.test/api/studio/conversations?workspaceId=${WORKSPACE_ID}`;
+    const headers = { "x-sme-expected-actor": "user-2" };
+    const check = (id: string) => HEAD(new Request(url, { method: "HEAD", headers: { "x-sme-expected-actor": id } }));
+    expect((await check("user-1")).status).toBe(204);
+    expect((await check("user-2")).status).toBe(403);
+    const stale = await POST(new Request(url, { method: "POST", headers, body: JSON.stringify({ workspaceId: WORKSPACE_ID }) }));
+    expect(stale.status).toBe(403);
+    expect(mocks.listConversations).not.toHaveBeenCalled();
+    expect(mocks.createConversation).not.toHaveBeenCalled();
+  });
+
+  it("filters the entire rail for a scoped manager even without a location filter", async () => {
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", [LOCATION_ID]));
+    mocks.listConversations.mockResolvedValue([row, { ...row, location_id: null }, { ...row, location_id: "elsewhere" }]);
+    const res = await list(`workspaceId=${WORKSPACE_ID}`);
+    expect((await res.json()).conversations).toEqual([expect.objectContaining({ id: row.id, locationId: LOCATION_ID })]);
+  });
+
+  it("rejects workspace-wide creation by a scoped manager", async () => {
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", [LOCATION_ID]));
+    expect((await create({ workspaceId: WORKSPACE_ID })).status).toBe(404);
+    expect(mocks.createConversation).not.toHaveBeenCalled();
+  });
+
   it.each(["", "false", "TRUE", "1", " true"])("is absent with the flag %j: 404 before auth or SQL", async (value) => {
     vi.stubEnv("CONVERSATION_STUDIO_ENABLED", value);
     const res = await list(`workspaceId=${WORKSPACE_ID}`);

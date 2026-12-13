@@ -11,6 +11,7 @@ import { studioText } from "@/lib/studio/copy"
 import type { StudioArtifactPart } from "@/lib/studio/types"
 import { saveAssistantVersion } from "@/lib/workspace/client"
 
+import { useMutationActorArgs } from "./draft-session"
 import { studioErrorText } from "./studio-errors"
 
 type SaveState =
@@ -43,6 +44,7 @@ export function StudioArtifactCard({
   part: StudioArtifactPart
   canSave: boolean
 }) {
+  const actor = useMutationActorArgs()
   const t = studioText(locale)
   const [state, setState] = useState<SaveState>({ kind: "idle" })
 
@@ -65,7 +67,7 @@ export function StudioArtifactCard({
   async function saveVersion() {
     if (!part.draftRunId || state.kind === "saving" || state.kind === "saved") return
     setState({ kind: "saving" })
-    const result = await saveAssistantVersion(part.actionId, { assistant_run_id: part.draftRunId })
+    const result = await saveAssistantVersion(part.actionId, { assistant_run_id: part.draftRunId }, ...actor)
     if (!result.ok) {
       setState({ kind: "error", code: result.error })
       return

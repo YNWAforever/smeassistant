@@ -1,8 +1,11 @@
+import { matchesExpectedActor } from "@/lib/workspace/expected-actor";
 import { authorizeWorkspaceRequest, inLocationScope } from "@/lib/auth";
+import { canAccessStudioLocation } from "@/lib/studio/active-scope";
 import { AssistantAccessError } from "@/lib/assistant/errors";
 import { artifactRepository } from "@/lib/repositories/artifacts";
 import { conversationSearchRepository } from "@/lib/repositories/conversation-search";
 import { studioRepository } from "@/lib/repositories/studio";
+import { hasActiveCampaign } from "@/lib/repositories/studio-campaign-run";
 import { checkAiBudget, type AiBudgetDecision } from "@/lib/budgets/ai";
 import { authorizationOrUnavailable } from "@/lib/security/authorization-boundary";
 import { enforceRateLimit, rateLimitedResponse } from "@/lib/security/rate-limit";
@@ -128,6 +131,7 @@ async function handlePost(request: Request, params: Promise<{ conversationId: st
   const auth = await lifetime.work(() => authorizationOrUnavailable(() => authorizeWorkspaceRequest({ id: workspaceId })));
   if (!auth) return studioError("unavailable");
   if (!auth.ok) return authFailure(auth);
+  if (!matchesExpectedActor(request, auth.user.id)) return studioError("forbidden");
   const membership = auth.membership;
   if (locationId && !inLocationScope(membership, locationId)) return studioError("not_found");
 
@@ -146,15 +150,12 @@ async function handlePost(request: Request, params: Promise<{ conversationId: st
     console.error("[api/studio/messages] failed", { category: "conversation_read_failed" });
     return jsonStatus("unavailable");
   }
-  if (!conversation) return jsonStatus("not_found");
+  if (!conversation || conversation.id !== conversationId || conversation.workspace_id !== membership.workspaceId) return jsonStatus("not_found");
+  const effectiveLocationId = conversation.location_id;
+  if ((locationId !== undefined && locationId !== effectiveLocationId) ||
+      !canAccessStudioLocation(membership, effectiveLocationId)) return jsonStatus("not_found");
   if (conversation.status !== "active") return jsonStatus("archived");
   if (conversation.access_role === "viewer") return jsonStatus("forbidden");
-
-  const effectiveLocationId = locationId ?? conversation.location_id;
-  if (effectiveLocationId && !inLocationScope(membership, effectiveLocationId)) return jsonStatus("not_found");
-  // The conversation must belong to the workspace the caller was authorised
-  // for; the repository enforces that, and this restates it for the audit row.
-  if (conversation.workspace_id !== membership.workspaceId) return jsonStatus("not_found");
 
   // Attached workbench evidence (documents and approved search briefs) is
   // re-read here, in the same workspace/location scope as the conversation; the
@@ -239,6 +240,17 @@ async function handlePost(request: Request, params: Promise<{ conversationId: st
   let releasing: Promise<void> | undefined;
   const releaseOnce = (): Promise<void> => releasing ??= turnSession.release().catch(() => {});
   lifetime.onFinally(releaseOnce);
+  // Admission checks this same session lock before committing a campaign.
+  // Hold it across the reciprocal check so an ordinary turn cannot slip in.
+  try {
+    if (await lifetime.work(() => hasActiveCampaign(turnSession.executor, membership.workspaceId, conversationId))) {
+      await releaseOnce();
+      return jsonStatus("conversation_busy");
+    }
+  } catch {
+    await releaseOnce();
+    return jsonStatus("unavailable");
+  }
   repository = studioRepository(turnSession.executor, turnSession.transaction);
 
   // LISTEN before the headers go out: the client cancels only after it has

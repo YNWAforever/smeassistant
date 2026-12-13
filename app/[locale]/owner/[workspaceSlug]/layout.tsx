@@ -34,7 +34,7 @@ export default async function WorkspaceLayout({
   const urgentActions = await countUrgentActions(context.workspace.id);
   const workspace = { ...buildShellWorkspace(context, locale, { urgentActions }), ...(conversationHomeEnabled() && conversationStudioEnabled() ? { conversationEnabled: true } : {}) };
   return (
-    <WorkspacePageFrame locale={locale} workspace={workspace} demo={context.workspace.isDemo}>
+    <WorkspacePageFrame locale={locale} workspace={workspace} userId={membership.userId} demo={context.workspace.isDemo}>
       {children}
     </WorkspacePageFrame>
   );

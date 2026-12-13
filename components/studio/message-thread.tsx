@@ -52,6 +52,8 @@ export function StudioMessageThread({
   onRetry,
   canSaveVersions,
   empty,
+  brief,
+  campaignTurn,
 }: {
   locale: PrototypeLocale
   workspaceSlug: string
@@ -68,9 +70,12 @@ export function StudioMessageThread({
   onRetry: () => void
   canSaveVersions: boolean
   empty?: ReactNode
+  brief?: ReactNode
+  campaignTurn?: (message: StudioMessage) => { prompt: string; reply: ReactNode } | undefined
 }) {
   const t = studioText(locale)
   const thread = useRef<HTMLDivElement>(null)
+  const briefStart = useRef<HTMLDivElement>(null)
   const earlierHadFocus = useRef(false)
   const position = useRef<{
     conversation: string | null
@@ -128,7 +133,10 @@ export function StudioMessageThread({
     const heightBefore = node.scrollHeight
     // Sending from history keeps the reading position (acceptance contract);
     // the jump button below is the way back to the new turn.
-    if (!before || !sameConversation || (before.atBottom && !prepended)) {
+    if (briefStart.current && (!before || !sameConversation)) {
+      // Open at the offer on a phone, without focusing a field or opening the keyboard.
+      node.scrollTop = messages.length ? node.scrollTop + briefStart.current.getBoundingClientRect().top - node.getBoundingClientRect().top : 0
+    } else if (!before || !sameConversation || (before.atBottom && !prepended)) {
       node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight)
     } else if (before.anchor && node.contains(before.anchor)) {
       const top = node.getBoundingClientRect().top + node.clientTop
@@ -180,7 +188,7 @@ export function StudioMessageThread({
             </Button>
           </div>
         )}
-        {showEmpty && empty}
+        {showEmpty && !brief && empty}
         <ol className="studio-messages" aria-label={t.rail.listLabel}>
           {messages.map((message) => (
             <li key={message.id}>
@@ -190,6 +198,7 @@ export function StudioMessageThread({
                 locationSlug={locationSlug}
                 conversationId={conversationId}
                 message={message}
+                campaign={campaignTurn?.(message)}
                 canSaveVersions={canSaveVersions}
               />
             </li>
@@ -226,6 +235,7 @@ export function StudioMessageThread({
             </li>
           )}
         </ol>
+        {brief && <div ref={briefStart}>{brief}</div>}
         <div className="studio-thread-end" aria-hidden="true" />
       </div>
       {showJump && (

@@ -1,9 +1,11 @@
 import type { WorkspaceAgentKey, TemplateKey } from "@/lib/workspace/templates";
+import type { CampaignCommand } from "@/lib/studio/types";
 import type { ActionOverview } from "@/lib/workspace/overview";
 import type { Offer, OfferInput } from "@/lib/workspace/offers";
 import type { PackOverview } from "@/lib/workspace/packs-model";
 import type { OwnerCheckCommand, OwnerCheckRecord } from "@/lib/workspace/owner-review-check";
 import { isLocale, type Locale } from "@/lib/locale";
+import { EXPECTED_ACTOR } from "./expected-actor";
 import { LOCALE_HEADER } from "@/lib/funnel/locale-redirect";
 
 /**
@@ -15,6 +17,7 @@ import { LOCALE_HEADER } from "@/lib/funnel/locale-redirect";
  * per (version, mode) and remembers it in sessionStorage, so a retry after a
  * dropped response can never count a second delivery (guardrail 7).
  */
+export type MutationActor = { userId: string; revoke: () => void };
 export type ClientResult<T> = { ok: true; data: T } | { ok: false; status: number; error: string };
 
 export type RunActionResult = { runId: string; state: "succeeded" | "failed"; versionId?: string; versionNo?: number; factsNeeded?: string[]; error?: string; usagePending?: boolean };
@@ -77,11 +80,13 @@ function withPageLocale(headers: HeadersInit | undefined): Headers {
   return merged;
 }
 
-async function request<T>(url: string, init: RequestInit): Promise<ClientResult<T>> {
+async function request<T>(url: string, init: RequestInit, actor?: MutationActor): Promise<ClientResult<T>> {
   if (isOffline()) return { ok: false, status: 0, error: "offline" };
   let response: Response;
   try {
-    response = await fetch(url, { credentials: "same-origin", ...init, headers: withPageLocale(init.headers) });
+    const headers = withPageLocale(init.headers);
+    if (actor) headers.set(EXPECTED_ACTOR, actor.userId);
+    response = await fetch(url, { credentials: "same-origin", ...init, headers });
   } catch {
     return { ok: false, status: 0, error: "network" };
   }
@@ -93,29 +98,46 @@ async function request<T>(url: string, init: RequestInit): Promise<ClientResult<
   }
   if (!response.ok) {
     const error = body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string" ? (body as { error: string }).error : `http_${response.status}`;
+    if (response.status === 401 || (response.status === 403 && error === "actor_changed")) actor?.revoke();
     return { ok: false, status: response.status, error };
   }
   return { ok: true, data: body as T };
 }
 
-function post<T>(url: string, body: unknown): Promise<ClientResult<T>> {
-  return request<T>(url, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body ?? {}) });
+function post<T>(url: string, body: unknown, actor?: MutationActor): Promise<ClientResult<T>> {
+  return request<T>(url, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body ?? {}) }, actor);
 }
 
-export function recordCopyFollowUp(actionId: string, command: { versionId: string; decision: "pending" | "not_yet" | "later"; expectedRecordId?: string; locale: string }): Promise<ClientResult<{ id: string }>> {
-  return post(`/api/actions/${encodeURIComponent(actionId)}/copy-follow-up`, command);
+type FollowUpCommand = { versionId: string; locale: string } & (
+  | { decision: "pending"; mode?: ExportMode }
+  | { decision: "not_yet" | "later"; expectedRecordId: string }
+);
+
+export function recordCopyFollowUp(actionId: string, command: FollowUpCommand, actor?: MutationActor): Promise<ClientResult<{ id: string }>> {
+  const { versionId, decision, locale } = command;
+  return post(`/api/actions/${encodeURIComponent(actionId)}/copy-follow-up`, {
+    versionId, decision, locale,
+    ...(decision === "pending" ? { mode: command.mode } : { expectedRecordId: command.expectedRecordId }),
+  }, actor);
 }
 
 export function recordOwnerCheck(actionId: string, command: OwnerCheckCommand & { locale?: string }): Promise<ClientResult<{ record: OwnerCheckRecord; duplicate: boolean }>> {
   return post(`/api/actions/${encodeURIComponent(actionId)}/owner-check`, command);
 }
 
-export function runAction(actionId: string, body: { agentKey?: WorkspaceAgentKey; inputs?: Record<string, unknown> } = {}): Promise<ClientResult<RunActionResult>> {
-  return post(`/api/actions/${encodeURIComponent(actionId)}/run`, body);
+type StandardRunInput = { agentKey?: WorkspaceAgentKey; inputs?: Record<string, unknown> };
+export type CampaignRunResult = Omit<RunActionResult, "state"> & {
+  state: RunActionResult["state"] | "queued" | "running" | "timed_out" | "cancelled";
+  replayed?: boolean;
+};
+export function runAction(actionId: string, body: { campaign: CampaignCommand }, actor?: MutationActor): Promise<ClientResult<CampaignRunResult>>;
+export function runAction(actionId: string, body?: StandardRunInput, actor?: MutationActor): Promise<ClientResult<RunActionResult>>;
+export function runAction(actionId: string, body: StandardRunInput | { campaign: CampaignCommand } = {}, actor?: MutationActor): Promise<ClientResult<CampaignRunResult>> {
+  return post(`/api/actions/${encodeURIComponent(actionId)}/run`, body, actor);
 }
 
-export function saveVersion(actionId: string, body: { body: string; alt_text?: string; base_version_id?: string | null }): Promise<ClientResult<SaveVersionResult>> {
-  return post(`/api/actions/${encodeURIComponent(actionId)}/versions`, body);
+export function saveVersion(actionId: string, body: { body: string; alt_text?: string; base_version_id?: string | null }, actor?: MutationActor): Promise<ClientResult<SaveVersionResult>> {
+  return post(`/api/actions/${encodeURIComponent(actionId)}/versions`, body, actor);
 }
 
 /**
@@ -124,21 +146,21 @@ export function saveVersion(actionId: string, body: { body: string; alt_text?: s
  * is recorded as agent-authored and linked to the run that costs it. Sending
  * the text from here is what made a model's words read as a member's.
  */
-export function saveAssistantVersion(actionId: string, body: { assistant_run_id: string; base_version_id?: string | null }): Promise<ClientResult<SaveVersionResult>> {
-  return post(`/api/actions/${encodeURIComponent(actionId)}/versions`, body);
+export function saveAssistantVersion(actionId: string, body: { assistant_run_id: string; base_version_id?: string | null }, actor?: MutationActor): Promise<ClientResult<SaveVersionResult>> {
+  return post(`/api/actions/${encodeURIComponent(actionId)}/versions`, body, actor);
 }
 
-export function approveVersion(versionId: string, comment?: string): Promise<ClientResult<ApproveVersionResult>> {
-  return post(`/api/versions/${encodeURIComponent(versionId)}/approve`, comment ? { comment } : {});
+export function approveVersion(versionId: string, comment?: string, actor?: MutationActor): Promise<ClientResult<ApproveVersionResult>> {
+  return post(`/api/versions/${encodeURIComponent(versionId)}/approve`, comment ? { comment } : {}, actor);
 }
 
-export function decideVersion(versionId: string, decision: "changes_requested" | "rejected", comment?: string): Promise<ClientResult<DecideVersionResult>> {
+export function decideVersion(versionId: string, decision: "changes_requested" | "rejected", comment?: string, actor?: MutationActor): Promise<ClientResult<DecideVersionResult>> {
   const path = decision === "changes_requested" ? "request-changes" : "reject";
-  return post(`/api/versions/${encodeURIComponent(versionId)}/${path}`, comment ? { comment } : {});
+  return post(`/api/versions/${encodeURIComponent(versionId)}/${path}`, comment ? { comment } : {}, actor);
 }
 
-export function updateAction(actionId: string, patch: ActionPatch): Promise<ClientResult<UpdateActionResult>> {
-  return request(`/api/actions/${encodeURIComponent(actionId)}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(patch) });
+export function updateAction(actionId: string, patch: ActionPatch, actor?: MutationActor): Promise<ClientResult<UpdateActionResult>> {
+  return request(`/api/actions/${encodeURIComponent(actionId)}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(patch) }, actor);
 }
 
 export type MarkAppliedResult = { applicationId: string; alreadyRecorded?: boolean };
@@ -150,13 +172,13 @@ export type RetractAppliedResult = { retracted: number };
  * applied; it is omitted for a checklist action, which has no version. The route
  * rejects a version that is not approved with 409 `version_not_applicable`.
  */
-export function markApplied(actionId: string, body: { output_version_id?: string | null; note?: string } = {}): Promise<ClientResult<MarkAppliedResult>> {
-  return post(`/api/actions/${encodeURIComponent(actionId)}/applied`, body);
+export function markApplied(actionId: string, body: { output_version_id?: string | null; note?: string } = {}, actor?: MutationActor): Promise<ClientResult<MarkAppliedResult>> {
+  return post(`/api/actions/${encodeURIComponent(actionId)}/applied`, body, actor);
 }
 
 /** Withdraws the claim. The assertion row is stamped, never deleted, so the history survives. */
-export function retractApplied(actionId: string): Promise<ClientResult<RetractAppliedResult>> {
-  return request(`/api/actions/${encodeURIComponent(actionId)}/applied`, { method: "DELETE", headers: JSON_HEADERS });
+export function retractApplied(actionId: string, actor?: MutationActor): Promise<ClientResult<RetractAppliedResult>> {
+  return request(`/api/actions/${encodeURIComponent(actionId)}/applied`, { method: "DELETE", headers: JSON_HEADERS }, actor);
 }
 
 export function createObjectiveAction(body: { workspace_id: string; template_key: TemplateKey; location_id?: string | null; objective: string; inputs?: Record<string, unknown>; run?: boolean }): Promise<ClientResult<CreateObjectiveActionResult>> {
@@ -244,9 +266,21 @@ export function forgetIdempotencyKey(versionId: string, mode: ExportMode): void 
   if (store) store.removeItem(name);
 }
 
-export function exportVersion(versionId: string, mode: ExportMode): Promise<ClientResult<ExportVersionResult>> {
+export async function exportVersion(versionId: string, mode: ExportMode, actor?: MutationActor): Promise<ClientResult<ExportVersionResult>> {
   const idempotency_key = idempotencyKeyFor(versionId, mode);
-  return post(`/api/versions/${encodeURIComponent(versionId)}/export`, { mode, idempotency_key });
+  const result = await post<ExportVersionResult>(`/api/versions/${encodeURIComponent(versionId)}/export`, { mode, idempotency_key }, actor);
+  if (!result.ok) return result;
+  const receipt = result.data;
+  const usage = receipt?.usage;
+  // A truncated 200 may follow a committed charge. Keep the key, but never
+  // authorize a device operation or a reminder with an incomplete receipt.
+  if (typeof receipt?.deliveryId !== "string" || !receipt.deliveryId.trim() || typeof receipt.counted !== "boolean" ||
+      typeof usage?.period !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(usage.period) ||
+      !Number.isSafeInteger(usage.approved_deliveries) || usage.approved_deliveries < 0 ||
+      (usage.allowance !== null && (!Number.isSafeInteger(usage.allowance) || usage.allowance < 0))) {
+    return { ok: false, status: 200, error: "invalid_receipt" };
+  }
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -366,7 +400,10 @@ export type OfferResult = { offer: Offer };
 export type ConfirmOfferResult = { kind: "confirmed" | "already-confirmed"; revision: number };
 export type ArchiveOfferResult = { kind: "archived" | "already-archived"; cancelledActions: number };
 export type PromotionChannel = "instagram" | "google";
-export type CreatePromotionsResult = { actions: Array<{ channel: PromotionChannel; actionId: string; created: boolean }> };
+export type CreatePromotionsResult = { actions: Array<{
+  channel: PromotionChannel; actionId: string; created: boolean;
+  latestVersion?: { versionId: string; versionNo: number; offerRevision: number | null; body?: string };
+}> };
 export type UsageResult = { period: string; approved_deliveries: number; allowance: number | null; tier: string };
 
 export function createOffer(workspaceId: string, body: OfferInput): Promise<ClientResult<OfferResult>> {
@@ -387,8 +424,13 @@ export function archiveOffer(offerId: string): Promise<ClientResult<ArchiveOffer
 }
 
 /** One action per channel; a repeat or a double click returns the same ids with `created: false`. Calls no model. */
-export function createPromotions(offerId: string, channels?: PromotionChannel[]): Promise<ClientResult<CreatePromotionsResult>> {
-  return post(`/api/offers/${encodeURIComponent(offerId)}/promotions`, channels ? { channels } : {});
+export function createPromotions(
+  offerId: string, channels?: PromotionChannel[], scope?: Pick<CampaignCommand, "conversationId" | "expectedOfferRevision">,
+  actor?: MutationActor,
+): Promise<ClientResult<CreatePromotionsResult>> {
+  if (scope && channels?.length !== 1) return Promise.resolve({ ok: false, status: 400, error: "invalid_campaign" });
+  const payload = scope ? { channels, conversationId: scope.conversationId, expectedOfferRevision: scope.expectedOfferRevision } : { channels };
+  return post(`/api/offers/${encodeURIComponent(offerId)}/promotions`, payload, actor);
 }
 
 /** The same read the sidebar and the delivery card use, so the disclosure quotes the real allowance. */

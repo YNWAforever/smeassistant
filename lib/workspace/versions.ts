@@ -240,6 +240,8 @@ export interface ActionScope {
   actionId: string;
   workspaceId: string;
   locationId: string | null;
+  /** Derived from persisted campaign origins, never a client-supplied switch. */
+  campaign?: true;
 }
 
 export interface VersionScope extends ActionScope {

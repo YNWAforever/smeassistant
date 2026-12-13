@@ -2,6 +2,7 @@ import 'server-only';
 import type { Pool } from 'pg';
 import { getPool } from '../db/client';
 import { withTransaction } from '../db/transaction';
+import { lockCampaignVersion } from './campaign-access';
 import type { ApplicationRecord, ApplicationSource } from '../workspace/applications';
 
 export interface ApplicationInsert {
@@ -57,7 +58,8 @@ export interface ApplicationRepository {
   assertApplied(row: ApplicationInsert, nowIso: string): Promise<AssertOutcome>;
   /**
    * Stamps EVERY live (non-retracted) owner_asserted row for this action —
-   * not just the newest — and reopens the action. "I did not apply this"
+   * not just the newest — and reopens the action if its open slot is free.
+   * "I did not apply this"
    * must leave no standing owner claim; leaving an older live row would let
    * strongestBasis keep returning 'owner_asserted' after the owner withdrew
    * it, which is the exact overclaiming this table exists to prevent.
@@ -146,10 +148,18 @@ export function applicationRepository(client?: Pick<Pool, 'query'> & Partial<Pic
         // The route's early approval check can race another approval while
         // this transaction waits for the action lock. Revalidate the exact
         // immutable version under that lock before writing an assertion.
-        if (row.output_version_id && !(await conn.query(
-          "SELECT id FROM output_versions WHERE workspace_id=$1 AND action_id=$2 AND id=$3 AND approval_state='approved'",
+        const version = (await conn.query<{ campaign: boolean }>(
+          `SELECT meta ? 'campaign_run_id' AS campaign FROM output_versions
+           WHERE workspace_id=$1 AND action_id=$2 AND ($3::uuid IS NULL OR (id=$3 AND approval_state='approved'))
+           ORDER BY version_no DESC LIMIT 1`,
           [row.workspace_id, row.action_id, row.output_version_id],
-        )).rows[0]) return { ok: false, reason: 'version_not_applicable' };
+        )).rows[0];
+        // A checklist assertion remains valid for ordinary tasks. A campaign
+        // cannot be reported by omitting the exact approved version.
+        if (row.output_version_id && !version) return { ok: false, reason: 'version_not_applicable' };
+        if (version?.campaign && (!row.output_version_id || !await lockCampaignVersion(conn, {
+          workspaceId: row.workspace_id, actionId: row.action_id, versionId: row.output_version_id,
+        }, row.asserted_by))) return { ok: false, reason: 'version_not_applicable' };
         const inserted = await conn.query<{ id: string }>(
           `INSERT INTO action_applications(workspace_id, action_id, output_version_id, source, asserted_by, note, evidence)
            SELECT $1, $2, $3, $4, $5, $6, $7
@@ -216,6 +226,29 @@ export function applicationRepository(client?: Pick<Pool, 'query'> & Partial<Pic
     },
     async retract(workspaceId, actionId, actorId, nowIso) {
       return withTransaction(async (conn) => {
+        // Serialize with promotion creation, offer first. A separate statement
+        // below sees a successor that committed while this lock was waiting.
+        await conn.query(
+          `SELECT o.id FROM offers o JOIN actions a ON a.workspace_id=o.workspace_id AND a.offer_id=o.id
+           WHERE a.workspace_id=$1 AND a.id=$2 FOR UPDATE OF o`,
+          [workspaceId, actionId],
+        );
+        // Retraction is task-wide. Authorize every affected campaign origin
+        // before withdrawing any claim, serialized with reports and reminders.
+        // Approval may hold KEY SHARE on the action while it waits for the
+        // offer. We change no key, so serialize other writers without blocking it.
+        await conn.query('SELECT id FROM actions WHERE workspace_id=$1 AND id=$2 FOR NO KEY UPDATE', [workspaceId, actionId]);
+        // Separate the origin lookup so legacy tasks have no dependency on Studio tables.
+        const origins = await conn.query<{ id: string }>(
+          `SELECT DISTINCT v.id FROM action_applications p JOIN actions a ON a.workspace_id=p.workspace_id AND a.id=p.action_id
+           JOIN output_versions v ON v.workspace_id=a.workspace_id AND v.action_id=a.id AND v.id=p.output_version_id
+           WHERE p.workspace_id=$1 AND p.action_id=$2 AND p.source='owner_asserted' AND p.retracted_at IS NULL
+             AND v.meta ? 'campaign_run_id' ORDER BY v.id`,
+          [workspaceId, actionId],
+        );
+        for (const { id } of origins.rows) {
+          if (!await lockCampaignVersion(conn, { workspaceId, actionId, versionId: id }, actorId)) return { retracted: 0 };
+        }
         const stamped = await conn.query(
           `UPDATE action_applications SET retracted_at = $4, retracted_by = $3
            WHERE workspace_id = $1 AND action_id = $2 AND source = 'owner_asserted' AND retracted_at IS NULL
@@ -223,12 +256,16 @@ export function applicationRepository(client?: Pick<Pool, 'query'> & Partial<Pic
           [workspaceId, actionId, actorId, nowIso],
         );
         if (!stamped.rows.length) return { retracted: 0 };
-        // in_progress, not the action's prior state: it is valid in the CHECK,
-        // it is honest (engaged, not done), and re-deriving the original state
-        // would reimplement the derivation rules in a second place.
+        // Keep the withdrawal even when another open action owns the slot.
+        // Match the partial unique index and legacy mixed-case offer keys.
         await conn.query(
-          `UPDATE actions SET action_state = 'in_progress', completed_at = NULL, updated_at = $3
-           WHERE id = $2 AND workspace_id = $1`,
+          `UPDATE actions a SET action_state = 'in_progress', completed_at = NULL, updated_at = $3
+           WHERE a.id = $2 AND a.workspace_id = $1 AND NOT EXISTS (
+             SELECT 1 FROM actions other WHERE other.id <> a.id
+               AND other.action_state NOT IN ('completed','dismissed','cancelled','expired')
+               AND (other.dedupe_key = a.dedupe_key OR
+                 (a.offer_id IS NOT NULL AND other.offer_id = a.offer_id AND other.template_key = a.template_key))
+           )`,
           [workspaceId, actionId, nowIso],
         );
         return { retracted: stamped.rows.length };

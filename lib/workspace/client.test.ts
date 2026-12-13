@@ -5,14 +5,18 @@ import {
   approveVersion,
   confirmInstagramHandle,
   createObjectiveAction,
+  createPromotions,
   decideVersion,
   exportVersion,
   forgetIdempotencyKey,
   getOpenPack,
   idempotencyKeyFor,
   inviteMember,
+  markApplied,
+  retractApplied,
   mintIdempotencyKey,
   pageLocale,
+  recordCopyFollowUp,
   removeMember,
   rescanLocation,
   runAction,
@@ -49,6 +53,41 @@ afterEach(() => {
 });
 
 describe("mutation helpers", () => {
+  it("enrolls the device mode once and never overrides it on an answer", async () => {
+    const target = { versionId: "v3", locale: "en", mode: "export" as const };
+    fetchMock.mockResolvedValueOnce(reply(200, { id: "41" })).mockResolvedValueOnce(reply(200, { id: "42" }));
+    await recordCopyFollowUp("action", { ...target, decision: "pending" });
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({ ...target, decision: "pending" });
+    await recordCopyFollowUp("action", { ...target, decision: "later", expectedRecordId: "41" });
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({ versionId: "v3", locale: "en", decision: "later", expectedRecordId: "41" });
+  });
+  it("sends one selected promotion and keeps the brief inside the explicit run command", async () => {
+    const scope = { conversationId: "chat", expectedOfferRevision: 2 };
+    fetchMock.mockResolvedValueOnce(reply(201, { actions: [] })).mockResolvedValueOnce(reply(200, { runId: "run", state: "running", replayed: true }));
+    await createPromotions("offer", ["google"], scope);
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({ channels: ["google"], ...scope });
+    const campaign = { ...scope, requestId: "req", baseVersionId: null, offerId: "offer", channel: "google" as const, brief: { goal: "Lunch" } };
+    expect(await runAction("task", { campaign })).toMatchObject({ ok: true, data: { replayed: true, state: "running" } });
+    expect(lastCall().url).toBe("/api/actions/task/run");
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({ campaign });
+  });
+  it("pins edits, approval, delivery and task-wide reports to the mounted member outside the payload", async () => {
+    const actor = { userId: "member-1", revoke: vi.fn() };
+    fetchMock.mockImplementation(() => Promise.resolve(reply(403, { error: "actor_changed" })));
+    await saveVersion("task", { body: "Edited draft", base_version_id: "v1" }, actor);
+    await approveVersion("v1", undefined, actor);
+    await exportVersion("v1", "copy", actor);
+    await recordCopyFollowUp("task", { versionId: "v1", decision: "pending", locale: "en" }, actor);
+    await markApplied("task", { output_version_id: "v1" }, actor);
+    await retractApplied("task", actor);
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(new Headers(init.headers).get("x-sme-expected-actor")).toBe("member-1");
+      expect(String(init.body)).not.toContain("member-1");
+    }
+    expect(actor.revoke).toHaveBeenCalledTimes(6);
+  });
+
   it("posts a run and returns the parsed body", async () => {
     fetchMock.mockResolvedValue(reply(200, { runId: "r1", state: "succeeded", versionId: "v1", versionNo: 1 }));
     const result = await runAction("a1", { inputs: { text_only: true } });
@@ -136,6 +175,23 @@ describe("mutation helpers", () => {
 });
 
 describe("export idempotency key", () => {
+  it.each([
+    ["truncated JSON", "{"],
+    ["empty body", ""],
+    ["missing receipt", "{}"],
+    ["missing usage", JSON.stringify({ deliveryId: "d1", counted: true })],
+    ["wrong count type", JSON.stringify({ deliveryId: "d1", counted: true, usage: { period: "2026-09", approved_deliveries: "1", allowance: 3 } })],
+    ["negative allowance", JSON.stringify({ deliveryId: "d1", counted: true, usage: { period: "2026-09", approved_deliveries: 1, allowance: -1 } })],
+  ])("keeps the same operation key after an unreadable export success (%s)", async (_, body) => {
+    fetchMock.mockResolvedValueOnce(new Response(body, { status: 200 }));
+    expect(await exportVersion("v1", "copy")).toMatchObject({ ok: false, error: "invalid_receipt" });
+    const key = JSON.parse(String(lastCall().init.body)).idempotency_key;
+    const receipt = { deliveryId: "d1", counted: false, usage: { period: "2026-09", approved_deliveries: 1, allowance: null } };
+    fetchMock.mockResolvedValueOnce(reply(200, receipt));
+    expect(await exportVersion("v1", "copy")).toEqual({ ok: true, data: receipt });
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({ mode: "copy", idempotency_key: key });
+  });
+
   it("mints base64url keys of the contract length", () => {
     const key = mintIdempotencyKey();
     expect(key).toMatch(/^[A-Za-z0-9_-]{16,64}$/);

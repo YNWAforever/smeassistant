@@ -132,7 +132,22 @@ export type StudioCitationRef =
 
 export type StudioCitationPart = { kind: "citation"; refs: StudioCitationRef[] }
 
+export type CampaignBrief = { goal: string; audience?: string; bookingInstruction?: string }
+export type CampaignCommand = {
+  requestId: string
+  conversationId: string
+  offerId: string
+  expectedOfferRevision: number
+  channel: "instagram" | "google"
+  baseVersionId: string | null
+  brief: CampaignBrief
+  voice?: "warm" | "professional" | "playful" | "direct"
+  refinement?: string
+}
+export type StudioCampaignPart = { kind: "campaign"; actionId: string; runId: string; requestId: string }
+
 export type StudioMessagePart =
+  | StudioCampaignPart
   | StudioTextPart
   | StudioEvidencePart
   | StudioArtifactPart

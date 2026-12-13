@@ -1,4 +1,6 @@
-import { authorizeWorkspaceRequest, inLocationScope } from "@/lib/auth";
+import { matchesExpectedActor } from "@/lib/workspace/expected-actor";
+import { authorizeWorkspaceRequest } from "@/lib/auth";
+import { canAccessStudioLocation } from "@/lib/studio/active-scope";
 import { StudioLocationNotFoundError, studioRepository, toStudioConversation } from "@/lib/repositories/studio";
 import { authorizationOrUnavailable } from "@/lib/security/authorization-boundary";
 import { conversationStudioEnabled } from "@/lib/studio/flag";
@@ -25,6 +27,18 @@ function logFailure(category: string): void {
   console.error("[api/studio/conversations] failed", { category });
 }
 
+/** Revalidate a returning tab without fetching or disclosing either member's chats. */
+export async function HEAD(request: Request): Promise<Response> {
+  const empty = (status: number) => new Response(null, { status, headers: { "Cache-Control": "no-store" } });
+  if (!conversationStudioEnabled()) return empty(404);
+  const workspaceId = optionalUuid(new URL(request.url).searchParams.get("workspaceId"));
+  if (!workspaceId) return empty(400);
+  const auth = await authorizationOrUnavailable(() => authorizeWorkspaceRequest({ id: workspaceId }));
+  if (!auth) return empty(503);
+  if (!auth.ok) return empty(auth.status);
+  return empty(matchesExpectedActor(request, auth.user.id, true) ? 204 : 403);
+}
+
 export async function GET(request: Request): Promise<Response> {
   if (!conversationStudioEnabled()) return studioDisabledResponse();
 
@@ -36,7 +50,7 @@ export async function GET(request: Request): Promise<Response> {
   const auth = await authorizationOrUnavailable(() => authorizeWorkspaceRequest({ id: workspaceId }));
   if (!auth) return studioError("unavailable");
   if (!auth.ok) return authFailure(auth);
-  if (locationId && !inLocationScope(auth.membership, locationId)) return studioError("not_found");
+  if (locationId && !canAccessStudioLocation(auth.membership, locationId)) return studioError("not_found");
 
   try {
     const rows = await studioRepository().listConversations({
@@ -45,7 +59,10 @@ export async function GET(request: Request): Promise<Response> {
       locationId: locationId ?? null,
       limit: STUDIO_CONVERSATION_PAGE,
     });
-    return studioJson({ conversations: rows.map(toStudioConversation) });
+    const visible = rows.filter(row => row.workspace_id === auth.membership.workspaceId &&
+      canAccessStudioLocation(auth.membership, row.location_id) &&
+      (!locationId || row.location_id === null || row.location_id === locationId));
+    return studioJson({ conversations: visible.map(toStudioConversation) });
   } catch {
     logFailure("conversation_list_failed");
     return studioError("unavailable");
@@ -77,7 +94,8 @@ export async function POST(request: Request): Promise<Response> {
   const auth = await authorizationOrUnavailable(() => authorizeWorkspaceRequest({ id: workspaceId }));
   if (!auth) return studioError("unavailable");
   if (!auth.ok) return authFailure(auth);
-  if (locationId && !inLocationScope(auth.membership, locationId)) return studioError("not_found");
+  if (!matchesExpectedActor(request, auth.user.id)) return studioError("forbidden");
+  if (!canAccessStudioLocation(auth.membership, locationId ?? null)) return studioError("not_found");
 
   try {
     const row = await studioRepository().createConversation({

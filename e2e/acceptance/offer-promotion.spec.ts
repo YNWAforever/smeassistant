@@ -73,6 +73,10 @@ test("an offer becomes two drafts, one is approved and exported, and an edited o
   await why.getByRole("button", { name: "下載文字檔", exact: true }).click();
   expect((await download).suggestedFilename()).toMatch(/-v1\.md$/);
   await expect.poll(used).toBe("1");
+  // A regular task download counts once but cannot enroll the owner in the pilot.
+  expect(sql(environment.db, `SELECT count(*) FROM audit_events
+    WHERE workspace_id='${merchant.workspaceId}' AND event='action.copy_follow_up_recorded'`)).toBe("0");
+  expect(sql(environment.db, `SELECT count(*) FROM action_applications WHERE workspace_id='${merchant.workspaceId}'`)).toBe("0");
 
   // 4. Change the price to 1180 (back to a draft), then confirm it again.
   await page.goto(`/zh-HK/owner/${merchant.slug}/actions/new?mode=offer`);

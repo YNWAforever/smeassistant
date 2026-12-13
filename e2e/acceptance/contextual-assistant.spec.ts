@@ -1,4 +1,5 @@
-import { test, expect, signIn } from "../../test/e2e/fixtures";
+import { formatStudioCopy, studioText } from "../../lib/studio/copy";
+import { test, expect, signIn, waitForHydration } from "../../test/e2e/fixtures";
 import { sql } from "../../test/e2e/environment";
 
 /**
@@ -26,6 +27,30 @@ test("owner surfaces expose only allowlisted Kinnso links, never the old assista
   for (const key of ["write_ig", "reply_reviews", "plan_week"]) {
     await expect(page.locator(`.home-v2-ask a[href*="ask=${key}"]`)).toHaveCount(1);
   }
+
+  await waitForHydration(page);
+  const copy = studioText("en");
+  const week = copy.empty.starters.find(chip => chip.id === "starter_week")!;
+  const reply = copy.empty.starters.find(chip => chip.id === "starter_draft")!;
+  const editor = page.getByLabel(copy.composer.label);
+  await page.locator('.home-v2-ask a[href*="ask=plan_week"]').click();
+  await expect(editor).toHaveValue(week.message);
+  await expect(page).toHaveURL(/location=primary/);
+  await page.locator(".studio-starters").getByRole("button", { name: week.label, exact: true }).click();
+  await expect(editor).toHaveValue(week.message);
+  page.once("dialog", dialog => dialog.accept());
+  await page.reload();
+  await waitForHydration(page);
+  await expect(editor).toHaveValue(week.message);
+  await editor.fill("Keep my opening");
+  await page.getByRole("link", { name: copy.header.back }).click();
+  await page.locator('.home-v2-ask a[href*="ask=reply_reviews"]').click();
+  await expect(editor).toHaveValue("Keep my opening");
+  const append = formatStudioCopy(copy.empty.appendStarter, { label: reply.label });
+  await page.getByRole("button", { name: append, exact: true }).click();
+  await expect(editor).toHaveValue(`Keep my opening\n${reply.message}`);
+  expect(requested.filter(entry => entry.startsWith("POST /api/studio/"))).toEqual([]);
+  await editor.fill("");
 
   // The task page keeps the exact action context and the allowlisted ask key,
   // but no free-text field and no authority route.

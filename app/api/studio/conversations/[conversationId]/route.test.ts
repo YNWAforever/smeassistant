@@ -73,6 +73,21 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("GET /api/studio/conversations/[id]", () => {
+  it.each([null, "outside"])("refuses detail and edits outside a manager's current scope (%s)", async location_id => {
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", []));
+    mocks.getConversation.mockResolvedValue({ ...row, location_id });
+    expect((await detail(`workspaceId=${WORKSPACE_ID}`)).status).toBe(404);
+    expect((await patch({ workspaceId: WORKSPACE_ID, status: "archived" })).status).toBe(404);
+    expect(mocks.listMessages).not.toHaveBeenCalled();
+    expect(mocks.archiveConversation).not.toHaveBeenCalled();
+  });
+
+  it("will not rename an archived conversation", async () => {
+    mocks.getConversation.mockResolvedValue({ ...row, status: "archived" });
+    expect((await patch({ workspaceId: WORKSPACE_ID, title: "Changed" })).status).toBe(409);
+    expect(mocks.renameConversation).not.toHaveBeenCalled();
+  });
+
   it("is absent with the flag off, before auth or SQL", async () => {
     vi.stubEnv("CONVERSATION_STUDIO_ENABLED", "");
     const res = await detail(`workspaceId=${WORKSPACE_ID}`);

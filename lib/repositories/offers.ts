@@ -124,10 +124,10 @@ export function offerRepository(client?: Pick<Pool, "query">) {
       return rows[0] ? toOffer(rows[0]) : null;
     },
 
-    /** Used only on the transaction client in withLockedOffer. */
-    async lock(workspaceId: string, offerId: string): Promise<Offer | null> {
+    /** Readers pin the confirmed offer without conflicting with approval's FOR SHARE. */
+    async lock(workspaceId: string, offerId: string, mode: "update" | "share" = "update"): Promise<Offer | null> {
       const { rows } = await db().query<OfferRow>(
-        `SELECT ${columns("")} FROM offers WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, [workspaceId, offerId],
+        `SELECT ${columns("")} FROM offers WHERE workspace_id=$1 AND id=$2 FOR ${mode === "share" ? "SHARE" : "UPDATE"}`, [workspaceId, offerId],
       );
       return rows[0] ? toOffer(rows[0]) : null;
     },

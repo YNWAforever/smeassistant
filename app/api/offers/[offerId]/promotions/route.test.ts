@@ -1,12 +1,15 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { authorizeLike, LOCATION_ID, WORKSPACE_ID } from "@/app/api/actions/_shared/test-db";
+import { latestCampaignVersion } from "@/lib/repositories/studio-campaign";
+import { CampaignError } from "@/lib/studio/campaign-command";
 import type { Offer } from "@/lib/workspace/offers";
 
 const L2 = "33333333-3333-4333-8333-333333333333";
 const OFFER_ID = "abcdef12-5555-4555-8555-555555555555";
 
 const mocks = vi.hoisted(() => ({
+  campaignEnabled: vi.fn(),
   authorizeWorkspaceRequest: vi.fn(),
   enforceRateLimit: vi.fn(),
   recordNeonEvent: vi.fn(),
@@ -15,6 +18,9 @@ const mocks = vi.hoisted(() => ({
   offers: { scope: vi.fn(), get: vi.fn(), lockAccess: vi.fn() },
   actions: { createObjective: vi.fn() },
 }));
+
+vi.mock("@/lib/studio/flag", () => ({ studioCampaignEnabled: mocks.campaignEnabled }));
+vi.mock("@/lib/repositories/studio-campaign", { spy: true });
 
 vi.mock("@/lib/auth", async (original) => ({
   ...(await original<typeof import("@/lib/auth")>()),
@@ -61,10 +67,11 @@ function offer(overrides: Partial<Offer> = {}): Offer {
   };
 }
 
-const post = (body?: unknown, params = ctx) =>
+const post = (body?: unknown, params = ctx, expected: string | null = "user-1") =>
   import("./route").then(({ POST }) =>
     POST(
       new Request("https://app.test/api/offers/x/promotions", {
+        headers: expected ? { "x-sme-expected-actor": expected } : {},
         method: "POST",
         ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
       }),
@@ -76,7 +83,9 @@ let createdIds: Map<string, { id: string; created: boolean }>;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.client.query.mockReset();
   vi.stubEnv("OFFER_PROMOTIONS_ENABLED", "true");
+  mocks.campaignEnabled.mockReturnValue(true);
   mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("owner"));
   mocks.enforceRateLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 1 });
   mocks.offers.scope.mockResolvedValue({ offerId: OFFER_ID, workspaceId: WORKSPACE_ID, revision: 3, locationId: LOCATION_ID });
@@ -99,6 +108,94 @@ const rowFor = (templateKey: string) =>
   mocks.actions.createObjective.mock.calls.map((c) => c[0] as Record<string, unknown>).find((r) => r.template_key === templateKey)!;
 
 describe("POST /api/offers/[offerId]/promotions", () => {
+  const campaign = { channels: ["instagram"], expectedOfferRevision: 3, conversationId: L2 };
+  const chat = { created_by: "user-1", location_id: LOCATION_ID };
+
+  it.each([null, "other-user"])("rejects scoped promotion with missing or stale actor (%s)", async expected => {
+    mocks.client.query.mockResolvedValue({ rows: [chat] });
+    const response = await post(campaign, ctx, expected);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "actor_changed" });
+    expect(mocks.actions.createObjective).not.toHaveBeenCalled();
+  });
+
+  it("previews only the current offer revision in a scoped resume", async () => {
+    mocks.actions.createObjective.mockResolvedValueOnce({ id: "act-1", created: false });
+    mocks.client.query.mockResolvedValueOnce({ rows: [chat] }).mockResolvedValueOnce({
+      rows: [{ id: "v2", version_no: 2, meta: { offer_id: OFFER_ID, offer_revision: 3 }, body: "Current text" }],
+    });
+    expect(await (await post(campaign)).json()).toEqual({ actions: [{
+      channel: "instagram", actionId: "act-1", created: false,
+      latestVersion: { versionId: "v2", versionNo: 2, offerRevision: 3, body: "Current text" },
+    }] });
+    expect(latestCampaignVersion).toHaveBeenCalledExactlyOnceWith(mocks.client, offer(), "act-1", true, "user-1");
+  });
+
+  it("refuses to preview an existing campaign from a chat the requesting owner cannot edit", async () => {
+    mocks.actions.createObjective.mockResolvedValueOnce({ id: "act-1", created: false });
+    mocks.client.query.mockResolvedValueOnce({ rows: [chat] });
+    vi.mocked(latestCampaignVersion).mockRejectedValueOnce(new CampaignError("forbidden"));
+    const response = await post(campaign);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "forbidden" });
+    expect(mocks.recordNeonEvent).not.toHaveBeenCalled();
+    expect(latestCampaignVersion).toHaveBeenCalledWith(mocks.client, offer(), "act-1", true, "user-1");
+  });
+
+  it("one channel creates one action for the gated chat and reports existing work on reuse", async () => {
+    mocks.client.query.mockResolvedValueOnce({ rows: [chat] });
+    const response = await post(campaign);
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ actions: [{ channel: "instagram", actionId: "act-1", created: true }] });
+    expect(mocks.campaignEnabled).toHaveBeenCalledWith(WORKSPACE_ID);
+    expect(mocks.client.query).toHaveBeenCalledWith(expect.stringContaining("studio_conversations"), [WORKSPACE_ID, L2]);
+    expect(mocks.actions.createObjective).toHaveBeenCalledTimes(1);
+    mocks.client.query.mockResolvedValueOnce({ rows: [chat] }).mockResolvedValueOnce({
+      rows: [{ id: "v1", version_no: 1, meta: { offer_id: OFFER_ID, offer_revision: 2 } }],
+    });
+    expect(await (await post(campaign)).json()).toEqual({ actions: [{
+      channel: "instagram", actionId: "act-1", created: false, latestVersion: { versionId: "v1", versionNo: 1, offerRevision: 2 },
+    }] });
+  });
+
+  it.each([
+    { channels: undefined }, { channels: ["google", "instagram"] }, { channels: ["instagram", "instagram"] },
+    { expectedOfferRevision: undefined }, { expectedOfferRevision: 3.5 }, { conversationId: undefined },
+    { conversationId: "not-an-id" }, { price: 55 },
+  ])("rejects a partial, ambiguous or mixed campaign %j", async override => {
+    expect((await post({ ...campaign, ...override })).status).toBe(400);
+    expect(mocks.actions.createObjective).not.toHaveBeenCalled();
+  });
+
+  it("cannot submit a campaign against another chat’s scope", async () => {
+    mocks.client.query.mockResolvedValueOnce({ rows: [{ ...chat, location_id: null }] });
+    const response = await post(campaign);
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "conversation_unavailable" });
+    expect(mocks.actions.createObjective).not.toHaveBeenCalled();
+  });
+
+  it("rejects a viewer of a shared conversation and a scoped manager in an all-shop chat", async () => {
+    mocks.client.query.mockResolvedValueOnce({ rows: [{ ...chat, created_by: "other" }] }).mockResolvedValueOnce({ rows: [] });
+    expect((await post(campaign)).status).toBe(403);
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", [LOCATION_ID]));
+    mocks.offers.scope.mockResolvedValue({ offerId: OFFER_ID, workspaceId: WORKSPACE_ID, revision: 3, locationId: null });
+    mocks.offers.get.mockResolvedValue(offer({ locationId: null }));
+    mocks.offers.lockAccess.mockResolvedValue({ role: "manager", locationScope: [LOCATION_ID], market: "hk" });
+    expect((await post(campaign)).status).toBe(403);
+    expect(mocks.actions.createObjective).not.toHaveBeenCalled();
+  });
+
+  it("checks the pilot and compares the expected revision with the locked offer", async () => {
+    mocks.campaignEnabled.mockReturnValueOnce(false);
+    expect((await post(campaign)).status).toBe(404);
+    const response = await post({ ...campaign, expectedOfferRevision: 2 });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "offer_changed" });
+    expect(mocks.offers.get).toHaveBeenCalledOnce();
+    expect(mocks.actions.createObjective).not.toHaveBeenCalled();
+  });
+
   it("answers 404 before any lookup when the flag is off", async () => {
     vi.stubEnv("OFFER_PROMOTIONS_ENABLED", "1");
     expect((await post({})).status).toBe(404);
@@ -205,7 +302,7 @@ describe("POST /api/offers/[offerId]/promotions", () => {
     expect(stale.status).toBe(409);
     expect(await stale.json()).toEqual({ error: "offer_changed" });
     expect(query).toHaveBeenCalledTimes(1);
-    expect(query).toHaveBeenCalledWith(expect.stringMatching(/FOR UPDATE/), [WORKSPACE_ID, OFFER_ID, "offer-google-post"]);
+    expect(query).toHaveBeenCalledWith(expect.stringMatching(/FOR NO KEY UPDATE/), [WORKSPACE_ID, OFFER_ID, "offer-google-post"]);
     query.mockResolvedValueOnce({ rows: [prior] }).mockResolvedValueOnce({ rows: [] });
     const reused = await post({ channels: ["google"] });
     expect(await reused.json()).toEqual({ actions: [{ channel: "google", actionId: "legacy", created: false }] });

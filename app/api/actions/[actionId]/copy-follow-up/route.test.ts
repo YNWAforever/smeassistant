@@ -11,6 +11,13 @@ beforeEach(() => {
   mocked.record.mockResolvedValue({ ok: true, id: "41" });
 });
 describe("copy follow-up mutation", () => {
+  it("forwards the actual delivery mode only on a pending reminder", async () => {
+    expect((await post({ versionId, decision: "pending", mode: "export" })).status).toBe(200);
+    expect(mocked.record).toHaveBeenCalledWith(expect.objectContaining({ mode: "export", versionId }));
+    expect((await post({ versionId, decision: "pending", mode: "published" })).status).toBe(400);
+    expect((await post({ versionId, decision: "later", expectedRecordId: "41", mode: "export" })).status).toBe(400);
+    expect(mocked.record).toHaveBeenCalledTimes(1);
+  });
   it("uses the authorized action/workspace/actor, ignoring forged scope in the body", async () => {
     expect((await post({ versionId, decision: "pending", locale: "zh-HK", workspaceId: "foreign", actorId: "forged" })).status).toBe(200);
     expect(mocked.record).toHaveBeenCalledWith({ workspaceId: "workspace", actionId, versionId, actorId: "owner", locale: "zh-HK", decision: "pending" });

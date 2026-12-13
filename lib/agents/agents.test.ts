@@ -574,7 +574,7 @@ describe("promotion_copy (P4.1)", () => {
     expect(at).toBeGreaterThan(start);
     expect(at).toBeLessThan(end);
     expect(prompt).toContain('"offer"');
-    expect(prompt).toContain("promotion_copy@2026-10-01.1");
+    expect(prompt).toContain("promotion_copy@2026-12-13.2");
   });
 
   it("keeps instruction-shaped offer details inside the fence", () => {

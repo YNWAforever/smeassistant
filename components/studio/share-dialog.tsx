@@ -26,12 +26,14 @@ export function StudioShareDialog({
   workspaceId,
   conversationId,
   onClose,
+  onAccessLost,
   returnFocusRef,
 }: {
   locale: PrototypeLocale
   workspaceId: string
   conversationId: string
   onClose: () => void
+  onAccessLost?: () => void
   returnFocusRef?: RefObject<HTMLElement | null>
 }) {
   const t = studioText(locale)
@@ -45,6 +47,10 @@ export function StudioShareDialog({
   const [role, setRole] = useState<StudioConversationMemberRole>("editor")
 
   const dialogRef = useRef<HTMLElement>(null)
+  function handleFailure(status: number) {
+    if (dialogRef.current && [401, 403, 404].includes(status)) onAccessLost?.()
+    setFailed(true)
+  }
   const candidateRef = useRef<HTMLSelectElement>(null)
   const memberButtons = useRef(new Map<string, HTMLButtonElement>())
   const mutationFocus = useRef<{ trigger: HTMLButtonElement; kind: "add" | "remove"; index: number; accepted: boolean } | null>(null)
@@ -76,7 +82,7 @@ export function StudioShareDialog({
       setData(result.data)
       setFailed(false)
     } else {
-      setFailed(true)
+      handleFailure(result.status)
     }
     setLoading(false)
   }
@@ -90,6 +96,7 @@ export function StudioShareDialog({
           setData(result.data)
           setFailed(false)
         } else {
+          if ([401, 403, 404].includes(result.status)) onAccessLost?.()
           setFailed(true)
         }
         setLoading(false)
@@ -100,7 +107,7 @@ export function StudioShareDialog({
         setLoading(false)
       })
     return () => { active = false }
-  }, [workspaceId, conversationId])
+  }, [workspaceId, conversationId, onAccessLost])
 
   async function add(trigger: HTMLButtonElement): Promise<void> {
     if (!candidateId || busy) return
@@ -110,7 +117,7 @@ export function StudioShareDialog({
     try {
       const result = await addStudioConversationMember(workspaceId, conversationId, candidateId, role)
       if (!result.ok) {
-        setFailed(true)
+        handleFailure(result.status)
         return
       }
       if (focus) focus.accepted = true
@@ -130,7 +137,7 @@ export function StudioShareDialog({
     try {
       const result = await removeStudioConversationMember(workspaceId, conversationId, userId)
       if (!result.ok) {
-        setFailed(true)
+        handleFailure(result.status)
         return
       }
       if (focus) focus.accepted = true

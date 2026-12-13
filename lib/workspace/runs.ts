@@ -4,10 +4,14 @@ import {
   actionRunRepository,
   type ArtifactRepository,
   type ActionRunRepository,
+  type FinishActionRunInput,
 } from "@/lib/repositories/artifacts";
 import { assetRepository } from "@/lib/repositories/assets";
 import { offerRepository, type OfferRepository } from "@/lib/repositories/offers";
-import type { OfferEvidence } from "@/lib/agents/offer-checks";
+import { conflictingOfferFacts, offerPriceMismatch, requestsOfferChange, type OfferEvidence } from "@/lib/agents/offer-checks";
+import { CampaignReplay } from "@/lib/repositories/studio-campaign-run";
+import { CampaignError, parseCampaignCommand } from "@/lib/studio/campaign-command";
+import type { CampaignCommand } from "@/lib/studio/types";
 import { assetLocationScope, assetUsableByAction } from "@/lib/workspace/assets";
 import { inLocationScope, roleAtLeast, type Membership } from "@/lib/auth";
 import {
@@ -59,7 +63,8 @@ export interface RunAgentInput {
   actionId: string;
   actorId: string;
   membership: Membership;
-  persistence?: Pick<ActionRunRepository, 'queue'|'start'|'finish'>;
+  persistence?: Pick<ActionRunRepository, 'queue'|'start'|'finish'> & Partial<Pick<ActionRunRepository, 'prepareCampaign'>>;
+  campaign?: CampaignCommand;
   assets?: Pick<ReturnType<typeof assetRepository>, "get">;
   /** Offer reads for offer-* templates (P4.1); defaults to offerRepository(). */
   offers?: Pick<OfferRepository, "get">;
@@ -80,7 +85,8 @@ export interface RunAgentInput {
 
 export interface RunAgentResult {
   runId: string;
-  state: "succeeded" | "failed";
+  state: CampaignReplay["state"];
+  replayed?: boolean;
   versionId?: string;
   versionNo?: number;
   factsNeeded?: string[];
@@ -351,6 +357,24 @@ export async function runAgentForAction(
   db: ArtifactRepository,
   input: RunAgentInput,
 ): Promise<RunAgentResult> {
+  if (input.campaign === undefined) return executeActionRun(db, input);
+  if (input.inputs !== undefined || input.agentKey !== undefined) throw new CampaignError("invalid_campaign");
+  try {
+    return await executeActionRun(db, { ...input, campaign: parseCampaignCommand(input.campaign) });
+  } catch (error) {
+    // Either preflight or queue may see a committed request. Never restart it.
+    if (!(error instanceof CampaignReplay)) throw error;
+    return {
+      runId: error.runId, state: error.state, replayed: true,
+      ...(error.versionId && { versionId: error.versionId, versionNo: error.versionNo }),
+      ...(error.factsNeeded && { factsNeeded: error.factsNeeded }),
+      ...(error.failure && { error: error.failure }),
+      ...(error.usagePending && { usagePending: true }),
+    };
+  }
+}
+
+async function executeActionRun(db: ArtifactRepository, input: RunAgentInput): Promise<RunAgentResult> {
   const now = input.now ?? new Date(), locale = localeOf(input.locale);
   const deadline = Date.now() + AGENT_RUN_BUDGET_MS;
   const { row, snapshot } = await resolveActionRunContext(
@@ -373,14 +397,23 @@ export async function runAgentForAction(
   if (isOfferTemplate(template) && !offerPromotionsEnabled(input.featureEnv)) throw new RunError("agent_unavailable");
   const agentKey = resolveAgentKey(input.agentKey, template.agentKey),
     agent = AGENTS[agentKey];
-  // P3.5a: the AI spend budget, before any evidence read, run row or model
+  const persistence = input.persistence ?? actionRunRepository();
+  const { campaign } = input;
+  let prepared: Awaited<ReturnType<ActionRunRepository["prepareCampaign"]>> | undefined;
+  if (campaign) {
+    if (!isOfferTemplate(template) || agentKey !== "promotion_copy" || template.channel !== campaign.channel ||
+        row.offer_id !== campaign.offerId || !persistence.prepareCampaign) throw new CampaignError("forbidden");
+    prepared = await persistence.prepareCampaign({ actionId: row.id, actorId: input.actorId, command: campaign });
+  }
+  // P3.5a: the AI spend budget, before preparing the prompt, run row or model
   // call. A refusal leaves nothing behind, so no queued run can strand.
   const budget = await checkAiBudget(() => db.aiSpend24h(row.workspace_id), { entry: "ai_run" }, input.budgetEnv);
   if (!budget.allowed) throw new RunError(budget.scope === "ai_paused" ? "ai_paused"
     : budget.scope === "ai_usage_unknown" ? "provider_usage_pending" : "ai_budget_reached");
   const [workspace, brand, locations] = await Promise.all([
     db.assistantWorkspace(row.workspace_id),
-    db.assistantBrand(row.workspace_id,input.actorId),
+    // A missing Studio voice is a question, not permission to initialize a profile.
+    db.assistantBrand(row.workspace_id, campaign ? undefined : input.actorId),
     db.assistantLocations(row.workspace_id),
   ]);
   // P2.3 item 11: the FAQ + JSON-LD template asks for three owner_fact_*
@@ -405,7 +438,7 @@ export async function runAgentForAction(
   // Server-resolved brand facts (brand_voice, language, approved_claim -- P2.3
   // item 16) and any FAQ prefill fill in first; the owner's own stored
   // answers and anything submitted this run always take precedence over them.
-  let provided = {
+  let provided: Record<string, unknown> = campaign ? {} : {
     ...resolveBrandProvidedInputs({ voice: brand?.voice ?? "warm", languages: asStrings(brand?.languages), approvedClaims: asStrings(brand?.approved_claims) }),
     ...faqPrefill,
     ...asRecord(row.provided_inputs),
@@ -418,7 +451,7 @@ export async function runAgentForAction(
   // revision this run read, so approval answers offer_changed.
   const offerTemplate = isOfferTemplate(template);
   const assets = input.assets ?? assetRepository();
-  const offer = offerTemplate
+  const offer = prepared ? prepared.offer : offerTemplate
     ? await offerSatisfied(
         input.offers ?? offerRepository(),
         { workspace_id: row.workspace_id, location_id: row.location_id, offer_id: row.offer_id ?? null },
@@ -444,7 +477,7 @@ export async function runAgentForAction(
     market: workspace?.market?.toLowerCase() === "tw" ? "tw" : "hk",
     brand: {
       revisionId:brand?.current_revision_id ?? null,
-      voice: brand?.voice ?? "warm",
+      voice: brand?.voice ?? (campaign ? "(not supplied)" : "warm"),
       // An offer's claims and prohibited terms count for this run only (spec
       // §2.3), so the shared unconfirmed_claim / unexpected_link checks accept
       // the offer's own claims and the prohibited-term checks see its terms.
@@ -479,13 +512,17 @@ export async function runAgentForAction(
       },
     ),
     evidence: {
-      ...snapshotEvidence(snapshot),
+      ...(!campaign && snapshotEvidence(snapshot)),
       // Read by the faq_jsonld agent so its task text can pair each
       // owner_fact_N answer with the actual question it answers, instead of
       // asking the model to invent one to fit an unlabelled fact.
       ...(faqQuestions.length ? { faq_questions: faqQuestions.map((q) => ({ key: q.key, question: resolveText(q.question, locale) })) } : {}),
       ...(offerBlock ? { offer: offerBlock } : {}),
     },
+    ...(campaign && { campaign: {
+      brief: campaign.brief, voice: campaign.voice, refinement: campaign.refinement,
+      ...(prepared?.baseBody && { baseBody: prepared.baseBody }),
+    } }),
     providedInputs: provided,
     sampledReviews,
     ...(agentKey === "review_reply" ? {
@@ -523,12 +560,16 @@ export async function runAgentForAction(
   );
   if (offer) satisfied.add("offer_id");
   const blocking = gateBlockingInputs(template, provided, satisfied);
+  if (campaign && offerBlock) {
+    if (!campaign.voice && !brand?.voice?.trim()) blocking.push("brand_voice");
+    const preferences = [...Object.values(campaign.brief), campaign.refinement];
+    if (preferences.some(text => text && requestsOfferChange(text, offerBlock))) blocking.push("offer_change_required");
+  }
 
   if (!blocking.length && !(input.llmReady ?? (() => Boolean(input.llm || input.llmDetailed) || llmConfigured()))()) {
     throw new RunError("provider_unconfigured");
   }
 
-  const persistence = input.persistence ?? actionRunRepository();
   // F-14: a live run for this action ends the request here, before any model
   // call or second draft; the owner sees the first run's result on refresh.
   const runId = await persistence.queue({
@@ -538,7 +579,8 @@ export async function runAgentForAction(
     input: {
       agent_key: agentKey,
       provided_inputs: provided,
-      snapshot_id: snapshot?.id ?? null,
+      snapshot_id: campaign ? null : snapshot?.id ?? null,
+      ...(campaign && { campaign }),
       brand_revision_id:ctx.brand.revisionId ?? null,
       ...(ctx.draftGrounding ? { grounding_policy_version: DRAFT_GROUNDING_VERSION } : {}),
       prompt_version: agent.promptVersion,
@@ -570,12 +612,14 @@ export async function runAgentForAction(
       costUsd: 0,
       output: null,
       factsNeeded: blocking,
+      ...(offer && { offerRevision: offer.revision }),
       finishedAt: new Date(),
     });
   }
   // Until a provider attempt starts, no model work has happened. The first
   // outcome (or thrown transport) replaces this with measured or unknown usage.
   let usage: LLMUsage = { inputTokens: 0, outputTokens: 0 };
+  let offerIssue: FinishActionRunInput["offerIssue"];
   let output: AgentOutput | null = null,
     reason: string | undefined,
     attempts = 0;
@@ -672,7 +716,18 @@ export async function runAgentForAction(
         ...output,
         warnings: [...output.warnings, ...agent.acceptance(ctx, output)],
       });
-      if (unconfirmedDraftBusinessFacts(ctx, output).length || blockingReviewWarnings(ctx, output.warnings).length) {
+      if (campaign && offerBlock && !output.facts_needed.length) {
+        const text = `${output.title}\n${output.body}\n${output.alt_text ?? ""}`;
+        // The exported body must stand alone, even if the title mentions the price.
+        if (offerPriceMismatch(output.body, offerBlock) || offerPriceMismatch(text, offerBlock) ||
+            output.warnings.includes("offer_price_mismatch")) offerIssue = "offer_price_mismatch";
+        else if (output.warnings.includes("offer_dates_missing") || conflictingOfferFacts(text, offerBlock)) offerIssue = "offer_dates_missing";
+        else if (output.warnings.includes("offer_prohibited_term")) offerIssue = "offer_prohibited_term";
+      }
+      if (offerIssue) {
+        reason = "offer_conflict";
+        output = null;
+      } else if (unconfirmedDraftBusinessFacts(ctx, output).length || blockingReviewWarnings(ctx, output.warnings).length) {
         reason = "unconfirmed_business_fact";
         output = null;
       }
@@ -705,7 +760,9 @@ export async function runAgentForAction(
     usage,
     costUsd: computeCostUsd(usage),
     output,
-    ...(reason ? { error: runErrorLabel(locale, reason) === reason ? FRIENDLY_ERROR[locale] : runErrorLabel(locale, reason), reason } : {}),
+    ...(offerIssue && { offerIssue }),
+    ...(reason ? { error: reason === "offer_conflict" ? reason :
+      runErrorLabel(locale, reason) === reason ? FRIENDLY_ERROR[locale] : runErrorLabel(locale, reason), reason } : {}),
     ...(offer ? { offerRevision: offer.revision } : {}),
     finishedAt: new Date(),
   });

@@ -8,13 +8,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ actionI
   if (!auth.ok) return auth.response;
   const body = await readJson(req);
   if (!body || typeof body.versionId !== "string" || !UUID_RE.test(body.versionId) ||
-    !["pending", "not_yet", "later"].includes(String(body.decision)) ||
+    typeof body.decision !== "string" || !["pending", "not_yet", "later"].includes(body.decision) ||
+    (body.mode !== undefined && (body.decision !== "pending" || (body.mode !== "copy" && body.mode !== "export"))) ||
     body.decision !== "pending" && (typeof body.expectedRecordId !== "string" || !/^[1-9][0-9]{0,18}$/.test(body.expectedRecordId))) {
     return json({ error: "invalid_follow_up" }, 400);
   }
   try {
     const result = await copyFollowUpRepository().record({ workspaceId: auth.scope.workspaceId, actionId,
       versionId: body.versionId, actorId: auth.user.id, locale: localeFrom(req, body), decision: body.decision as CopyFollowUpDecision,
+      ...(body.mode === "export" || body.mode === "copy" ? { mode: body.mode } : {}),
       ...(typeof body.expectedRecordId === "string" ? { expectedRecordId: body.expectedRecordId } : {}) });
     return result.ok ? json({ id: result.id }) : json({ error: result.error }, 409);
   } catch {

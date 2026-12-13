@@ -21,6 +21,11 @@ describe("formatOfferPrice", () => {
     expect(formatOfferPrice(100, null, "en")).toBeNull();
   });
 
+  it.each(["en", "zh-HK", "zh-TW"] as const)("keeps both prefixes in %s", locale => {
+    expect(formatOfferPrice(180, "TWD", locale)).toBe("NT$180");
+    expect(formatOfferPrice(1280.5, "HKD", locale)).toBe("HK$1,280.50");
+  });
+
   it("marks TWD distinctly from HKD", () => {
     expect(formatOfferPrice(2800, "TWD", "en")).toBe("NT$2,800");
   });

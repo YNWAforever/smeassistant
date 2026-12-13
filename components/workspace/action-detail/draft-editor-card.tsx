@@ -13,9 +13,11 @@ import { t } from "@/lib/i18n"
 import { fill } from "@/lib/copy-ui"
 import { runErrorLabel } from "@/lib/assistant/draft-failure"
 import { formatOfferDate } from "@/lib/workspace/offer-format"
-import { effortLabel, formatDateTime, stateLabel } from "@/lib/workspace/format"
+import { effortLabel, formatDateTime, stateLabel, withLocation } from "@/lib/workspace/format"
+import { WithdrawReports } from "../copy-follow-up-card"
+import { campaignReviewCopy } from "./campaign-copy"
 import { originLabel } from "@/components/workspace/action-detail/helpers"
-import { guardrailText } from "@/lib/workspace/guardrail-text"
+import { guardrailText, ownerNotes } from "@/lib/workspace/guardrail-text"
 import { DraftInputs } from "@/components/workspace/action-detail/draft-inputs"
 import { editorStep } from "./owner-steps"
 import type { ActionEditor } from "@/components/workspace/action-detail/use-action-editor"
@@ -55,11 +57,7 @@ export function DraftEditorCard({ ed }: { ed: ActionEditor }) {
         </details>
       )}
   </>
-  return (
-    <SectionCard className="draft-editor-card">
-      <div className="section-card-heading"><div><h2>{checklistSteps ? checklistCopy.heading : step === 0 ? ac.ownerSteps.edit : step === 1 ? ac.ownerSteps.confirm : ac.ownerSteps.send}</h2></div><details><summary>{copy[locale].ownerFocus.panels.version}</summary><Badge variant="outline">{checklistSteps ? stateLabel(action.actionState, locale) : versionName}</Badge>{!checklistSteps && selectedVersion && <Badge variant="outline">{originLabel(selectedVersion.origin, locale)}</Badge>}</details></div>
-      {social && approvedAssets.length > 0 && <div className="asset-reference"><span><FileImage /></span><div><strong>{approvedAssets[0].filename}</strong><small>{fill(ac.editor.approvedAsset, { n: approvedAssets.length })}</small></div><Badge variant="outline">{ac.editor.approved}</Badge></div>}
-      {offer && (
+  const offerCard = offer && (
         <div className="brand-check-panel" data-testid="offer-card">
           <div className="brand-check-head">
             <Tag />
@@ -69,10 +67,40 @@ export function DraftEditorCard({ ed }: { ed: ActionEditor }) {
           <dl className="asset-meta">
             <div><dt>{offersCopy.meta.price}</dt><dd>{offer.priceText ?? offersCopy.meta.noPrice}</dd></div>
             <div><dt>{offersCopy.meta.valid}</dt><dd>{offersCopy.meta.range.replace("{from}", formatOfferDate(offer.validFrom, locale)).replace("{until}", formatOfferDate(offer.validUntil, locale))}</dd></div>
-            <div><dt>{offersCopy.meta.revision}</dt><dd>{offer.revision}</dd></div>
+            {offer.terms && <div><dt>{offersCopy.meta.terms}</dt><dd className="whitespace-pre-wrap">{offer.terms}</dd></div>}
+            {!ed.campaignReview && <div><dt>{offersCopy.meta.revision}</dt><dd>{offer.revision}</dd></div>}
           </dl>
+          {ed.campaignReview && ed.offersEnabled && <Link prefetch={false} href={withLocation(`${base}/actions/new?mode=offer`, location)}>{offersCopy.card.viewOffers}</Link>}
         </div>
-      )}
+  )
+  const editing = ed.campaignReview ? ed.editingVersionId === selectedVersion?.id : step === 0
+  const draft = <div className="field-stack">
+    <Label className={ed.campaignReview ? "sr-only" : undefined} htmlFor="draft-content">{social ? ac.editor.caption : ac.editor.draft}</Label>
+    <Textarea id="draft-content" value={content} onChange={(event) => setContent(event.target.value)}
+      readOnly={!editing} rows={social ? 8 : 7} disabled={editing && !canEdit} placeholder={selectedVersion ? undefined : ac.editor.placeholder} />
+    <div className="field-helper-row"><span>{content.length} {ac.editor.characters}</span><span>{selectedVersion ? formatDateTime(selectedVersion.created_at, locale, timezone) : ""}</span></div>
+  </div>
+  if (ed.campaignReview && selectedVersion) {
+    const review = campaignReviewCopy[locale]
+    const warnings = [...guardrailFlags.map(flag => guardrailText(flag, locale)), ...ownerNotes(selectedVersion.agentNotes, locale)]
+    return <SectionCard className="draft-editor-card">
+      <h2 className="text-lg font-semibold">{versionName}</h2>
+      {offerCard}
+      {ed.offerStale && <p className="limitation-note" role="alert">{offersCopy.stale[ed.offerStale]}</p>}
+      {ed.offerConflict && <p className="limitation-note" role="alert">{review.conflict}</p>}
+      {warnings.length > 0 && <ul className="evidence-list">{warnings.map((text, i) =>
+        <li key={i}><AlertTriangle aria-hidden="true" /><span>{text}</span></li>)}</ul>}
+      {draft}
+      {!editing && altText && <dl className="asset-meta"><div><dt>{ac.editor.altText}</dt><dd>{altText}</dd></div></dl>}
+      {conflict || !ed.isLatest ? <p role="alert">{conflict && !dirty ? ac.editor.conflictTitle : review.newer}</p> : saveFailed && <p role="alert">{ac.editor.saveFailed}</p>}
+      {pendingSelect && <p role="status">{t(locale, "editor.waitingForVersion")}</p>}
+    </SectionCard>
+  }
+  return (
+    <SectionCard className="draft-editor-card">
+      <div className="section-card-heading"><div><h2>{checklistSteps ? checklistCopy.heading : step === 0 ? ac.ownerSteps.edit : step === 1 ? ac.ownerSteps.confirm : ac.ownerSteps.send}</h2></div><details><summary>{copy[locale].ownerFocus.panels.version}</summary><Badge variant="outline">{checklistSteps ? stateLabel(action.actionState, locale) : versionName}</Badge>{!checklistSteps && selectedVersion && <Badge variant="outline">{originLabel(selectedVersion.origin, locale)}</Badge>}</details></div>
+      {social && approvedAssets.length > 0 && <div className="asset-reference"><span><FileImage /></span><div><strong>{approvedAssets[0].filename}</strong><small>{fill(ac.editor.approvedAsset, { n: approvedAssets.length })}</small></div><Badge variant="outline">{ac.editor.approved}</Badge></div>}
+      {offerCard}
       {!draftFirst && context}
       {checklistSteps && (
         <div className="brand-check-panel">
@@ -83,7 +111,7 @@ export function DraftEditorCard({ ed }: { ed: ActionEditor }) {
       )}
       {step === 0 && <DraftInputs ed={ed} />}
       {!checklistSteps && (<>
-      <div className="field-stack"><Label htmlFor="draft-content">{social ? ac.editor.caption : ac.editor.draft}</Label><Textarea id="draft-content" value={content} onChange={(event) => setContent(event.target.value)} readOnly={step !== 0} rows={social ? 8 : 7} disabled={step === 0 && !canEdit} placeholder={selectedVersion ? undefined : ac.editor.placeholder} /><div className="field-helper-row"><span>{content.length} {ac.editor.characters}</span><span>{selectedVersion ? formatDateTime(selectedVersion.created_at, locale, timezone) : ""}</span></div></div>
+      {draft}
       {draftFirst && context}
       {step !== 0 && altText && <details><summary>{copy[locale].ownerFocus.panels.altText}</summary><p>{ac.editor.altText}: {altText}</p></details>}
       {step === 0 && (social || altText) && <div className="field-stack"><Label htmlFor="alt-text">{ac.editor.altText}</Label><Textarea id="alt-text" value={altText} onChange={(event) => setAltText(event.target.value)} rows={3} disabled={!canEdit} /><small>{ac.editor.altTextNote}</small></div>}
@@ -98,7 +126,7 @@ export function DraftEditorCard({ ed }: { ed: ActionEditor }) {
           : <p><ShieldCheck /> {selectedVersion?.checked
               ? ac.editor.checkedClean
               : ac.editor.notAgentChecked}</p>}
-        {(selectedVersion?.agentNotes ?? []).map((note) => <p key={note} className="limitation-note"><AlertTriangle /> {note}</p>)}
+        {ownerNotes(selectedVersion?.agentNotes ?? [], locale).map((note) => <p key={note} className="limitation-note"><AlertTriangle /> {note}</p>)}
         <p className="limitation-note">{ac.editor.noInventedFacts}</p></div></details>
       {needsRunReconciliation && <div className="conflict-state" role="alert"><CircleAlert /><div><strong>{ac.editor.reconcileTitle}</strong><p>{ac.editor.reconcileBody}</p><Button variant="outline" onClick={() => window.location.reload()}>{ac.editor.reconcileReload}</Button></div></div>}
       {lastRunError && !needsRunReconciliation && <p className="limitation-note" role="alert"><CircleAlert /> {ac.editor.lastRunFailed}{runErrorLabel(locale, lastRunError)}</p>}
@@ -150,6 +178,8 @@ export function DraftEditorCard({ ed }: { ed: ActionEditor }) {
 
 function AppliedAssertion({ ed }: { ed: ActionEditor }) {
   const { canAssert, applied, appliedOn, locale, canEdit, retractApplied, markApplied, busy } = ed
+  const promotion = ed.action.templateKey === "offer-instagram-post" || ed.action.templateKey === "offer-google-post"
+  const undo = <>{busy === "applied" ? <LoaderCircle className="animate-spin" /> : <RefreshCw />} {t(locale, "applied.retract")}</>
   return <>
       {!canAssert ? null : applied ? (
         <div className="approved-state">
@@ -158,11 +188,13 @@ function AppliedAssertion({ ed }: { ed: ActionEditor }) {
             <strong>{t(locale, "applied.assertedOn", { date: appliedOn })}</strong>
             <span>{t(locale, "applied.retractHint")}</span>
           </div>
-          <Button variant="outline" size="sm" onClick={() => void retractApplied()} disabled={!canEdit}>{busy === "applied" ? <LoaderCircle className="animate-spin" /> : <RefreshCw />} {t(locale, "applied.retract")}</Button>
+          {promotion
+            ? <WithdrawReports locale={locale} disabled={!canEdit} onWithdraw={() => void retractApplied()}>{undo}</WithdrawReports>
+            : <Button variant="outline" size="sm" onClick={() => void retractApplied()} disabled={!canEdit}>{undo}</Button>}
         </div>
       ) : (
         <div className="draft-editor-actions">
-          <Button onClick={() => void markApplied()} disabled={!canEdit}>{busy === "applied" ? <LoaderCircle className="animate-spin" /> : <CheckCircle2 />} {locale === "zh-HK" ? "我做完" : t(locale, "applied.markButton")}</Button>
+          <Button onClick={() => void markApplied()} disabled={!ed.canMarkApplied}>{busy === "applied" ? <LoaderCircle className="animate-spin" /> : <CheckCircle2 />} {locale === "zh-HK" ? "我做完" : t(locale, "applied.markButton")}</Button>
           <p className="limitation-note">{t(locale, "applied.markHint")}</p>
         </div>
       )}

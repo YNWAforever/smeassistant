@@ -10,7 +10,7 @@ import { RoleNotice } from "@/components/states/role-notice"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { copy, homeReviewCopy } from "@/lib/copy"
-import { withLocation } from "@/lib/workspace/format"
+import { formatDateTime, withLocation } from "@/lib/workspace/format"
 import { EvidenceTab } from "@/components/workspace/action-detail/evidence-tab"
 import { OwnerSteps, editorStep } from "@/components/workspace/action-detail/owner-steps"
 import { WorkflowTab } from "@/components/workspace/action-detail/workflow-tab"
@@ -21,12 +21,22 @@ import { ApprovalPanel, ConfirmVersionDialog, VersionDetails } from "@/component
 import { HistoryTab } from "@/components/workspace/action-detail/history-tab"
 import { StickyApprovalBar } from "@/components/workspace/action-detail/sticky-approval-bar"
 import { useActionEditor } from "@/components/workspace/action-detail/use-action-editor"
+import { originLabel } from "@/components/workspace/action-detail/helpers"
 import type { ActionDetailClientProps } from "@/components/workspace/action-detail/types"
 
 export type { ActionDetailClientProps, OfferCardData } from "@/components/workspace/action-detail/types"
 export { ownerInputPatch } from "@/components/workspace/action-detail/helpers"
 
 export function ActionDetailClient(props: ActionDetailClientProps) {
+  // An unavailable campaign cannot retain a previously authorized editor.
+  // A new version from the server starts with its own text and decisions.
+  if (props.campaignReview) {
+    if (!props.inScope || props.role === "viewer" || !props.initialVersionId ||
+        !props.detail.versions.some(v => v.id === props.initialVersionId && v.action_id === props.detail.action.id)) {
+      return <p role="alert">{homeReviewCopy[props.locale].missingVersion}</p>
+    }
+    return <ActionDetailEditor key={`${props.workspaceId}:${props.detail.action.id}:${props.initialVersionId}`} {...props} />
+  }
   return <VersionBoundActionDetail key={`${props.workspaceId}:${props.detail.action.id}`} {...props} />
 }
 
@@ -71,6 +81,19 @@ function ActionDetailEditor(props: ActionDetailClientProps) {
     measurements, offersCopy, offersEnabled, offerStale, offline, provenance, role, router, runs, timezone, workflowLabel,
     workflowState
   } = ed
+  if (ed.campaignReview) return (
+    <div className="action-detail-page">
+      {offline && <p role="alert">{ac.offline.title}</p>}
+      <DraftEditorCard ed={ed} />
+      <details className="owner-disclosure">
+        <summary>{ac.tabs.history}</summary>
+        {ed.campaignHistory?.map(row => <p key={row.id}>
+          {ed.versionLabel(row.version_no)} · {originLabel(row.origin, locale)} · {approvalText(row.approval_state)} · {formatDateTime(row.created_at, locale, timezone)}
+        </p>)}
+      </details>
+      <ApprovalPanel ed={ed} />
+    </div>
+  )
   return (
     <div className="action-detail-page">
       <DetailHeader ed={ed} />

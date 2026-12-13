@@ -1,19 +1,23 @@
 import type { Metadata } from "next";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { StudioView } from "@/components/studio/studio-view";
+import { CampaignReview } from "@/components/studio/campaign-review";
+import { StudioReviewBoundary, StudioUnavailable } from "@/components/studio/draft-session";
+import { canAccessStudioLocation, resolveStudioScope } from "@/lib/studio/active-scope";
 import { studioRepository, toStudioConversation, toStudioMessage } from "@/lib/repositories/studio";
+import { readCampaignStates } from "@/lib/repositories/studio-campaign-state";
+import { loadStudioCampaignInputs } from "@/lib/studio/campaign-inputs";
 import { buildStudioBriefing, type StudioBriefingResult } from "@/lib/studio/context";
-import { ensureStudioStarter } from "@/lib/studio/chips";
-import { conversationStudioEnabled } from "@/lib/studio/flag";
+import { resolveStudioStarters, studioGoalId } from "@/lib/studio/chips";
+import { conversationStudioEnabled, studioCampaignEnabled } from "@/lib/studio/flag";
 import { studioText, formatStudioCopy } from "@/lib/studio/copy";
 import {
   STUDIO_CONVERSATION_PAGE,
   STUDIO_MESSAGE_PAGE,
+  type CampaignCommand,
   type StudioContextSummary,
-  type StudioConversation,
   type StudioMessage,
-  type StudioPromptChip,
 } from "@/lib/studio/types";
 import { loadOwnerPage, ownerPageMetadata, type OwnerPageProps } from "@/lib/workspace/page-context";
 import { conversationHomeEnabled } from "@/lib/workspace/conversation-flag";
@@ -30,11 +34,8 @@ export async function generateMetadata(props: OwnerPageProps): Promise<Metadata>
 /**
  * Kinnso, the single owner chat surface (canonical `/conversation`).
  *
- * Server component: it resolves the member (fail-closed), the `?location=`
- * scope, the caller's own conversation rail, the conversation named by
- * `?chat=` (or the most recent one, so reloading resumes the conversation) and
- * the authorised briefing. Everything the client needs for a first paint is
- * serialisable; all later turns go through `/api/studio/**`.
+ * Resolve the member and an explicit chat before choosing the rail or briefing.
+ * Only an unqualified visit can resume the most recent chat in this scope.
  *
  * The old `/conversation/studio` URL permanently redirects here. Local browser
  * notes live at `/conversation/notes` and are imported explicitly; they are
@@ -48,48 +49,62 @@ export default async function StudioPage(props: OwnerPageProps) {
   const workspaceId = page.ctx.workspace.id;
   const actorId = membership.userId;
 
-  const allLocations = page.ctx.locations.map((location) => ({ id: location.id, slug: location.slug, name: location.name }));
-  // A scoped manager only sees (and may only create in) locations their
-  // membership covers; the routes enforce the same rule server-side.
-  const locations = membership.role === "manager" && membership.locationScope
-    ? allLocations.filter((location) => membership.locationScope!.includes(location.id))
-    : allLocations;
-  // The `?location=` value may name a location outside the caller's scope
-  // (the workspace shell keeps the param); the Studio opens on the primary
-  // in-scope location instead of a select with no matching option.
-  const initialLocationSlug = page.locationSlug === "all"
-    ? "all"
-    : locations.some((location) => location.slug === page.locationSlug)
-      ? page.locationSlug
-      : locations[0]?.slug ?? "all";
-  const locationId = initialLocationSlug === "all" ? null : locations.find((location) => location.slug === initialLocationSlug)?.id ?? null;
-
+  const unavailable = <StudioUnavailable locale={locale} workspaceSlug={page.workspaceSlug} />;
+  if (workspaceId !== membership.workspaceId) return unavailable;
+  const raw = await props.searchParams;
+  const freshChat = page.query.new === "1";
+  const requestedChatId = freshChat ? undefined : page.query.chat?.toLowerCase();
+  if (raw?.review !== undefined && !requestedChatId) return unavailable;
+  if (!freshChat && (Array.isArray(raw?.chat) || (requestedChatId !== undefined && !UUID.test(requestedChatId)))) return unavailable;
   const repo = studioRepository();
-  const rows = await repo.listConversations({
-    workspaceId,
-    actorId,
-    // `undefined` lists every conversation the caller owns in the workspace;
-    // the repository itself adds workspace-wide rows to a location filter.
-    ...(locationId ? { locationId } : {}),
-    limit: STUDIO_CONVERSATION_PAGE,
-  });
-  const conversations: StudioConversation[] = rows.map(toStudioConversation);
+  const conversation = requestedChatId
+    ? await repo.getConversation({ workspaceId, actorId, conversationId: requestedChatId })
+    : null;
+  const locations = page.ctx.locations
+    .filter(location => canAccessStudioLocation(membership, location.id))
+    .map(({ id, slug, name }) => ({ id, slug, name }));
+  const defaultLocation = locations.find(location => location.slug === page.locationSlug) ?? locations[0];
+  const requestedLocationSlug = page.query.location ?? defaultLocation?.slug ?? "all";
+  const input = { membership, locations, requestedLocationSlug };
+  const requestedScope = resolveStudioScope({ ...input, requestedChatId, conversation });
+  if (!requestedScope) return unavailable;
 
-  // The briefing is rebuilt from authorised rows on every load. If the scoped
-  // location cannot be resolved (a manager outside that location's scope, or a
-  // location that disappeared) fall back to the primary scope and finally to
-  // the empty summary; the conversation surface must stay usable, and "no rows"
-  // is always more honest than a guessed one.
-  let briefing: StudioBriefingResult | null = null;
-  try {
-    briefing = await buildStudioBriefing({ membership, locale, locationSlug: page.locationSlug });
-  } catch {
-    try {
-      briefing = await buildStudioBriefing({ membership, locale });
-    } catch {
-      briefing = null;
+  const rows = await repo.listConversations({ workspaceId, actorId, locationId: requestedScope.locationId, limit: STUDIO_CONVERSATION_PAGE });
+  const visible = rows.filter(row => row.status === "active" &&
+    (requestedScope.locationId === null || row.location_id === null || row.location_id === requestedScope.locationId) &&
+    resolveStudioScope({ ...input, requestedChatId: row.id, conversation: row }));
+  // Only resume within the exact scope. Workspace-wide rows can still be
+  // selected explicitly from a branch, and vice versa from the all-shops rail.
+  const askKey = !conversation && !Array.isArray(raw?.ask) ? page.query.ask : undefined;
+  const requestedActionId = !conversation && !Array.isArray(raw?.action) && page.query.action && UUID.test(page.query.action)
+    ? page.query.action.toLowerCase() : null;
+  const resumeLatest = !conversation && !freshChat && !askKey && !requestedActionId;
+  let recent = resumeLatest ? visible.find(row => row.location_id === requestedScope.locationId) : undefined;
+  if (resumeLatest && !recent && rows.length === STUDIO_CONVERSATION_PAGE) {
+    // A full page of newer all-shop rows can push the latest branch chat off the rail.
+    const [older] = await repo.listConversations({
+      workspaceId, actorId, locationId: requestedScope.locationId, exactLocation: true, limit: 1,
+    });
+    if (older?.status === "active" && older.location_id === requestedScope.locationId) {
+      recent = older;
+      visible.push(older);
     }
   }
+  const active = conversation ?? recent;
+  // The default chat may be shared read-only even when a new chat here would be writable.
+  const scope = recent ? resolveStudioScope({ ...input, requestedChatId: recent.id, conversation: recent }) : requestedScope;
+  if (!scope) return unavailable;
+  const conversations = visible.map(toStudioConversation);
+  if (conversation) {
+    const index = conversations.findIndex(row => row.id === conversation.id);
+    if (index < 0) conversations.unshift(toStudioConversation(conversation));
+    else conversations[index] = toStudioConversation(conversation);
+  }
+
+  // A failed briefing must never retry against a different shop.
+  const briefing: StudioBriefingResult | null = await buildStudioBriefing({
+    membership, locale, locationSlug: scope.locationSlug,
+  }).catch(() => null);
   const text = studioText(locale);
   const contextSummary: StudioContextSummary = briefing?.contextSummary ?? {
     locationName: null,
@@ -104,43 +119,10 @@ export default async function StudioPage(props: OwnerPageProps) {
   // A workbench action can deep-link here as `?action=`. The id is only used to
   // find an action the briefing already authorises at this location; the new
   // conversation starts empty with a contextual starter, never with a prefilled
-  // answer. An unknown/stale id simply opens the normal most-recent view.
-  const requestedActionId = page.query.action && UUID.test(page.query.action) ? page.query.action : null;
+  // answer. An unknown action contributes no facts.
   const requestedAction = requestedActionId
     ? briefing?.briefing.openActions.find((action) => action.id === requestedActionId) ?? null
     : null;
-
-  // A contextual `?ask=` link starts a fresh conversation so its starter is
-  // visible instead of being buried in the most recent thread.
-  const askKey = page.query.ask;
-
-  // `?chat=` is honoured only for a conversation the caller actually owns. An
-  // unknown id is not an error page: the rail still works, so the Studio opens
-  // on the most recent conversation instead of a dead end. Archived rows are
-  // fetched so a bookmark keeps its history (read-only).
-  const freshChat = page.query.new === "1";
-  const requestedChat = !freshChat && page.query.chat && UUID.test(page.query.chat) ? page.query.chat : null;
-  let active = requestedChat ? conversations.find((conversation) => conversation.id === requestedChat) ?? null : null;
-  if (!active && requestedChat) {
-    const row = await repo.getConversation({ workspaceId, actorId, conversationId: requestedChat });
-    if (row) {
-      active = toStudioConversation(row);
-      conversations.unshift(active);
-    }
-  }
-  // An action deep link starts a fresh conversation so its contextual starter is
-  // visible; it must not silently continue an unrelated old thread.
-  if (!active && !freshChat && !requestedAction && !askKey && conversations.length > 0) {
-    active = conversations[0];
-    if (requestedChat) {
-      const query = new URLSearchParams();
-      for (const [key, value] of Object.entries(page.query)) {
-        if (value !== undefined) query.set(key, value);
-      }
-      query.set("chat", active.id);
-      redirect(`/${locale}/owner/${page.workspaceSlug}/conversation?${query}`);
-    }
-  }
 
   let messages: StudioMessage[] = [];
   let hasMore = false;
@@ -157,47 +139,54 @@ export default async function StudioPage(props: OwnerPageProps) {
     messages = (hasMore ? rows.slice(rows.length - STUDIO_MESSAGE_PAGE) : rows).map((row) => toStudioMessage(row, actorId));
   }
 
+  const eligible = scope.writable && studioCampaignEnabled(workspaceId);
+  const entry = freshChat && !Array.isArray(raw?.new) && askKey === "promote_offer";
+  let campaignResume: CampaignCommand | undefined;
+  if (eligible && active) {
+    // A marker alone cannot grant access to the one-time inputs. Check the
+    // latest visible run against the current conversation and task permissions.
+    const marker = messages.findLast(message => message.conversationId === active.id && message.role === "user" &&
+      message.parts.some(part => part.kind === "campaign"))?.parts.find(part => part.kind === "campaign");
+    if (marker) {
+      const [state] = await readCampaignStates(scope, actorId, [marker.requestId]).catch(() => {
+        console.error("[studio] campaign resume lookup failed", { category: "workspace_query_failed" });
+        return [];
+      });
+      if (state && state.status !== "unavailable" && state.runId === marker.runId && state.actionId === marker.actionId &&
+          state.command?.conversationId === active.id && state.command.requestId === marker.requestId) {
+        campaignResume = state.command;
+      }
+    }
+  }
+  const campaignInputs = eligible && (entry || campaignResume)
+    ? await loadStudioCampaignInputs({ membership, scope, locale, market: page.ctx.workspace.market, voice: briefing?.briefing.brand.voice })
+    : null;
+
   // Contextual owner links use an allowlisted `?ask=` key, never free text.
   const askCopy = askKey === "explain_priority"
     ? text.deepLink.explainPriority
     : askKey === "compare_priorities"
       ? text.deepLink.comparePriorities
-      : askKey === "revise_action"
+      : askKey === "revise_action" && requestedAction
         ? text.deepLink.reviseAction
         : null;
-  // Home's three suggestions use the same allowlist but reuse the briefing's
-  // model-backed starter copy, so a single click still starts a specific task.
-  const starterForAsk = askKey === "write_ig"
-    ? text.empty.starters.find((starter) => starter.id === "starter_ig")
-    : askKey === "reply_reviews"
-      ? text.empty.starters.find((starter) => starter.id === "starter_draft")
-      : askKey === "plan_week"
-        ? text.empty.starters.find((starter) => starter.id === "starter_priorities")
-        : undefined;
-  const resolvedAsk = askCopy ?? starterForAsk;
-  const askChip: StudioPromptChip | null = askKey && resolvedAsk
-    ? {
-        id: `ask:${askKey}`,
-        label: resolvedAsk.label,
-        message: formatStudioCopy(resolvedAsk.message, { title: requestedAction?.title ?? "" }),
-      }
-    : null;
-  const chips: StudioPromptChip[] = [
-    ...(askChip ? [askChip] : []),
-    ...(requestedAction
-      ? [{
-          id: `action:${requestedAction.id}`,
-          label: formatStudioCopy(text.empty.actionStarterLabel, { title: requestedAction.title }),
-          message: formatStudioCopy(text.empty.actionStarterMessage, { title: requestedAction.title }),
-        }]
-      : []),
-    ...(briefing?.promptChips ?? text.empty.starters.map((starter) => ({ id: starter.id, label: starter.label, message: starter.message }))),
-  ];
-  // The model-backed IG workflow starter must remain reachable even when the
-  // briefing replaces the generic starters with contextual chips.
-  const chipsWithIg = ensureStudioStarter(chips, text.empty.starters, "starter_ig");
+  const chips = resolveStudioStarters({
+    askKey,
+    defaults: text.empty.starters,
+    briefing: briefing?.promptChips,
+    question: askCopy && {
+      id: `ask:${askKey}`,
+      label: askCopy.label,
+      message: formatStudioCopy(askCopy.message, { title: requestedAction?.title ?? "" }),
+    },
+    action: requestedAction && {
+      id: `action:${requestedAction.id}`,
+      label: formatStudioCopy(text.empty.actionStarterLabel, { title: requestedAction.title }),
+      message: formatStudioCopy(text.empty.actionStarterMessage, { title: requestedAction.title }),
+    },
+  });
 
-  return (
+  const studio = (
     <StudioView
       locale={locale}
       workspaceId={workspaceId}
@@ -205,14 +194,40 @@ export default async function StudioPage(props: OwnerPageProps) {
       workspaceSlug={page.workspaceSlug}
       userId={membership.userId}
       role={membership.role}
-      locationSlug={initialLocationSlug}
+      locationSlug={scope.locationSlug}
+      allowWorkspaceWide={canAccessStudioLocation(membership, null)}
       locations={locations}
       conversations={conversations}
       activeConversationId={active?.id ?? null}
       initialMessages={messages}
       initialHasMore={hasMore}
       contextSummary={contextSummary}
-      chips={chipsWithIg}
+      chips={chips}
+      initialGoalId={studioGoalId(askKey)}
+      campaignInputs={campaignInputs}
+      campaignResume={campaignInputs ? campaignResume : undefined}
     />
   );
+
+  if (raw?.review === undefined || !conversation) return studio;
+  // Never resolve a review against a resumed chat, an action from the query,
+  // or the first value of an ambiguous version link.
+  const requestId = typeof raw.review === "string" && UUID.test(raw.review) ? raw.review.toLowerCase() : null;
+  const versionId = typeof raw.version === "string" && UUID.test(raw.version) ? raw.version.toLowerCase() : null;
+  let review = null;
+  if (eligible && requestId && versionId && raw.action === undefined && raw.actionId === undefined && raw.action_id === undefined) {
+    const { loadCampaignReview } = await import("@/lib/workspace/action-detail-props");
+    review = await loadCampaignReview({ ...page, locationSlug: scope.locationSlug }, {
+      conversationId: conversation.id, requestId, versionId,
+    }).catch(() => {
+      console.error("[studio] campaign review lookup failed", { category: "workspace_query_failed" });
+      return null;
+    });
+  }
+  return <StudioReviewBoundary key={`${workspaceId}:${actorId}:${conversation.id}`} locale={locale} workspaceSlug={page.workspaceSlug}>
+    {studio}
+    <CampaignReview key={requestId}
+      locale={locale} workspaceSlug={page.workspaceSlug} locationSlug={scope.locationSlug}
+      conversationId={conversation.id} requestId={requestId} review={review} />
+  </StudioReviewBoundary>;
 }

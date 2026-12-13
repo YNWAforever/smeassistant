@@ -3,12 +3,17 @@ import type { Pool } from "pg";
 import { copyFollowUpRepository } from "./copy-follow-up";
 const input = { workspaceId: "workspace", actionId: "action", versionId: "version-2", actorId: "owner", locale: "zh-HK", decision: "pending" as const };
 function fixture(eligible = true, previous?: { id: string; decision: string; can_answer?: boolean }) {
-  const query = vi.fn(async (sql: string) => ({ rows: sql.includes("SELECT a.location_id") ? eligible ? [{ location_id: "location" }] : [] : sql.includes("SELECT id::text") ? previous ? [previous] : [] : sql.includes("INSERT INTO audit_events") ? [{ id: "9" }] : [] }));
+  const query = vi.fn(async (sql: string) => ({ rows: sql.includes("SELECT a.location_id") ? eligible ? [{ location_id: "location", copied: true, downloaded: false }] : [] : sql.includes("SELECT id::text") ? previous ? [previous] : [] : sql.includes("INSERT INTO audit_events") ? [{ id: "9" }] : [] }));
   const release = vi.fn();
   const pool = { connect: vi.fn(async () => ({ query, release })) } as unknown as Pick<Pool, "connect">;
   return { repository: copyFollowUpRepository(pool), query, release };
 }
 describe("clipboard follow-up persistence", () => {
+  it("cannot enroll a download without an authorized pilot workspace", async () => {
+    const f = fixture();
+    expect(await f.repository.record({ ...input, mode: "export" })).toEqual({ ok: false, error: "version_not_applicable" });
+    expect(f.query.mock.calls.some(([sql]) => sql.includes("INSERT"))).toBe(false);
+  });
   it("records an exact-version pending reminder only behind an approved-copy gate, without application or usage writes", async () => {
     const f = fixture();
     expect(await f.repository.record(input)).toEqual({ ok: true, id: "9" });

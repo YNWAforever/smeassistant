@@ -1,4 +1,5 @@
 import { logPauseRefusal, pauseState } from "./budgets/pause";
+import { allowGoPreviewCall, goPreviewLimited } from "./budgets/preview-ai";
 import type { ProviderUsageObservation } from "./workspace/provider-usage";
 import type { ExecutionBudget } from "./jobs/execution-budget";
 
@@ -435,6 +436,9 @@ export async function llmCompleteDetailed(prompt: string, opts: LLMOptions = {})
     return { ok: false, code: "provider_unconfigured", retryable: false };
   }
 
+  if (goPreviewLimited() && !await allowGoPreviewCall(baseUrl, model, [{ content: prompt }], opts.maxTokens)) {
+    return { ok: false, code: "ai_paused", retryable: false };
+  }
   const request = (signal: AbortSignal) => fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
@@ -563,6 +567,9 @@ export async function llmChatDetailed(messages: LLMChatMessage[], opts: LLMOptio
     return { ok: false, code: "provider_unconfigured", retryable: false };
   }
 
+  if (goPreviewLimited() && !await allowGoPreviewCall(baseUrl, model, messages, opts.maxTokens)) {
+    return { ok: false, code: "ai_paused", retryable: false };
+  }
   const request = (signal: AbortSignal) => fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: chatHeaders(apiKey, usingOpenCodeBase, opts),
@@ -691,6 +698,9 @@ export async function llmChatStreamDetailed(
   if (!configured || !apiKey) {
     console.error("[llm] unavailable", { category: "provider_unconfigured" });
     return { ok: false, code: "provider_unconfigured", retryable: false, streamed: true };
+  }
+  if (goPreviewLimited() && !await allowGoPreviewCall(baseUrl, model, messages, opts.maxTokens)) {
+    return { ok: false, code: "ai_paused", retryable: false, streamed: true };
   }
 
   const timeoutMs = Math.min(opts.timeoutMs ?? 20_000, MAX_TIMEOUT_MS);

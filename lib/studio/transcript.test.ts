@@ -10,6 +10,18 @@ function message(overrides: Partial<StudioMessage>): StudioMessage {
 }
 
 describe("studioTranscriptMarkdown", () => {
+  it("transcripts do not expand revoked references", () => {
+    const markdown = studioTranscriptMarkdown({
+      locale: "en", conversation: CONVERSATION,
+      messages: [message({ content: "Private brief or stale body", parts: [
+        { kind: "campaign", actionId: "private-action", runId: "private-run", requestId: "private-request" },
+        { kind: "warning", code: "unknown", text: "Stale warning" },
+      ] })],
+    });
+    expect(markdown).toContain("## You\n\nPromotion draft");
+    expect(markdown).not.toMatch(/private|stale|campaign/i);
+  });
+
   it("renders readable turns, citations, artifacts and warnings without tool envelopes", () => {
     const markdown = studioTranscriptMarkdown({
       locale: "en",

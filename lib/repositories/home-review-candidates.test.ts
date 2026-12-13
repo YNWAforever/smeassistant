@@ -3,6 +3,17 @@ import type { Pool } from "pg";
 import { workspaceReadRepository } from "./workspace-read";
 import { OWNER_REVIEW_CHECK_EVENT } from "@/lib/workspace/owner-review-check";
 
+it("never queries the Studio tables on Today for a workspace outside the pilot", async () => {
+  const query = vi.fn().mockResolvedValue({ rows: [] });
+  const repository = workspaceReadRepository({ query } as unknown as Pick<Pool, "query">);
+  await repository.homeCopyFollowUp("outside", "location", null, "owner");
+  for (const [sql] of query.mock.calls) {
+    expect(sql).not.toContain("studio_conversations");
+    expect(sql).not.toContain("studio_conversation_members");
+  }
+  expect(query.mock.calls.at(-1)?.[1]).toHaveLength(4);
+});
+
 it("reads existing exact-version metadata with workspace/location boundaries before the final limit and no mutations", async () => {
   const query = vi.fn().mockResolvedValue({ rows: [] });
   const repository = workspaceReadRepository({ query } as unknown as Pick<Pool, "query">);

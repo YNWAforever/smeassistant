@@ -1,17 +1,42 @@
 import type { StudioPromptChip } from "./types";
 
-/**
- * The briefing can replace the generic starters with contextual prompt chips.
- * Some workflows (e.g. the IG planning starter) should remain available either
- * way, without duplicating a chip the briefing already supplied.
- */
-export function ensureStudioStarter(
-  chips: readonly StudioPromptChip[],
-  starters: readonly { id: string; label: string; message: string }[],
-  starterId: string,
-): StudioPromptChip[] {
-  const starter = starters.find((candidate) => candidate.id === starterId);
-  if (!starter) return [...chips];
-  if (chips.some((chip) => chip.id === starter.id)) return [...chips];
-  return [{ id: starter.id, label: starter.label, message: starter.message }, ...chips];
+export const STUDIO_STARTER_LIMIT = 3;
+
+const goals = new Map([
+  ["write_ig", "starter_ig"],
+  ["reply_reviews", "starter_draft"],
+  ["plan_week", "starter_week"],
+]);
+
+export function studioGoalId(askKey?: string) {
+  return goals.get(askKey ?? "");
+}
+
+export type StarterInput = {
+  defaults: readonly StudioPromptChip[];
+  briefing?: readonly StudioPromptChip[];
+  askKey?: string;
+  /** Explicitly authorized contextual question, e.g. an action revision. */
+  question?: StudioPromptChip | null;
+  action?: StudioPromptChip | null;
+};
+
+/** The same canonical id represents a goal whether it came from Today or the briefing. */
+export function resolveStudioStarters({ defaults, briefing, askKey, question, action }: StarterInput): StudioPromptChip[] {
+  const explicit = studioGoalId(askKey);
+  const context = briefing?.length ? briefing : defaults;
+  const result: StudioPromptChip[] = [];
+  for (const chip of [
+    defaults.find(item => item.id === explicit) ?? question,
+    action,
+    context.find(item => item.id === "starter_ig") ?? defaults.find(item => item.id === "starter_ig"),
+    ...context,
+  ]) {
+    if (!chip) continue;
+    const id = studioGoalId(chip.id.replace(/^ask:/, "")) ?? chip.id;
+    if (result.some(item => item.id === id || item.label === chip.label)) continue;
+    result.push(id === chip.id ? chip : { ...chip, id });
+    if (result.length === STUDIO_STARTER_LIMIT) break;
+  }
+  return result;
 }

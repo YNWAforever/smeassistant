@@ -5,7 +5,8 @@ import { getPool } from '../db/client';
 import { withTransaction } from '../db/transaction';
 import type { AgentOutput } from '../agents';
 import type { LLMUsage } from '../llm';
-import type { Json } from './workflow';
+import type { Json, WorkflowRepository } from './workflow';
+import { lockCampaignVersion } from './campaign-access';
 import { workflowRepository, type CreateOutputVersionInput } from './workflow';
 import { workspaceReadRepository, SNAPSHOT_COLUMNS, DIFF_COLUMNS } from './workspace-read';
 import { rowToSnapshot, type ScanSnapshotRow, type ScanDiffRow } from '../workspace/snapshots';
@@ -13,6 +14,8 @@ import type { ActionState } from '../domain';
 import type { ActionScope, VersionScope } from '../workspace/versions';
 import { bindOfferMeta } from '../workspace/offer-binding';
 import { RUN_STALE_AFTER_MS } from '../workspace/run-stale';
+import { CampaignError, parseCampaignCommand } from '../studio/campaign-command';
+import { admitCampaign, appendCampaignMarker, CampaignReplay, checkCampaignFinish, prepareCampaign, type RunTarget } from './studio-campaign-run';
 import { beginProviderUsage, providerUsageFromInput, settleProviderUsage, type ProviderUsageObservation, type ProviderUsageRecord } from '../workspace/provider-usage';
 
 type Executor = Pick<Pool | PoolClient, 'query'>;
@@ -101,29 +104,51 @@ export interface AssistantDraftRow {
 /**
  * Artifact persistence uses the original atomic SQL operations. A supplied
  * transaction client is used for every scope check and workflow call.
- * Membership authority remains the caller's responsibility; these checks reject
- * inconsistent persisted parent/child references before returning scope or writing.
+ * Routes authorize task access. Campaign mutations also pin current chat and
+ * workspace access for the version's persisted origin before writing.
  */
 export function artifactRepository(client?: Executor) {
  const db = () => client ?? getPool();
  async function actionScope(actionId: string): Promise<ActionScope | null> {
   return operation(async () => {
-   const row=(await db().query<{id:string;workspace_id:string;location_id:string|null}>(`SELECT a.id,a.workspace_id,a.location_id FROM actions a
-    WHERE a.id=$1 AND ${ACTION_SCOPE_PREDICATE}`,[actionId])).rows[0];
-   return row ? {actionId:row.id,workspaceId:row.workspace_id,locationId:row.location_id} : null;
+   const row=(await db().query<{id:string;workspace_id:string;location_id:string|null;campaign:boolean}>(
+    `SELECT a.id,a.workspace_id,a.location_id,
+      EXISTS (SELECT 1 FROM output_versions v WHERE v.action_id=a.id AND v.workspace_id=a.workspace_id
+        AND v.meta ? 'campaign_run_id') AS campaign
+     FROM actions a WHERE a.id=$1 AND ${ACTION_SCOPE_PREDICATE}`,[actionId])).rows[0];
+   return row ? {actionId:row.id,workspaceId:row.workspace_id,locationId:row.location_id,...(row.campaign && {campaign:true as const})} : null;
   });
  }
  async function versionScope(versionId: string): Promise<VersionScope | null> {
   return operation(async () => {
-   const row=(await db().query<{id:string;action_id:string;workspace_id:string;location_id:string|null}>(`SELECT v.id,v.action_id,a.workspace_id,a.location_id FROM output_versions v
+   const row=(await db().query<{id:string;action_id:string;workspace_id:string;location_id:string|null;campaign:boolean}>(`SELECT v.id,v.action_id,a.workspace_id,a.location_id,v.meta ? 'campaign_run_id' AS campaign FROM output_versions v
     JOIN actions a ON a.id=v.action_id AND a.workspace_id=v.workspace_id
     WHERE v.id=$1 AND ${ACTION_SCOPE_PREDICATE}
     AND (v.action_run_id IS NULL OR EXISTS(SELECT 1 FROM action_runs r WHERE r.id=v.action_run_id AND r.action_id=a.id AND r.workspace_id=a.workspace_id))`,[versionId])).rows[0];
-   return row ? {versionId:row.id,actionId:row.action_id,workspaceId:row.workspace_id,locationId:row.location_id} : null;
+   return row ? {versionId:row.id,actionId:row.action_id,workspaceId:row.workspace_id,locationId:row.location_id,...(row.campaign && {campaign:true as const})} : null;
   });
  }
- async function requireVersion(versionId: string) {
-  if (!await versionScope(versionId)) throw new Error('version_not_found');
+ async function writeVersion<T>(scope: VersionScope | null, actor: string | null, write: (repo: WorkflowRepository, tx: Executor) => Promise<T>) {
+  if (!scope) throw new Error('version_not_found');
+  const executor = db();
+  if (!scope.campaign) return write(workflowRepository(executor), executor);
+
+  // Pin the offer before the action, as campaign generation does. Hold the
+  // current membership and originating chat through the existing atomic RPC,
+  // including the SQL fast paths for an idempotent save or delivery.
+  const apply = async (tx: Executor) => {
+   const locked = await tx.query(
+    `SELECT a.id FROM offers o JOIN actions a ON a.workspace_id=o.workspace_id AND a.offer_id=o.id
+      WHERE a.workspace_id=$1 AND a.id=$2 AND a.location_id IS NOT DISTINCT FROM $3::uuid
+      FOR SHARE OF o FOR UPDATE OF a`,
+    [scope.workspaceId, scope.actionId, scope.locationId],
+   );
+   if (!locked.rows.length || !await lockCampaignVersion(tx, scope, actor)) throw new Error('version_not_found');
+   return write(workflowRepository(tx), tx);
+  };
+  if ('release' in executor) return apply(executor);
+  if (!('connect' in executor)) throw new Error('campaign_transaction_required');
+  return withTransaction(apply, executor as Pool);
  }
  async function assistantSnapshot(workspaceId: string, snapshotId: string | null, locationId: string | null) {
   return operation(async () => {
@@ -308,34 +333,61 @@ export function artifactRepository(client?: Executor) {
     const scope=await actionScope(input.actionId);
     if (!scope) throw new Error('artifact_scope_mismatch');
     let baseMeta: Record<string, unknown> | null = null;
+    let baseScope: VersionScope | null = null;
     if (input.baseVersionId) {
      const base=(await db().query<{action_id:string;meta:unknown}>('SELECT action_id,meta FROM output_versions WHERE id=$1',[input.baseVersionId])).rows[0];
      // Missing/foreign-action/stale bases keep the atomic function's conflict result.
-     if (base?.action_id === input.actionId && !await versionScope(input.baseVersionId)) throw new Error('artifact_scope_mismatch');
-     if (base?.action_id === input.actionId) baseMeta = asRecord(base.meta);
+     if (base?.action_id === input.actionId) {
+      baseScope = await versionScope(input.baseVersionId);
+      if (!baseScope) throw new Error('artifact_scope_mismatch');
+      baseMeta = asRecord(base.meta);
+     }
     }
+    let campaignRunId: string | undefined;
     if(input.actionRunId) {
-     const run=await db().query('SELECT id FROM action_runs WHERE id=$1 AND action_id=$2 AND workspace_id=$3',[input.actionRunId,input.actionId,scope.workspaceId]);
-     if(!run.rows.length) throw new Error('artifact_scope_mismatch');
+     const run = (await db().query<{ campaign_run_id: string | null }>(
+      `SELECT CASE WHEN agent_key='promotion_copy' AND input ? 'campaign' THEN id END AS campaign_run_id
+       FROM action_runs WHERE id=$1 AND action_id=$2 AND workspace_id=$3`,
+      [input.actionRunId, input.actionId, scope.workspaceId],
+     )).rows[0];
+     if (!run) throw new Error('artifact_scope_mismatch');
+     if (input.authorType === 'agent') campaignRunId = run.campaign_run_id ?? undefined;
     }
     const actionOfferId=(await db().query<{offer_id:string|null}>('SELECT offer_id FROM actions WHERE id=$1',[input.actionId])).rows[0]?.offer_id ?? null;
-    const meta=bindOfferMeta(asRecord(input.meta),{actionOfferId,offerRevision:input.offerRevision,baseMeta});
-    return workflowRepository(db()).createOutputVersion({...input,meta:meta as Json});
+    const meta = bindOfferMeta(asRecord(input.meta), {
+     actionOfferId, offerRevision: input.offerRevision, baseMeta, campaignRunId, memberEdit: input.authorType === 'user',
+    });
+    const save = (repo: WorkflowRepository) => repo.createOutputVersion({...input,meta:meta as Json});
+    // A new campaign run already locked its own origin in checkCampaignFinish.
+    if (baseScope?.campaign && !campaignRunId) return writeVersion(baseScope, input.actor, save);
+    return save(workflowRepository(db()));
    });
   },
   approveOutputVersion(versionId: string, actor: string, comment: string | null) {
-   return operation(async () => { await requireVersion(versionId); return workflowRepository(db()).approveOutputVersion(versionId,actor,comment); });
+   return operation(async () => writeVersion(await versionScope(versionId), actor, repo => repo.approveOutputVersion(versionId,actor,comment)));
   },
   decideOutputVersion(versionId: string, actor: string, decision: string, comment: string | null) {
-   return operation(async () => { await requireVersion(versionId); return workflowRepository(db()).decideOutputVersion(versionId,actor,decision,comment); });
+   return operation(async () => writeVersion(await versionScope(versionId), actor, repo => repo.decideOutputVersion(versionId,actor,decision,comment)));
   },
   exportOutputVersion(versionId: string, actor: string, mode: string, clientKey: string) {
    return operation(async () => {
-    await requireVersion(versionId);
     // The SQL idempotency lookup is global and precedes its target lookup.
     // Bind the untrusted retry token to the authorized target and delivery mode.
     const key=createHash('sha256').update(JSON.stringify(['artifact-export',versionId,mode,clientKey])).digest('hex');
-    return workflowRepository(db()).exportOutputVersion(versionId,actor,mode,key);
+    return writeVersion(await versionScope(versionId), actor, async (repo, tx) => {
+     const receipt = await repo.exportOutputVersion(versionId, actor, mode, key);
+     // The RPC reconciles an uncertain write before checking eligibility. A
+     // historical receipt alone cannot authorize another copy or download.
+     if (receipt.kind === 'existing') {
+      const current = await tx.query<{ approval_state: string }>(
+       `SELECT v.approval_state, public.offer_current_for_version(v)
+        FROM output_versions v WHERE v.id=$1 FOR SHARE OF v`, [versionId],
+      );
+      if (!current.rows.length) throw new Error('version_not_found');
+      if (current.rows[0].approval_state !== 'approved') throw new Error('not_approved');
+     }
+     return receipt;
+    });
    });
   },
  };
@@ -364,6 +416,7 @@ export interface FinishActionRunInput extends RunAttribution {
  factsNeeded?: string[];
  error?: string;
  reason?: string;
+ offerIssue?: "offer_price_mismatch" | "offer_dates_missing" | "offer_prohibited_term";
  finishedAt: Date;
  /** The offer revision the run read (P4.1); bound onto the version by createOutputVersion. */
  offerRevision?: number;
@@ -417,7 +470,8 @@ export function actionRunRepository(transaction: RunTransaction = withTransactio
     }
    });
   } catch(error) {
-   if(error instanceof ActionRunInFlightError || error instanceof ActionRunUsageUncertainError) throw error;
+   if(error instanceof ActionRunInFlightError || error instanceof ActionRunUsageUncertainError ||
+      error instanceof CampaignReplay || error instanceof CampaignError) throw error;
    throw new Error('artifact_run_operation_failed');
   }
  }
@@ -464,9 +518,23 @@ export function actionRunRepository(transaction: RunTransaction = withTransactio
   return row;
  }
  return {
+  prepareCampaign(input: RunTarget) {
+   return atomic(client => prepareCampaign(client, input));
+  },
   queue(input:QueueActionRunInput):Promise<string> {
    return atomic(async client => {
-    await client.query('SELECT id FROM actions WHERE id=$1 FOR UPDATE',[input.actionId]);
+    const campaign = input.input.campaign === undefined ? null : {
+     actionId: input.actionId, actorId: input.actorId, command: parseCampaignCommand(input.input.campaign),
+    };
+    if (campaign) {
+     if (input.agentKey !== 'promotion_copy' || input.providedInputs ||
+         input.input.offer_revision !== campaign.command.expectedOfferRevision || input.input.offer_id !== campaign.command.offerId)
+      throw new CampaignError('invalid_campaign');
+     await admitCampaign(client, campaign);
+     input = { ...input, input: { ...input.input, campaign: campaign.command } };
+    } else {
+     await client.query('SELECT id FROM actions WHERE id=$1 FOR UPDATE',[input.actionId]);
+    }
     const scope=await artifactRepository(client).actionScope(input.actionId);
     if(!scope) throw new Error('artifact_scope_mismatch');
     // Read under the action row lock above, so two concurrent requests
@@ -481,6 +549,7 @@ export function actionRunRepository(transaction: RunTransaction = withTransactio
     const row=(await client.query<{id:string}>(`INSERT INTO action_runs(workspace_id,action_id,agent_key,state,input,prompt_version,model,requested_by,created_at)
      VALUES($1,$2,$3,'queued',$4,$5,$6,$7,$8) RETURNING id`,[scope.workspaceId,input.actionId,input.agentKey,JSON.stringify(input.input),input.promptVersion,input.model,input.actorId,input.now])).rows[0];
     if(!row) throw new Error('run_insert_failed');
+    if (campaign) await appendCampaignMarker(client, campaign, scope.workspaceId, row.id, input.input.locale);
     return row.id;
    });
   },
@@ -539,21 +608,51 @@ export function actionRunRepository(transaction: RunTransaction = withTransactio
   },
   finish(input:FinishActionRunInput):Promise<ActionRunCompletion> {
    return atomic(async client => {
+    const campaign = input.offerRevision === undefined ? null : await checkCampaignFinish(client, input.runId, input.actorId);
     const row=await loadRun(client,input,'running');
+    if (row.input?.campaign && (!campaign || input.offerRevision !== campaign.command.expectedOfferRevision || campaign.refusal)) {
+     const reason = campaign?.refusal ?? "offer_changed";
+     input = { ...input, output: null, factsNeeded: [], reason, error: reason };
+    }
     const factsNeeded=input.output?.facts_needed.length ? input.output.facts_needed : input.factsNeeded ?? [];
     if(!input.error && !input.output && !factsNeeded.length) throw new Error('missing_run_output');
     let version: {version_id:string;version_no:number} | undefined;
     if(!input.error && !factsNeeded.length && input.output) {
      const output=input.output;
-     version=await artifactRepository(client).createOutputVersion({actionId:row.action_id,actor:input.actorId,authorType:'agent',actionRunId:row.id,
-      body:output.body,alt:output.alt_text ?? null,meta:{title:output.title,acceptance_criteria:output.acceptance_criteria,warnings:output.warnings,facts_used:output.facts_used,agent_key:row.agent_key,prompt_version:row.prompt_version} as Json,baseVersionId:null,offerRevision:input.offerRevision ?? null});
+     const create = () => artifactRepository(client).createOutputVersion({actionId:row.action_id,actor:input.actorId,authorType:'agent',actionRunId:row.id,
+      body:output.body,alt:output.alt_text ?? null,meta:{title:output.title,acceptance_criteria:output.acceptance_criteria,warnings:output.warnings,facts_used:output.facts_used,agent_key:row.agent_key,prompt_version:row.prompt_version} as Json,
+      baseVersionId:campaign?.command.baseVersionId ?? null,offerRevision:input.offerRevision ?? null});
+     if (!campaign) {
+      version = await create();
+     } else {
+      // A server-side conflict aborts the statement's transaction. Undo only
+      // version creation, keeping the terminal run and measured usage writable.
+      await client.query('SAVEPOINT campaign_version');
+      try {
+       version = await create();
+      } catch (error) {
+       if (!(error instanceof Error) || error.message !== 'version_conflict') throw error;
+       await client.query('ROLLBACK TO SAVEPOINT campaign_version');
+       input = { ...input, output: null, reason: 'version_conflict', error: 'version_conflict' };
+      }
+      await client.query('RELEASE SAVEPOINT campaign_version');
+     }
     }
     const state=input.error?'failed':'succeeded';
+    // Only the server's category survives rejection. Never store the failed copy.
+    const storedOutput = input.error === 'offer_conflict' && input.offerIssue
+      ? { offer_issue: input.offerIssue }
+      : input.output ?? (factsNeeded.length ? { facts_needed: factsNeeded } : null);
     await client.query('UPDATE action_runs SET state=$2,output=$3,error=$4,input_tokens=$5,output_tokens=$6,cost_usd=$7,finished_at=$8 WHERE id=$1',
-     [row.id,state,JSON.stringify(input.output ?? (factsNeeded.length?{facts_needed:factsNeeded}:null)),input.error ?? null,input.usage.inputTokens,input.usage.outputTokens,input.costUsd,input.finishedAt]);
+     [row.id,state,JSON.stringify(storedOutput),input.error ?? null,input.usage.inputTokens,input.usage.outputTokens,input.costUsd,input.finishedAt]);
     await restoreRecordedUsage(client,row);
     if(!input.error) await client.query('UPDATE actions SET action_state=$2,updated_at=$3 WHERE id=$1',[row.action_id,factsNeeded.length?'needs_input':'in_progress',input.finishedAt]);
-    await audit(client,row,input,input.error?'run.failed':'run.succeeded',input.error?{reason:input.reason ?? 'unknown'}:version?{version_id:version.version_id,version_no:version.version_no,warnings:input.output?.warnings ?? []}:{facts_needed:factsNeeded});
+    // Provider warnings and missing-fact questions can quote the private brief.
+    const payload = input.error ? { reason: input.reason ?? 'unknown' }
+     : version ? { version_id: version.version_id, version_no: version.version_no,
+        ...(campaign ? {} : { warnings: input.output?.warnings ?? [] }) }
+     : campaign ? { facts_needed_count: factsNeeded.length } : { facts_needed: factsNeeded };
+    await audit(client,row,input,input.error?'run.failed':'run.succeeded',payload);
     const usageStatus=providerUsageFromInput(asRecord(row.input))?.status;
     if(input.error) return {runId:row.id,state:'failed',error:input.error,
      ...(['pending','unknown','partial'].includes(usageStatus ?? '')?{usagePending:true}:{})};

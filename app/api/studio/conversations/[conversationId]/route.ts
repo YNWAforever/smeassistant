@@ -1,4 +1,5 @@
 import { authorizeWorkspaceRequest } from "@/lib/auth";
+import { canAccessStudioLocation } from "@/lib/studio/active-scope";
 import { studioRepository, toStudioConversation, toStudioMessage } from "@/lib/repositories/studio";
 import { authorizationOrUnavailable } from "@/lib/security/authorization-boundary";
 import { conversationStudioEnabled } from "@/lib/studio/flag";
@@ -51,7 +52,8 @@ export async function GET(
   try {
     const repository = studioRepository();
     const conversation = await repository.getConversation({ workspaceId: auth.membership.workspaceId, actorId: auth.membership.userId, conversationId });
-    if (!conversation) return studioError("not_found");
+    if (!conversation || conversation.id !== conversationId || conversation.workspace_id !== workspaceId ||
+        !canAccessStudioLocation(auth.membership, conversation.location_id)) return studioError("not_found");
     const pageSize = limit ?? STUDIO_MESSAGE_PAGE;
     // One row past the page is how `hasMore` is decided without a second COUNT.
     const rows = await repository.listMessages({
@@ -120,17 +122,19 @@ export async function PATCH(
   try {
     const repository = studioRepository();
     const existing = await repository.getConversation(scope);
-    if (!existing) return studioError("not_found");
+    if (!existing || existing.id !== conversationId || existing.workspace_id !== workspaceId ||
+        !canAccessStudioLocation(auth.membership, existing.location_id)) return studioError("not_found");
+    if (existing.status !== "active" && title !== undefined) return studioError("archived");
     let conversation = existing;
-    if (status === "archived") {
-      const archived = await repository.archiveConversation(scope);
-      if (!archived) return studioError("not_found");
-      conversation = archived;
-    }
     if (title !== undefined) {
       const renamed = await repository.renameConversation({ ...scope, title });
       if (!renamed) return studioError("not_found");
       conversation = renamed;
+    }
+    if (status === "archived") {
+      const archived = await repository.archiveConversation(scope);
+      if (!archived) return studioError("not_found");
+      conversation = archived;
     }
     return studioJson({ conversation: toStudioConversation(conversation) });
   } catch {

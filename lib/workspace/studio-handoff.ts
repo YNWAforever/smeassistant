@@ -23,7 +23,9 @@ export async function resolveStudioReturn(
   if (page.query.from !== "studio" || !conversationStudioEnabled() || !conversationHomeEnabled() || !chat || !UUID.test(chat)) return null;
   // `all` resolves to this task's actual location; a different selected shop
   // must not smuggle a conversation from another branch into the handoff.
-  const location = page.ctx.locations.find(candidate => candidate.id === actionLocation.id && candidate.slug === actionLocation.slug);
+  const location = actionLocation.id === null && actionLocation.slug === "all" && page.locationSlug === "all"
+    ? actionLocation
+    : page.ctx.locations.find(candidate => candidate.id === actionLocation.id && candidate.slug === actionLocation.slug);
   if (!location || (page.locationSlug !== "all" && page.locationSlug !== location.slug) || !inScopeFor(page.membership, location.id)) return null;
   try {
     const row = await read({ workspaceId: page.ctx.workspace.id, actorId: page.membership.userId, conversationId: chat });
