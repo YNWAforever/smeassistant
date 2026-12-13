@@ -11,6 +11,24 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("T19 provider outcomes", () => {
+  it.each([
+    ["https://opencode.ai/inference/go/v1", "deepseek-v4.1-flash", true, true],
+    ["https://custom.example/v1", "deepseek-v4.1-flash", true, false],
+    ["https://opencode.ai/inference/go/v1", "another-model", true, false],
+    ["https://opencode.ai/inference/go/v1", "deepseek-v4.1-flash", false, false],
+  ] as const)("reserves completion space for campaign JSON only on supported Go calls %s %s %s", async (url, model, jsonMode, disabled) => {
+    vi.stubEnv("LLM_MODEL", model);
+    vi.stubEnv("LLM_BASE_URL", url);
+    const request = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ choices: [{ message: { content: "ok" } }] }));
+    vi.stubGlobal("fetch", request);
+    const { llmCompleteDetailed } = await import("./llm");
+    await llmCompleteDetailed("fixture", { jsonMode, directDraft: true, maxTokens: 6000 });
+    const body = JSON.parse(String(request.mock.calls[0][1].body));
+    expect(body.thinking).toEqual(disabled ? { type: "disabled" } : undefined);
+    expect(body.max_tokens).toBe(6000);
+    expect(body).not.toHaveProperty("directDraft");
+  });
+
   it("aborts transport and bounds settlement even when usage persistence stalls", async () => {
     vi.useFakeTimers();
     let signal!: AbortSignal;

@@ -43,6 +43,21 @@ it.each(["en", "zh-HK", "zh-TW"] as const)("translates stored technical warnings
   expect(notes).toHaveTextContent(locale === "en" ? /shop name/i : /店名/)
 })
 
+it.each([["en", "no text"], ["zh-HK", "冇產生文案"], ["zh-TW", "沒有產生文案"]] as const)(
+  "explains an empty completion in %s and waits for explicit retry", (locale, label) => {
+    const retry = vi.fn()
+    const state = { ...work, status: "failed", usagePending: false, retryable: true, inputHint: "no_model_output" } as const
+    const view = render(<StudioCampaignCard {...props} state={state} locale={locale} onRetry={retry} />)
+    expect(screen.getByRole("status")).toHaveTextContent(label)
+    expect(retry).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText(({ en: "Retry", "zh-HK": "再試", "zh-TW": "重試" })[locale]))
+    expect(retry).toHaveBeenCalledTimes(1)
+    view.rerender(<StudioCampaignCard {...props} state={{ ...state, usagePending: true }} locale={locale} />)
+    expect(screen.getByRole("status")).not.toHaveTextContent(label)
+    expect(screen.queryByText(/^(Retry|再試|重試)$/)).toBeNull()
+  },
+)
+
 it("explains older offer conflicts without inviting a blind retry", () => {
   render(<StudioCampaignCard {...props} locale="zh-TW" state={{ ...work, status: "failed", usagePending: false, inputHint: "offer_conflict" }} />)
   expect(screen.getByRole("status")).toHaveTextContent(/幣別.*日期.*編輯簡報/)

@@ -40,7 +40,7 @@ export type CampaignState =
       canStartBrief?: boolean;
       retryable?: boolean;
       inputHint?: "brand_voice" | "offer_change_required" | "offer_conflict" | "booking_method" | "target_audience" | "promotion_goal"
-        | "offer_price_mismatch" | "offer_dates_missing" | "offer_prohibited_term";
+        | "offer_price_mismatch" | "offer_dates_missing" | "offer_prohibited_term" | "no_model_output";
     })
   | (Work & {
       status: "ready";

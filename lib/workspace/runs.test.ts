@@ -1130,6 +1130,17 @@ describe("offer-backed promotion runs (spec §2.2)", () => {
       expect(finish.mock.calls[0][0]).toMatchObject({ output: null, offerIssue });
     });
 
+    it("requests a direct campaign draft and never spends again after an empty completion", async () => {
+      const provider = vi.fn(async () => ({ ok: false, code: "no_model_output", retryable: false,
+        usage: { inputTokens: 1392, outputTokens: 6000 } }));
+      const result = await submit({ llm: undefined, llmDetailed: provider });
+      expect(provider).toHaveBeenCalledTimes(1);
+      expect(provider).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ directDraft: true, maxTokens: 6000 }));
+      expect(result.state).toBe("failed");
+      expect(finish).toHaveBeenCalledWith(expect.objectContaining({ output: null, reason: "no_model_output",
+        usage: { inputTokens: 1392, outputTokens: 6000 } }));
+    });
+
     it("still blocks a provider price mismatch after a preservation request", async () => {
       const result = await submit({
         campaign: { ...campaign, refinement: "唔好改價錢" },

@@ -853,6 +853,37 @@ test.describe("Owner Studio guided promotion", () => {
     }
   });
 
+  test("HK · Primary · empty revision keeps the draft and retries once only on request", async ({ page, environment }) => {
+    const { merchant, lunch } = await firstDraft(page, environment);
+    const before = (await modelRequests(environment.llm)).length;
+    const updated = "今日晏晝食咩好？😋 " + lunch.body + " 🍽️";
+    const scripted = ["", { title: "Lunch", body: updated, facts_used: [], facts_needed: [], warnings: [], acceptance_criteria: [] }];
+    try {
+      expect((await fetch(`${environment.llm}/outputs`, { method: "POST", body: JSON.stringify(scripted) })).ok).toBe(true);
+      await page.getByRole("button", { name: "Refine in chat" }).click();
+      await page.getByLabel(studioText("en").composer.label).fill("Add two emoji");
+      const request = waitForRun(page);
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      expect(await (await request).json()).toMatchObject({ state: "failed" });
+      await expect(page.getByText(studioCampaignCopy.en.no_model_output)).toBeVisible();
+      await page.reload();
+      await expect(page.getByText(studioCampaignCopy.en.no_model_output)).toBeVisible();
+      await expect(page.getByText(lunch.body, { exact: true })).toBeVisible();
+      expect((await modelRequests(environment.llm)).length).toBe(before + 1);
+      await page.getByRole("button", { name: "Retry", exact: true }).click();
+      await expect(page.getByText(studioCampaignCopy.en.previousEmpty)).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
+      await page.getByRole("link", { name: "Review version 2" }).click();
+      const review = page.getByRole("dialog");
+      await expect(review.locator("#draft-content")).toHaveValue(updated);
+      await expect(review.getByText(`${Array.from(updated).length} characters`, { exact: true })).toBeVisible();
+      expect((await modelRequests(environment.llm)).length).toBe(before + 2);
+      expectNoDelivery(environment, merchant);
+    } finally {
+      await setLunchOutput(environment.llm, null);
+    }
+  });
+
   test("TW · Primary · zh-TW · explain rejected dates, recover in the brief and show NT$ in review", async ({ page, environment }) => {
     const merchant = await seedMerchant(environment, "tw", "campaign");
     await signIn(page, environment, merchant);

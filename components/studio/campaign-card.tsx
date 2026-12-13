@@ -74,7 +74,8 @@ export function StudioCampaignCard({
   const newBrief = onNewBrief && <Button size="sm" variant="ghost" disabled={disabled} onClick={onNewBrief}>{t.newBrief}</Button>
   if (state.status !== "ready") {
     const check = state.status === "pending" || state.usagePending
-    const changed = state.inputHint === "offer_conflict" ? t.previousConflict : t.changedWork
+    const changed = state.inputHint === "no_model_output" ? t.previousEmpty :
+      state.inputHint === "offer_conflict" ? t.previousConflict : t.changedWork
     const message = state.status === "changed" ? changed : state.status === "pending" ? t.pending :
       state.usagePending ? t.settling : state.inputHint ? t[state.inputHint] : state.status === "needs_input" ? t.needsInput : t.failed
     const retry = state.status === "failed" && !check && command && state.canGenerate !== false && state.retryable && onRetry

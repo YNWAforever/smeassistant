@@ -104,6 +104,8 @@ export interface LLMOptions {
   temperature?: number;
   /** Request strict JSON output. Off by default — not every gateway model supports it. */
   jsonMode?: boolean;
+  /** Direct structured output for short promotional copy on supported Go models. */
+  directDraft?: boolean;
   timeoutMs?: number;
   /** Caller-owned shared work deadline; cleanup remainder bounds usage settlement. */
   executionBudget?: ExecutionBudget;
@@ -450,7 +452,10 @@ export async function llmCompleteDetailed(prompt: string, opts: LLMOptions = {})
       model, messages: [{ role: "user", content: prompt }], max_tokens: opts.maxTokens ?? 1000,
       temperature: opts.temperature ?? 0.5,
       ...(opts.jsonMode ? { response_format: { type: "json_object" } } : {}),
-      ...(usingOpenCodeBase && model === "longcat-2.5-preview-free" && opts.jsonMode ? { thinking: { type: "disabled" } } : {}),
+      // Reasoning can consume the whole output allowance before any JSON is returned.
+      ...(opts.jsonMode && ((usingOpenCodeBase && model === "longcat-2.5-preview-free") ||
+        (opts.directDraft && baseUrl === OPENCODE_BASE_URL && model === OPENCODE_MODEL))
+        ? { thinking: { type: "disabled" } } : {}),
     }),
     signal,
   });

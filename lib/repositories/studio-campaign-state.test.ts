@@ -23,6 +23,16 @@ it("explains superseded conflicts without restoring the stale command", async ()
   expect(await state({ latest_id: "fixed", input_hint: "offer_conflict", editable_command: null })).not.toHaveProperty("inputHint");
 });
 
+it("keeps empty output retryable only on the current settled draft", async () => {
+  const row = { input_hint: "no_model_output" };
+  expect(await state(row)).toMatchObject({ status: "failed", inputHint: "no_model_output", retryable: true });
+  const recovered = await state({ ...row, latest_id: "newer" });
+  expect(recovered).toMatchObject({ status: "changed", inputHint: "no_model_output", canStartBrief: false });
+  for (const result of [recovered, await state({ ...row, usage_pending: true }), await state({ ...row, editable_command: null })])
+    expect(result).not.toHaveProperty("retryable");
+  expect(await state({ ...row, editable_command: null })).not.toHaveProperty("inputHint");
+});
+
 it("only marks a settled failure with current inputs as retryable", async () => {
   expect(await state({})).toMatchObject({ status: "failed", retryable: true, command });
   for (const row of [{ usage_pending: true }, { state: "running", stranded: true }, { editable_command: null },

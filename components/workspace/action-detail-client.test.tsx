@@ -418,6 +418,17 @@ describe("Studio campaign review", () => {
         requestId="request" review={campaign()} /></>;
   }
 
+  it("counts the UAT lunch caption by Unicode code point in review and after editing", async () => {
+    const body = "今日晏晝食咩好？😋平日限定午市套餐：自選主菜一款、餐湯及飲品各一份，HK$88。2026年12月14日至2027年1月12日。只限星期一至五午市堂食，每人限享一份，不可與其他優惠同時使用。歡迎親臨門市向店員查詢。🍽️#午市套餐#中西區#午餐";
+    const data = campaign({ ...original, body });
+    renderLive(<CampaignReview locale="en" workspaceSlug="shop" locationSlug="central" conversationId="chat"
+      requestId="request" review={data} />);
+    expect(await screen.findByText("120 characters")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Edit text" }));
+    fireEvent.change(screen.getByLabelText("Draft"), { target: { value: body + "😋" } });
+    expect(screen.getByText("121 characters")).toBeVisible();
+  });
+
   it("translates saved technical notes in review", async () => {
     const data = campaign({ ...original, agentNotes: ["No photo_alt_text was supplied, so no alt_text is included.", "Check opening days"] });
     renderLive(<CampaignReview locale="en" workspaceSlug="shop" locationSlug="central" conversationId="chat"
@@ -1802,9 +1813,9 @@ describe("failed assistant drafts in the run history", () => {
   // the workflow tab must show owners a label, never the code.
   const DRAFTED_KEY = AGENT_TEMPLATES[0].key;
   const LABELS = {
-    en: { facts_needed: "Needed more facts", invalid_output: "Draft could not be read", no_model_output: "AI drafting unavailable", tab: "Workflow states" },
-    "zh-HK": { facts_needed: "需要更多資料", invalid_output: "未能讀取草稿", no_model_output: "AI 草稿生成暫時未能使用", tab: "流程狀態" },
-    "zh-TW": { facts_needed: "需要更多資訊", invalid_output: "無法讀取草稿", no_model_output: "AI 草稿生成目前無法使用", tab: "流程狀態" },
+    en: { facts_needed: "Needed more facts", invalid_output: "Draft could not be read", no_model_output: "The AI returned no text. No new draft was saved.", tab: "Workflow states" },
+    "zh-HK": { facts_needed: "需要更多資料", invalid_output: "未能讀取草稿", no_model_output: "AI 今次冇產生文案，未有儲存新草稿。", tab: "流程狀態" },
+    "zh-TW": { facts_needed: "需要更多資訊", invalid_output: "無法讀取草稿", no_model_output: "AI 這次沒有產生文案，未儲存新草稿。", tab: "流程狀態" },
   } as const;
   const CODES = ["facts_needed", "invalid_output", "no_model_output"] as const;
 
