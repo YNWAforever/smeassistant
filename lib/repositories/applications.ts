@@ -2,7 +2,7 @@ import 'server-only';
 import type { Pool } from 'pg';
 import { getPool } from '../db/client';
 import { withTransaction } from '../db/transaction';
-import { campaignEditor, lockCampaignVersion } from './campaign-access';
+import { lockCampaignVersion } from './campaign-access';
 import type { ApplicationRecord, ApplicationSource } from '../workspace/applications';
 
 export interface ApplicationInsert {
@@ -228,14 +228,17 @@ export function applicationRepository(client?: Pick<Pool, 'query'> & Partial<Pic
         // Retraction is task-wide. Authorize every affected campaign origin
         // before withdrawing any claim, serialized with reports and reminders.
         await conn.query('SELECT id FROM actions WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspaceId, actionId]);
-        const denied = await conn.query(
-          `SELECT 1 FROM action_applications p JOIN actions a ON a.workspace_id=p.workspace_id AND a.id=p.action_id
+        // Separate the origin lookup so legacy tasks have no dependency on Studio tables.
+        const origins = await conn.query<{ id: string }>(
+          `SELECT DISTINCT v.id FROM action_applications p JOIN actions a ON a.workspace_id=p.workspace_id AND a.id=p.action_id
            JOIN output_versions v ON v.workspace_id=a.workspace_id AND v.action_id=a.id AND v.id=p.output_version_id
            WHERE p.workspace_id=$1 AND p.action_id=$2 AND p.source='owner_asserted' AND p.retracted_at IS NULL
-             AND v.meta ? 'campaign_run_id' AND NOT ${campaignEditor("$3", true)} LIMIT 1`,
-          [workspaceId, actionId, actorId],
+             AND v.meta ? 'campaign_run_id' ORDER BY v.id`,
+          [workspaceId, actionId],
         );
-        if (denied.rows.length) return { retracted: 0 };
+        for (const { id } of origins.rows) {
+          if (!await lockCampaignVersion(conn, { workspaceId, actionId, versionId: id }, actorId)) return { retracted: 0 };
+        }
         const stamped = await conn.query(
           `UPDATE action_applications SET retracted_at = $4, retracted_by = $3
            WHERE workspace_id = $1 AND action_id = $2 AND source = 'owner_asserted' AND retracted_at IS NULL

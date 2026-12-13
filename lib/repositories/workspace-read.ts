@@ -244,6 +244,14 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
     },
     async homeCopyFollowUp(workspaceId: string, locationId: string | null, allowedLocationIds: string[] | null, actorId?: string): Promise<Omit<HomeCopyFollowUp, "canRecord"> | null> {
       const pilot = studioCampaignEnabled(workspaceId);
+      // PostgreSQL resolves tables before evaluating OR. Legacy workspaces have
+      // no Studio tables, but a rolled-back workspace can still have a pending
+      // copy. Only opt those existing versions back into the full editor check.
+      const oldPilot = !pilot && actorId && (await rows<{ present: number }>(
+        `SELECT 1 AS present FROM output_versions WHERE workspace_id=$1 AND approval_state='approved'
+           AND first_exported_at IS NOT NULL AND meta ? 'campaign_run_id' LIMIT 1`, [workspaceId],
+      )).length > 0;
+      const campaignActor = pilot || oldPilot ? actorId : undefined;
       const result = await rows<Omit<HomeCopyFollowUp, "canRecord">>(`SELECT e.id::text,a.workspace_id AS "workspaceId",a.id AS "actionId",a.location_id AS "locationId",
         v.id AS "versionId",v.version_no AS "versionNo",a.title,COALESCE(e.payload->>'mode','copy') AS mode,
         CASE WHEN ${pilot ? campaignOrigin : "false"} THEN
@@ -258,10 +266,10 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
         AND ($2::uuid IS NULL OR a.location_id=$2 OR a.location_id IS NULL)
         AND ($3::uuid[] IS NULL OR a.location_id IS NULL OR a.location_id=ANY($3::uuid[]))
         AND CASE WHEN e.payload->>'mode'='export' THEN ${pilot ? downloadedCampaign : "false"} ELSE ${copiedVersion} END
-        AND (NOT (v.meta ? 'campaign_run_id') OR (${actorId ? campaignEditor("$5") : "false"}
+        AND (NOT (v.meta ? 'campaign_run_id') OR (${campaignActor ? campaignEditor("$5") : "false"}
           AND ($3::uuid[] IS NULL OR a.location_id IS NOT NULL)))
         AND NOT EXISTS(SELECT 1 FROM action_applications p WHERE p.workspace_id=a.workspace_id AND p.action_id=a.id AND p.output_version_id=v.id)
-        ORDER BY e.created_at DESC,e.id DESC LIMIT 1`, [workspaceId, locationId, allowedLocationIds, COPY_FOLLOW_UP_EVENT, ...(actorId ? [actorId] : [])]);
+        ORDER BY e.created_at DESC,e.id DESC LIMIT 1`, [workspaceId, locationId, allowedLocationIds, COPY_FOLLOW_UP_EVENT, ...(campaignActor ? [campaignActor] : [])]);
       return result[0] ?? null;
     },
     async homeReviewCandidates(workspaceId: string, locationId: string | null, allowedLocationIds: string[] | null): Promise<HomeReviewCandidate[]> {

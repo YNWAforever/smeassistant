@@ -149,6 +149,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon work packs: deploying
     // The recorder saw real traffic (so a silent recorder cannot pass this), and none of it is a pack read.
     expect(ports.statements.length).toBeGreaterThan(5);
     expect(ports.statements.filter((sql) => /work_pack/i.test(sql))).toEqual([]);
+    expect(ports.statements.some(sql => /studio_conversation/.test(sql))).toBe(false);
   });
 
   it("with the flag exactly \"true\" the pack read hits the missing relation (42P01), so the test does reach the gated path", async () => {
