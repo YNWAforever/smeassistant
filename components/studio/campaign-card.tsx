@@ -5,6 +5,7 @@ import { Pencil, RotateCw } from "lucide-react"
 import type { ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
+import { campaignReviewCopy } from "@/components/workspace/action-detail/campaign-copy"
 import { PostingCheck } from "@/components/workspace/copy-follow-up-card"
 import type { PrototypeLocale } from "@/lib/copy"
 import { campaignCharacterLimit } from "@/lib/studio/campaign-length"
@@ -75,10 +76,16 @@ export function StudioCampaignCard({
   const newBrief = onNewBrief && <Button size="sm" variant="ghost" disabled={disabled} onClick={onNewBrief}>{t.newBrief}</Button>
   if (state.status !== "ready") {
     const check = state.status === "pending" || state.usagePending
+    const unresolvedFailure = state.status === "failed" && state.usagePending
+    const task = unresolvedFailure && command && withLocation(
+      `${actions}/${state.actionId}${command.baseVersionId ? `?version=${encodeURIComponent(command.baseVersionId)}` : ""}`,
+      locationSlug,
+    )
     const missedLimit = state.inputHint === "campaign_too_long"
     const changed = missedLimit ? t.previousLong : state.inputHint === "no_model_output" ? t.previousEmpty :
       state.inputHint === "offer_conflict" ? t.previousConflict : t.changedWork
-    const message = state.status === "changed" ? changed : state.status === "pending" ? t.pending :
+    const message = unresolvedFailure ? t.failedUnresolved :
+      state.status === "changed" ? changed : state.status === "pending" ? t.pending :
       state.usagePending ? t.settling : state.inputHint ? t[state.inputHint] : state.status === "needs_input" ? t.needsInput : t.failed
     const retry = state.status === "failed" && !check && command && state.canGenerate !== false && state.retryable && onRetry
     return (
@@ -87,6 +94,7 @@ export function StudioCampaignCard({
         {retry && <p className="studio-campaign-note">{t.cost}</p>}
         <div className="studio-campaign-buttons">
           {check && checkButton}
+          {task && <Link prefetch={false} href={task}>{campaignReviewCopy[locale].task}</Link>}
           {retry && <Button size="sm" variant="outline" disabled={disabled} onClick={onRetry}>{t.retry}</Button>}
           {command && !check && state.canGenerate !== false && state.status !== "changed" && editBrief}
           {state.status === "changed" && state.canStartBrief && newBrief}
