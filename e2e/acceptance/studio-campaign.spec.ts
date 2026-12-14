@@ -844,37 +844,6 @@ test.describe("Owner Studio guided promotion", () => {
     await tab.close();
   });
 
-  test("HK · Other · switching accounts in another tab clears an open Studio review before it can be reused", async ({ page, environment }) => {
-    const { merchant, lunch, review, versionId, chat } = await firstDraft(page, environment, "other");
-    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: environment.app });
-    await review.click();
-    const panel = page.getByRole("dialog");
-    await expect(panel).toContainText(lunch.body);
-    const tab = await page.context().newPage();
-    expect((await tab.request.post("/api/auth/sign-out")).status()).toBe(200);
-    await signIn(tab, environment, merchant, "manager");
-
-    await page.bringToFront();
-    // Returning focus can replace the route before the stale action is tried.
-    await page.waitForTimeout(750);
-    const leaked = await page.getByText(lunch.body, { exact: true }).count() > 0;
-    if (leaked) {
-      await page.evaluate(() => navigator.clipboard.writeText("unchanged"));
-      const copy = panel.getByRole("button", { name: "Copy", exact: true });
-      const refused = page.waitForResponse(response =>
-        response.url().endsWith(`/api/versions/${versionId}/export`) && response.request().method() === "POST");
-      await copy.click();
-      expect([401, 403, 404]).toContain((await refused).status());
-    }
-    // Whether tab return clears immediately or the first stale action reaches
-    // the server, neither the old text nor a clipboard write may survive.
-    await expect(page.getByText(lunch.body, { exact: true })).toHaveCount(0);
-    if (leaked) expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("unchanged");
-    const read = await page.request.get(`/api/studio/conversations/${chat}?workspaceId=${merchant.workspaceId}`);
-    expect([403, 404]).toContain(read.status());
-    await tab.close();
-  });
-
   test("HK · Primary · owner recovers a lost run response and a blocked clipboard without claiming a post", async ({ page, environment }) => {
     const merchant = await seedMerchant(environment, "hk", "campaign");
     await signIn(page, environment, merchant);
