@@ -31,15 +31,18 @@ The clean-room pilot uses a dedicated OpenCode service-account identity named `S
 The new pilot requires all of the following:
 
 - service account `SMEAssistant-Pilot`
-- API key scoped to that service account
+- one 30-day, Models-only API key scoped to that service account
 - key stored only in Vercel Preview during rehearsal and in the later approved pilot target
 - no automatic top-up
 - application budget identifier dedicated to the clean-room pilot
 - US$1 non-renewing budget with five-cent per-attempt reservations
 - maximum 20 attempts
 - model `deepseek-v4.1-flash`
+- service-account model access restricted to DeepSeek V4.1 Flash 1017
 - durable provider request ID recorded for every dispatched attempt
 - immediate pause when request attribution, usage or settlement is unknown
+
+The US$1 application reservation is the hard attempt boundary. OpenCode's dollar policy does not count included Go-plan usage, so **Use balance** must stay off and the service account must be restricted to the approved model.
 
 The legacy key and legacy UAT operation remain outside this boundary.
 

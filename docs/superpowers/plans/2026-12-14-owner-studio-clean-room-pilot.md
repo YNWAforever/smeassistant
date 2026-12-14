@@ -75,6 +75,7 @@ The KinnsoOS design file is created after the first wave:
 ## Task 2: Provision the Dedicated Provider Identity
 
 **Files:**
+- Verify: `docs/operations/smeassistant-pilot-provisioning.md`
 - Verify: `lib/budgets/preview-ai.ts`
 - Verify: `lib/llm.ts`
 - Verify: `lib/workspace/provider-attempt.ts`
@@ -84,12 +85,14 @@ The KinnsoOS design file is created after the first wave:
 - Consumes: the approved clean-room boundary.
 - Produces: a service account named `SMEAssistant-Pilot`, a scoped key held outside Git, and a private provider identity identifier.
 
+- [ ] Follow `docs/operations/smeassistant-pilot-provisioning.md` exactly.
 - [ ] Create the OpenCode service account `SMEAssistant-Pilot`.
-- [ ] Create one API key scoped to that service account.
-- [ ] Record the key only in Vercel Preview variables.
-- [ ] Confirm the key is absent from Git, logs and client bundles.
-- [ ] Configure the provider policy or service-account controls to prevent auto top-up.
-- [ ] Confirm the legacy key and new key have separate provider attribution.
+- [ ] Create one 30-day `Models only` key named `SMEAssistant-Pilot Preview`.
+- [ ] Add only `OPENCODE_API_KEY`, `LLM_BASE_URL` and `LLM_MODEL` as branch-scoped Preview variables.
+- [ ] Configure the `SMEAssistant-Pilot` US$1 all-spend policy and restrict model access to DeepSeek V4.1 Flash 1017.
+- [ ] Confirm Use balance and automatic top-up are off.
+- [ ] Verify the model-list endpoint returns `200` without running inference.
+- [ ] Confirm the new request is attributed to `SMEAssistant-Pilot` and differs from the legacy key fingerprint.
 - [ ] Save only the provider identity alias and key fingerprint outside Git.
 - [ ] Commit code or tests only if isolation probes find a defect.
 
