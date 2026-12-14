@@ -19,43 +19,51 @@ Keep unknown costs unknown. No live retry, operator access from merchant screens
 - A provider transport retry is distinct from length correction.
 - Disabled campaigns must leave existing Tasks accessible.
 
+## Current decision
+
+**Hold enrolment.** No external settlement was applied. Existing uncertain attempts without a request reference or recorded session provenance cannot be cleared by the new command. Keep production untouched. See the [operator procedure](../../operations/campaign-recovery.md) and [facilitator pack](../../implementation/owner-platform-v1/STUDIO-PILOT-FIELD-GUIDE.md). Keep the blank rehearsal file free of participant data. Verify restricted storage and consent before observation.
+
+## Local verification
+
+Application and media tests passed (8,066) along with 525 workspace package tests, 90 database integration tests across four suites and ten Chromium scenarios with browser retries disabled. The initial full run timed out in an unrelated delivery reconciliation case. That file passed separately with retries disabled and the complete application rerun passed. TypeScript and lint on changed files passed. The local rollback used a real process restart with synthetic data. It does not attest to a hosted switch or physical keyboard behaviour.
+
 ## 1. Incident triage
 
-- [ ] Inspect the failed run, matching attempt, available reference and saved versions using read-only queries. Document prerequisites and stop conditions in docs/operations/campaign-recovery.md.
-- [ ] Confirm the provider record before considering settlement. Preserve the block if attribution is impossible.
+- [x] Inspect the failed run, matching attempt, available reference and saved versions using read-only queries. Document prerequisites and stop conditions in docs/operations/campaign-recovery.md.
+- [ ] Verify external evidence before any live settlement. Triage is complete and the ambiguous attempt remains blocked by decision.
 
 ## 2. Verified recovery
 
-- [ ] Exercise invalid signatures, mismatched identity, duplicate submissions, terminal state, reported counts and verified rejection in lib/operations/campaign-recovery.test.ts and database tests.
-- [ ] Implement a dry-run by default with a trusted signed attestation in scripts/ops/campaign-recovery.ts and lib/operations/campaign-recovery.ts. Bind exact workspace, run, attempt, operator and evidence. Lock rows and update usage and audit together. A second run must be a no-op or refused.
-- [ ] Check independent late reports, retained blocking and owner-controlled retry in an isolated database.
+- [x] Exercise invalid signatures, mismatched identity, duplicate submissions, terminal state, reported counts and verified rejection in lib/operations/campaign-recovery.test.ts and database tests.
+- [x] Implement a dry-run by default with a trusted signed attestation in scripts/ops/campaign-recovery.ts and lib/operations/campaign-recovery.ts. Bind exact workspace, run, attempt, operator and evidence. Lock rows and update usage and audit together. A second run must be a no-op or refused.
+- [x] Check independent late reports, retained blocking and owner-controlled retry in an isolated database.
 
 ## 3. Owner recovery
 
-- [ ] Reproduce pending and settled cases in components/studio/campaign-card.test.tsx. Update campaign-card.tsx and lib/copy-studio-campaign.ts for three locales.
-- [ ] Verify checking status never submits and existing work is reachable.
+- [x] Reproduce pending and settled cases in components/studio/campaign-card.test.tsx. Update campaign-card.tsx and lib/copy-studio-campaign.ts for three locales.
+- [x] Verify checking status never submits and existing work is reachable.
 
 ## 4. Length correction
 
-- [ ] Cover recovery, repeated overrun, missing usage and transport retries in lib/workspace/runs.test.ts.
-- [ ] Pass numeric metadata from lib/workspace/runs.ts into lib/repositories/artifacts.ts. Record actual correction dispatch and outcome on the terminal run audit event. Verify no submitted or generated text enters metadata.
+- [x] Cover recovery, repeated overrun, missing usage and transport retries in lib/workspace/runs.test.ts.
+- [x] Pass numeric metadata from lib/workspace/runs.ts into lib/repositories/artifacts.ts. Record actual correction dispatch and outcome on the terminal run audit event. Verify no submitted or generated text enters metadata.
 
 ## 5. Operator dashboard
 
-- [ ] Test the operator guard, redaction, empty data and failed queries. Add app/[locale]/ops/campaigns/page.tsx and lib/repositories/campaign-reliability.ts with a link in the operator navigation.
-- [ ] Check run totals, attempts, corrections, failures, outstanding usage, p95 latency and complete versus partial cost against fixture rows.
+- [x] Test the operator guard, redaction, empty data and failed queries. Add app/[locale]/ops/campaigns/page.tsx and lib/repositories/campaign-reliability.ts with a link in the operator navigation.
+- [x] Check run totals, attempts, corrections, failures, outstanding usage, p95 latency and complete versus partial cost against fixture rows.
 
 ## 6. Mobile
 
-- [ ] Exercise the guided brief and refinement in browser fixtures at phone width. Document iPhone and Android keyboard and Chinese composition checks in the pilot release checklist.
+- [x] Exercise the guided brief and refinement in browser fixtures at phone width. Document iPhone and Android keyboard and Chinese composition checks in the pilot release checklist.
 - [ ] Record actual devices and results only after physical testing.
 
 ## 7. Rollback
 
-- [ ] Run a separate disabled-process test with disposable data. Confirm hidden entry, refusal of new work, preserved history and existing task access. Use e2e/acceptance/studio-campaign.spec.ts and the protected rehearsal procedure in docs/integration/DEPLOY.md.
-- [ ] Retain a separate gate for a real protected deployment switch. Never change the live pilot flag to simulate it.
+- [x] Run a separate disabled-process test with disposable data. Confirm hidden entry, refusal of new work, preserved history and existing task access. Use e2e/acceptance/studio-campaign.spec.ts and the protected rehearsal procedure in docs/integration/DEPLOY.md.
+- [ ] Verify a real switch on an authorized protected preview. Never change the live pilot flag to simulate it.
 
 ## 8. Onboarding
 
-- [ ] Prepare bilingual consent and facilitator materials in docs/implementation/owner-platform-v1. Check four HK and four Taiwan slots, balanced order, two observation cycles and 5/4/3 thresholds.
-- [ ] Check the blank workbook and keep any private copy outside the repo. Invite no owners while a stop condition is active.
+- [x] Prepare bilingual consent and facilitator materials in docs/implementation/owner-platform-v1. Check four HK and four Taiwan slots, balanced order, two observation cycles and 5/4/3 thresholds.
+- [x] Check the blank workbook and keep any private copy outside the repo. Invite no owners while a stop condition is active.

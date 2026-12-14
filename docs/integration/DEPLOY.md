@@ -28,8 +28,24 @@ The preview reserves five cents per attempt before dispatch, including retries a
 
 - Open an eligible offer in a disposable fixture and keep the brief open across the workspace-local expiry cutoff. To reproduce this without waiting for midnight, move only that fixture’s validity window into the past, keeping the same revision and confirmation. Submit the open brief. Require a fresh eligibility check and `409 offer_expired`. Verify no promotion action, model request, run, version, delivery or report was created. Reopen the brief and verify the expired offer is absent.
 - Using fixtures, reconfirm the offer in another session both before submission and during generation. Save a competing edit in another tab. Require a fresh review and preserve the newer work. Interrupt the client after a committed submission. Use **Check status** before retrying. Verify one request, one provider attempt and one version for that submission. Keep an unresolved provider outcome blocked.
-- In local browser tests, intercept only the paused run (`503 ai_paused`) or disabled campaign command (`404 not_found`). Check retained edits while paused and ordinary chat and Tasks access after refusal. Pair these client checks with the server gate and database tests. Only a separately authorized deployment can verify the switch on the protected preview.
-- On the separately authorized preview, keep a brief open and set `STUDIO_CAMPAIGN_ENABLED=false` for the next deployment. Leave ordinary Studio and Offers enabled. Verify that Today loses the starter, the open brief can no longer submit, and new pilot download reminders stop. Authorized members must still be able to review and export existing versions from Tasks. Verify that versions, audit history, receipts, usage and reports remain intact.
+- The simulated pause and refusal scenarios cover how an open client responds to `503 ai_paused` and `404 not_found`.
+
+#### Local flag-off rehearsal
+
+Run the [rollback scenario](../../e2e/acceptance/studio-campaign.spec.ts) from the repository root with the existing acceptance prerequisites (installed dependencies, Playwright Chromium, Docker with `postgres:16`, and a checkout without local `.env` files). Run the command in PowerShell.
+
+```powershell
+$env:CONVERSATION_STUDIO_ENABLED = 'true'
+pnpm exec playwright test --config playwright.acceptance.config.ts e2e/acceptance/studio-campaign.spec.ts --grep 'flag-off rollback'
+```
+
+On a Windows checkout with dependencies linked outside the repository, set `$env:SME_TEST_WEBPACK = '1'` before running the command. The enabled Kinnso CI job also selects this scenario through the campaign spec.
+
+The test creates and delivers a version and records a posting report using disposable PostgreSQL, Auth and model fixtures. It restarts only Next on the same loopback origin with `STUDIO_CAMPAIGN_ENABLED=false`, retaining the session, database, model fixture and workspace allowlist. The restarted server must hide the starter and brief, refuse fresh campaign writes and reject download reminders. Ordinary Studio and Offers must still load. Tasks must open and download the saved version without charging another delivery. The test compares the stored history and model request count across the switch.
+
+#### Protected preview gate
+
+- With separate authorization, use a protected preview of the candidate with an isolated database and Auth target. Keep a brief open, set `STUDIO_CAMPAIGN_ENABLED=false` for the preview, and redeploy it. Leave ordinary Studio and Offers enabled and keep the live pilot flag untouched. Verify that Today loses the starter, the open brief can no longer submit, and downloads stop creating pilot reminders. Authorized members must still be able to review and export existing versions from Tasks. Compare versions, audit history, receipts, usage and reports across the switch.
 - In the restricted rehearsal record, capture the candidate revision, dates, role and rollback results, request and version references, provider attempts, delivery counts and redacted timings. Keep owner text, credentials and operational identifiers out of source control.
 
 Stop enrolment on a wrong-shop result, a fabricated commercial claim, unintended external action, duplicate charge or unresolved provider cost. Disable the pilot and reconcile the affected operation before resuming. Use the [study protocol and blank workbook](../implementation/owner-platform-v1/STUDIO-CAMPAIGN-PILOT.md) after a successful protected rehearsal. Local test results do not establish live market readiness.
