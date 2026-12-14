@@ -400,7 +400,7 @@ test.describe("Owner Studio guided promotion", () => {
         expect(count("deliveries")).toBe("0");
         expect(count("action_applications")).toBe("0");
         const reminders = new Set<string>();
-        const modes = market === "hk" ? ["copy", "copy", "export"] : ["export", "export", "copy"];
+        const modes = ["copy", "export", "copy"];
         for (const [index, mode] of modes.entries()) {
           const receipt = page.waitForResponse(r => r.url().endsWith(`/api/versions/${revised.versionId}/export`));
           const pending = page.waitForResponse(r => r.url().endsWith("/copy-follow-up") && r.request().method() === "POST");
@@ -525,14 +525,10 @@ test.describe("Owner Studio guided promotion", () => {
       const { merchant, lunch, prepare } = await openHongKongBrief(page, environment);
       const attempts = (await modelRequests(environment.llm)).length;
       if (change === "reconfirmed") {
-        const second = await page.context().newPage();
-        try {
-          await second.goto(`/en/owner/${merchant.slug}/actions/new?mode=offer&location=primary`);
-          await expect(second.getByText("Weekday lunch", { exact: true })).toBeVisible();
-          await changeOffer(second, lunch);
-        } finally {
-          await second.close();
-        }
+        // Change the disposable offer through the authenticated API while the
+        // brief stays open. This isolates stale-submission refusal from tab
+        // lifecycle behavior.
+        await changeOffer(page, lunch);
       } else {
         // Move only the disposable offer's window into the past. Preserve the
         // confirmed revision to isolate expiry from the optimistic edit lock.
@@ -845,6 +841,26 @@ test.describe("Owner Studio guided promotion", () => {
     await page.getByRole("link", { name: studioText("en").header.back, exact: true }).click();
     await expect(page.locator(".workspace-shell")).toBeVisible({ timeout: 30_000 });
     await expect(page.getByText(studioText("en").errors.not_found, { exact: true })).toHaveCount(0);
+    await tab.close();
+  });
+
+  test("HK · Other · switching accounts in another tab clears an open Studio review before it can be reused", async ({ page, environment }) => {
+    const { merchant, lunch, review } = await firstDraft(page, environment, "other");
+    await review.click();
+    const panel = page.getByRole("dialog");
+    await expect(panel).toContainText(lunch.body);
+    const tab = await page.context().newPage();
+    expect((await tab.request.post("/api/auth/sign-out")).status()).toBe(200);
+    await signIn(tab, environment, merchant, "manager");
+
+    await page.bringToFront();
+    // Headless Chromium can keep both tabs visible. Exercise the same
+    // unfocus and return checks the browser emits when the user switches.
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await expect(page.getByText(lunch.body, { exact: true })).toHaveCount(0);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByText(lunch.body, { exact: true })).toHaveCount(0);
     await tab.close();
   });
 

@@ -3,12 +3,13 @@
 import { ArrowUpRight, X } from "lucide-react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { Component, lazy, Suspense, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { Component, lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import type { ActionDetailViewProps } from "@/components/workspace/action-detail-view"
 import { campaignReviewCopy } from "@/components/workspace/action-detail/campaign-copy"
 import type { PrototypeLocale } from "@/lib/copy"
 import { studioCampaignCopy } from "@/lib/copy-studio-campaign"
+import { EXPECTED_ACTOR } from "@/lib/workspace/expected-actor"
 import { useRevokeStudioReview } from "./draft-session"
 import { useStudioOverlay } from "./use-studio-overlay"
 import styles from "./campaign-review.module.css"
@@ -36,18 +37,24 @@ class ReviewEditorBoundary extends Component<{ locale: PrototypeLocale; children
 type Props = {
   locale: PrototypeLocale
   workspaceSlug: string
+  workspaceId: string
+  userId: string
   locationSlug: string
   conversationId: string
   requestId: string | null
   review: ActionDetailViewProps | null
 }
 
-export function CampaignReview({ locale, workspaceSlug, locationSlug, conversationId, requestId, review: authorized }: Props) {
+export function CampaignReview({
+  locale, workspaceSlug, workspaceId, userId, locationSlug, conversationId, requestId, review: authorized,
+}: Props) {
   const router = useRouter()
   const revoke = useRevokeStudioReview()
   const [revoked, setRevoked] = useState(false)
+  const [concealed, setConcealed] = useState(false)
+  const check = useRef<AbortController | null>(null)
   // The fallback link is outside the editor and needs the same exact target.
-  const review = !revoked && requestId && authorized?.inScope && authorized.role !== "viewer" &&
+  const review = !revoked && !concealed && requestId && authorized?.inScope && authorized.role !== "viewer" &&
     authorized.initialVersionId && authorized.detail.versions.some(version =>
       version.id === authorized.initialVersionId && version.action_id === authorized.detail.action.id)
     ? authorized : null
@@ -89,6 +96,53 @@ export function CampaignReview({ locale, workspaceSlug, locationSlug, conversati
     }
   }, [target])
   useStudioOverlay({ active: true, rootRef, initialFocusRef: closeRef, returnFocusRef, onClose: close })
+
+  useEffect(() => {
+    if (!authorized || !requestId) return
+    function conceal() {
+      check.current?.abort()
+      setConcealed(true)
+    }
+    async function restore() {
+      if (document.visibilityState === "hidden") return
+      check.current?.abort()
+      const controller = new AbortController()
+      check.current = controller
+      setConcealed(true)
+      try {
+        const response = await fetch(
+          `/api/studio/conversations?workspaceId=${encodeURIComponent(workspaceId)}`,
+          {
+            method: "HEAD", cache: "no-store", credentials: "same-origin",
+            headers: { [EXPECTED_ACTOR]: userId }, signal: controller.signal,
+          },
+        )
+        if (controller.signal.aborted) return
+        if (response.status === 204) setConcealed(false)
+        else if ([401, 403, 404].includes(response.status)) {
+          setRevoked(true)
+          revoke?.()
+        }
+      } catch {
+        // An unavailable verification leaves the sensitive review concealed.
+      } finally {
+        if (check.current === controller) check.current = null
+      }
+    }
+    function visibility() {
+      if (document.visibilityState === "hidden") conceal()
+      else void restore()
+    }
+    window.addEventListener("blur", conceal)
+    window.addEventListener("focus", restore)
+    document.addEventListener("visibilitychange", visibility)
+    return () => {
+      check.current?.abort()
+      window.removeEventListener("blur", conceal)
+      window.removeEventListener("focus", restore)
+      document.removeEventListener("visibilitychange", visibility)
+    }
+  }, [authorized, requestId, revoke, userId, workspaceId])
 
   useLayoutEffect(() => {
     // Same-workspace Back is outside the Studio draft provider's leave guard.
@@ -150,7 +204,9 @@ export function CampaignReview({ locale, workspaceSlug, locationSlug, conversati
               },
             }} />
           </ReviewEditorBoundary>
-          : <p className="p-4" role="alert">{t.unavailable}</p>}
+          : concealed
+            ? <p className="p-4" role="status">{t.accessCheck}</p>
+            : <p className="p-4" role="alert">{t.unavailable}</p>}
       </section>
     </div>
   )

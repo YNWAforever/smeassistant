@@ -80,6 +80,28 @@ describe("GET /api/studio/conversations", () => {
     expect(mocks.createConversation).not.toHaveBeenCalled();
   });
 
+  it("reports removed campaign capability to a returning tab without reading its chats", async () => {
+    vi.stubEnv("CONVERSATION_HOME_ENABLED", "true");
+    vi.stubEnv("OFFER_PROMOTIONS_ENABLED", "true");
+    vi.stubEnv("STUDIO_CAMPAIGN_ENABLED", "false");
+    vi.stubEnv("STUDIO_CAMPAIGN_WORKSPACE_IDS", WORKSPACE_ID);
+    const { HEAD } = await import("./route");
+    const request = () => new Request(
+      `https://app.test/api/studio/conversations?workspaceId=${WORKSPACE_ID}`,
+      { method: "HEAD", headers: { "x-sme-expected-actor": "user-1" } },
+    );
+
+    const disabled = await HEAD(request());
+    expect(disabled.status).toBe(204);
+    expect(disabled.headers.get("x-sme-campaign-enabled")).toBe("false");
+
+    vi.stubEnv("STUDIO_CAMPAIGN_ENABLED", "true");
+    const enabled = await HEAD(request());
+    expect(enabled.status).toBe(204);
+    expect(enabled.headers.get("x-sme-campaign-enabled")).toBe("true");
+    expect(mocks.listConversations).not.toHaveBeenCalled();
+  });
+
   it("filters the entire rail for a scoped manager even without a location filter", async () => {
     mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", [LOCATION_ID]));
     mocks.listConversations.mockResolvedValue([row, { ...row, location_id: null }, { ...row, location_id: "elsewhere" }]);

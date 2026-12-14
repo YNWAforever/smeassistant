@@ -227,7 +227,8 @@ export default async function StudioPage(props: OwnerPageProps) {
   return <StudioReviewBoundary key={`${workspaceId}:${actorId}:${conversation.id}`} locale={locale} workspaceSlug={page.workspaceSlug}>
     {studio}
     <CampaignReview key={requestId}
-      locale={locale} workspaceSlug={page.workspaceSlug} locationSlug={scope.locationSlug}
+      locale={locale} workspaceSlug={page.workspaceSlug} workspaceId={workspaceId} userId={membership.userId}
+      locationSlug={scope.locationSlug}
       conversationId={conversation.id} requestId={requestId} review={review} />
   </StudioReviewBoundary>;
 }

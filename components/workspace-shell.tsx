@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { usePathname, useSearchParams } from "next/navigation"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import {
   BarChart3,
   Bell,
@@ -14,7 +14,7 @@ import {
   Search,
   Settings,
 } from "lucide-react"
-import { useEffect, type ReactNode } from "react"
+import { useCallback, useEffect, type ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -209,6 +209,8 @@ export function WorkspaceShell({ locale, workspace, children }: { locale: Protot
 export function WorkspacePageFrame({ locale, workspace, userId, demo = false, children }: { locale: string; workspace: ShellWorkspace; userId?: string; demo?: boolean; children: ReactNode }) {
   const safeLocale = normaliseLocale(locale)
   const pathname = usePathname()
+  const router = useRouter()
+  const refreshServerState = useCallback(() => router.refresh(), [router])
   // StudioView keys its reader on the authorized branch and conversation.
   // A bookmark's original query can temporarily disagree with that branch
   // during hydration. Rekeying the shell on the stale query would remount
@@ -223,7 +225,8 @@ export function WorkspacePageFrame({ locale, workspace, userId, demo = false, ch
         <EnvironmentBar locale={safeLocale} show={demo} />
         <StudioDraftProvider key={JSON.stringify([workspace.assistant?.workspaceId, workspace.slug, userId ?? workspace.account.email])}
           locale={safeLocale} workspaceSlug={workspace.slug} userId={userId}
-          workspaceId={workspace.conversationEnabled ? workspace.assistant?.workspaceId : undefined}>
+          workspaceId={workspace.conversationEnabled ? workspace.assistant?.workspaceId : undefined}
+          refreshServerState={refreshServerState}>
           <ConversationNavigationProvider key={inStudio ? "studio" : "outside-conversation"}>
             <WorkspaceShell locale={safeLocale} workspace={workspace}>{children}</WorkspaceShell>
           </ConversationNavigationProvider>

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { Component, type ReactNode } from "react"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
 import type { ActionDetailViewProps } from "@/components/workspace/action-detail-view"
 import { CampaignReview } from "./campaign-review"
@@ -24,7 +24,7 @@ const authorized = {
 } as ActionDetailViewProps
 function sheet(review: ActionDetailViewProps | null) {
   return <RouteBoundary><CampaignReview locale="en" workspaceSlug="shop" locationSlug="all"
-    conversationId="chat" requestId="request" review={review} /></RouteBoundary>
+    workspaceId="workspace" userId="owner" conversationId="chat" requestId="request" review={review} /></RouteBoundary>
 }
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
@@ -46,4 +46,30 @@ it("never offers the task fallback on an unauthorized or missing review", () => 
     view.rerender(sheet({ ...authorized, ...change }))
     expect(screen.queryByRole("link", { name: "Open task" })).toBeNull()
   }
+})
+
+it("hides review text while the window is unfocused and returns only after access is revalidated", async () => {
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+  vi.stubGlobal("fetch", fetcher)
+  render(sheet(authorized))
+  expect(screen.getByRole("dialog")).toBeVisible()
+  expect(screen.getByRole("link", { name: "Open task" })).toBeVisible()
+
+  fireEvent(window, new Event("blur"))
+  expect(screen.queryByRole("link", { name: "Open task" })).toBeNull()
+  expect(screen.getByRole("status")).toHaveTextContent(/review hidden until your access is verified/i)
+
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"))
+  })
+  await waitFor(() => expect(fetcher).toHaveBeenCalledOnce())
+  expect(fetcher).toHaveBeenCalledWith(
+    "/api/studio/conversations?workspaceId=workspace",
+    expect.objectContaining({
+      method: "HEAD",
+      headers: { "x-sme-expected-actor": "owner" },
+    }),
+  )
+  await waitFor(() => expect(screen.getByRole("link", { name: "Open task" })).toBeVisible())
 })
