@@ -14,9 +14,11 @@ describe("campaign submission", () => {
     const baseVersionId = randomUUID();
     expect(parseCampaignCommand({ ...request, baseVersionId, refinement: " Shorter " }))
       .toMatchObject({ baseVersionId, refinement: "Shorter" });
+    expect(parseCampaignCommand({ ...request, baseVersionId, refinement: "Warmer", inheritedLimit: 120 }).inheritedLimit).toBe(120);
     expect(parseCampaignCommand({ ...request, brief: { goal: "x".repeat(240) } }).brief.goal).toHaveLength(240);
   });
   it.each([
+    { inheritedLimit: 120 }, { baseVersionId: randomUUID(), refinement: "Retry", inheritedLimit: -1 },
     { baseVersionId: "missing" }, { refinement: "change it" }, { expectedOfferRevision: 0 },
     { expectedOfferRevision: 1.1 }, { channel: "both" }, { agentKey: "promotion_copy" },
     { brief: { goal: "  " } }, { brief: { goal: "lunch", price: 999 } },

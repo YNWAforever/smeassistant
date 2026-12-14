@@ -674,6 +674,20 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     expect((await runtime.query("SELECT workspace_id FROM brand_profiles WHERE workspace_id=$1", [workspaceId])).rows).toEqual([]);
   });
 
+  it("keeps an overlong campaign out of version history and restores its correction hint", async () => {
+    const { workspaceId, chat, actionId, submit, llm } = await scenario();
+    const first = await submit();
+    const requestId = randomUUID();
+    const result = await submit({ requestId, baseVersionId: first.versionId, refinement: "最多 20 字" });
+    expect(result.state).toBe("failed");
+    expect(llm).toHaveBeenCalledTimes(3);
+    const [state] = await readCampaignStates({ workspaceId, locationId: null, conversationId: chat.id }, actorId, [requestId], runtime);
+    expect(state).toMatchObject({ status: "failed", inputHint: "campaign_too_long", retryable: true });
+    expect((await runtime.query("SELECT id FROM output_versions WHERE action_id=$1", [actionId])).rows).toEqual([{ id: first.versionId }]);
+    const run = (await runtime.query("SELECT output,input_tokens,output_tokens FROM action_runs WHERE id=$1", [result.runId])).rows[0];
+    expect(run).toMatchObject({ output: null, input_tokens: 30, output_tokens: 24 });
+  });
+
   it("recovers an empty completion from the audit reason before and after a successful retry", async () => {
     const { workspaceId, campaign, chat, request, submit } = await scenario();
     const runId = await runs.queue(request);

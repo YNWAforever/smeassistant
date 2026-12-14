@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { studioCampaignCopy } from "@/lib/copy-studio-campaign"
 import type { StudioCampaignInputs } from "@/lib/studio/campaign"
 import type { CampaignState } from "@/lib/studio/campaign-state"
+import { campaignCharacterLimit } from "@/lib/studio/campaign-length"
 import { formatStudioCopy, studioText } from "@/lib/studio/copy"
 import type { StudioMessage } from "@/lib/studio/types"
 import type { StudioCampaignSelection } from "./campaign-brief"
@@ -119,8 +120,11 @@ export function useCampaignConversation(options: Options) {
   function refine() {
     const text = refinement?.text.trim()
     if (!refinement || !text || text.length > 240 || text.includes("\0") || !base?.command || locked || blocked) return
+    const limit = campaignCharacterLimit(base.command)
+    const goalLimit = campaignCharacterLimit({ brief: base.command.brief })
     flow.submit({ actionId: base.actionId, refinement: true,
-      command: { ...base.command, baseVersionId: refinement.versionId, refinement: text } })
+      command: { ...base.command, baseVersionId: refinement.versionId, refinement: text,
+        inheritedLimit: limit === goalLimit ? undefined : limit ?? null } })
   }
 
   function card(state: CampaignState) {

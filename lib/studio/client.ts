@@ -435,6 +435,8 @@ function matchesCampaign(row: unknown, requestId: string, conversationId: string
       !campaignId(command.offerId) || !Number.isSafeInteger(command.expectedOfferRevision) ||
       (command.baseVersionId !== null && !campaignId(command.baseVersionId)) ||
       (command.refinement !== undefined && typeof command.refinement !== "string") ||
+      (command.inheritedLimit !== undefined && (!command.refinement || (command.inheritedLimit !== null &&
+        (typeof command.inheritedLimit !== "number" || !Number.isInteger(command.inheritedLimit) || command.inheritedLimit < 1 || command.inheritedLimit > 99999)))) ||
       !isRecord(command.brief) || typeof command.brief.goal !== "string")) return false
   if (row.status === "ready") {
     return validVersion(row.version) && (row.latestEdit === undefined || validVersion(row.latestEdit)) &&
@@ -447,7 +449,7 @@ function matchesCampaign(row: unknown, requestId: string, conversationId: string
   return typeof row.usagePending === "boolean" && (row.retryable === undefined || typeof row.retryable === "boolean") &&
     (row.inputHint === undefined || row.inputHint === "brand_voice" || row.inputHint === "offer_change_required" || row.inputHint === "offer_conflict" ||
       row.inputHint === "offer_price_mismatch" || row.inputHint === "offer_dates_missing" || row.inputHint === "offer_prohibited_term" ||
-      row.inputHint === "no_model_output" || row.inputHint === "booking_method" || row.inputHint === "target_audience" || row.inputHint === "promotion_goal") &&
+      row.inputHint === "no_model_output" || row.inputHint === "campaign_too_long" || row.inputHint === "booking_method" || row.inputHint === "target_audience" || row.inputHint === "promotion_goal") &&
     (row.status === "failed" || row.status === "pending" || row.status === "needs_input" || row.status === "changed")
 }
 

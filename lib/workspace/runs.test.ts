@@ -1101,6 +1101,36 @@ describe("offer-backed promotion runs (spec §2.2)", () => {
       expect(finish.mock.calls[0][0].offerRevision).toBe(3);
     });
 
+    it("corrects an overlong campaign once and counts both calls, including emoji as one character", async () => {
+      const short = "😋 HK$1,280\n2026-10-05 to 2026-10-19. #dinner";
+      const max = Array.from(short).length;
+      const provider = vi.fn(async (_prompt: string) => promo(short)).mockResolvedValueOnce(promo(short + "!"));
+      expect(await submit({ campaign: { ...campaign, refinement: `全篇控制在 ${max} 字以內，連標籤` }, llm: provider }))
+        .toMatchObject({ state: "succeeded" });
+      expect(provider).toHaveBeenCalledTimes(2);
+      expect(provider.mock.calls[0][0]).toContain(`at most ${max} characters`);
+      expect(provider.mock.calls[1][0]).toContain(`previous body had ${max + 1} characters`);
+      expect(finish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        output: expect.objectContaining({ body: short }), usage: { inputTokens: 200, outputTokens: 100 },
+      }));
+    });
+
+    it("never saves or truncates an overlong result, even when the second attempt is too long", async () => {
+      const provider = vi.fn(async () => promo());
+      expect(await submit({ campaign: { ...campaign, refinement: "At most 40 characters" }, llm: provider }))
+        .toMatchObject({ state: "failed" });
+      expect(provider).toHaveBeenCalledTimes(2);
+      expect(finish.mock.calls[0][0]).toMatchObject({ output: null, reason: "campaign_too_long" });
+    });
+
+    it("does not repeat a character correction with unknown provider usage", async () => {
+      const provider = vi.fn(async () => ({ ...promo(), usage: { inputTokens: null, outputTokens: null } }));
+      expect(await submit({ campaign: { ...campaign, refinement: "請精簡到40字之內" }, llm: provider }))
+        .toMatchObject({ state: "failed" });
+      expect(provider).toHaveBeenCalledOnce();
+      expect(finish.mock.calls[0][0]).toMatchObject({ output: null, reason: "provider_usage_pending" });
+    });
+
     it("replays a queued request without start, finish or provider calls", async () => {
       queue.mockRejectedValueOnce(new CampaignReplay("existing", "queued"));
       expect(await submit()).toEqual({ runId: "existing", state: "queued", replayed: true });
