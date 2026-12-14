@@ -454,3 +454,8 @@ export function startPack(workspaceId: string, locationId: string | null): Promi
 export function getOpenPack(workspaceId: string, locationId: string | null): Promise<ClientResult<{ pack: PackOverview | null }>> {
   return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/packs?location=${locationId ? encodeURIComponent(locationId) : "none"}`, { method: "GET" });
 }
+
+/** Ends one AI app's connection to the workspace (owner: any; member: own). */
+export function disconnectAiConnection(workspaceId: string, connectionId: string): Promise<ClientResult<{ ok: true }>> {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/mcp-connections/${encodeURIComponent(connectionId)}`, { method: "DELETE" });
+}

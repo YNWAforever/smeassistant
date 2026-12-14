@@ -95,6 +95,44 @@ async function membershipDependency<T>(read: () => Promise<T>): Promise<T> {
   }
 }
 
+type AcceptedRow = NonNullable<Awaited<ReturnType<typeof loadAcceptedMembership>>>;
+
+/** Accepted row -> authorizeWorkspace -> member-only Membership. Shared by the page guards and `membershipForUser`. */
+function membershipFromRow(
+  row: AcceptedRow | null,
+  user: { id: string; email: string | null },
+  workspace: WorkspaceRefRow,
+): Membership | null {
+  const access = authorizeWorkspace({
+    membership: row ? { workspaceId: row.workspace_id, role: row.role } : null,
+    sessionUser: { id: user.id, email: user.email },
+  });
+  // Member-only on purpose. A staff allowlist hit without a membership must not
+  // open a merchant's workspace — the staff console is their surface.
+  if (access.kind !== "member" || !row) return null;
+  return {
+    workspaceId: access.workspaceId,
+    workspaceSlug: workspace.slug ?? "",
+    userId: access.userId,
+    email: row.email ?? user.email ?? "",
+    role: access.role,
+    locationScope: Array.isArray(row.location_scope) ? row.location_scope : null,
+  };
+}
+
+/**
+ * Fresh (uncached) membership for a user who is not on a session, such as an
+ * MCP connection's owner. Member-only: null when the user has no accepted row
+ * or the workspace is gone. Database failures throw, so an outage is never
+ * mistaken for "membership lost".
+ */
+export async function membershipForUser(userId: string, workspaceId: string): Promise<Membership | null> {
+  const workspace = await membershipDependency(() => loadWorkspaceRef({ id: workspaceId }));
+  if (!workspace) return null;
+  const row = await membershipDependency(() => loadAcceptedMembership(userId, workspaceId));
+  return membershipFromRow(row, { id: userId, email: null }, workspace);
+}
+
 type Decision =
   | { kind: "ok"; membership: Membership }
   | { kind: "none" }
@@ -110,22 +148,8 @@ async function decideMembership(
   opts: MembershipOptions,
 ): Promise<Decision> {
   const row = await membershipDependency(() => acceptedMembershipFor(user.id, workspace.id));
-  const access = authorizeWorkspace({
-    membership: row ? { workspaceId: row.workspace_id, role: row.role } : null,
-    sessionUser: { id: user.id, email: user.email },
-  });
-  // Member-only on purpose. A staff allowlist hit without a membership must not
-  // open a merchant's workspace — the staff console is their surface.
-  if (access.kind !== "member" || !row) return { kind: "none" };
-
-  const membership: Membership = {
-    workspaceId: access.workspaceId,
-    workspaceSlug: workspace.slug ?? "",
-    userId: access.userId,
-    email: row.email ?? user.email,
-    role: access.role,
-    locationScope: Array.isArray(row.location_scope) ? row.location_scope : null,
-  };
+  const membership = membershipFromRow(row, user, workspace);
+  if (!membership) return { kind: "none" };
   if (opts.minRole && !roleAtLeast(membership.role, opts.minRole)) return { kind: "forbidden" };
   if (opts.locationId && !inLocationScope(membership, opts.locationId)) return { kind: "forbidden" };
   return { kind: "ok", membership };

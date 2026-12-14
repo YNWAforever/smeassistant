@@ -36,7 +36,14 @@ describe('approved pinned transitive library exception', () => {
   ['introducer version', (s: string) => s.replaceAll('0.5.0-beta', '0.5.1-beta')],
   ['different introducer', (s: string) => s.replace("      '" + legacy + "': 2.79.0", "      '" + legacy + "': 2.79.0\n  'other-sdk@1.0.0':\n    dependencies:\n      '" + legacy + "': 2.79.0")],
   ['missing introducer package', (s: string) => s.replace("  '@neondatabase/auth@0.5.0-beta':", "  'other@0.5.0-beta':")],
-  ['importer resolution drift', (s: string) => s.replace('version: 0.5.0-beta(3yijzogyy2vckgrzzkan4ao7yi)', 'version: 0.5.0-beta(wrong)')],
+  ['importer resolution drift', (s: string) => {
+  // Derive the current peer-hash suffix from the @neondatabase/auth importer entry so a lock regeneration cannot turn this into a silent no-op.
+  const found = /('@neondatabase\/auth':\r?\n\s+specifier: 0\.5\.0-beta\r?\n\s+version: )(0\.5\.0-beta\([a-z0-9]+\))/.exec(s);
+  expect(found, 'importer entry with a resolution suffix must exist in pnpm-lock.yaml').not.toBeNull();
+  const mutated = s.replace(found![0], found![1] + '0.5.0-beta(wrong)');
+  expect(mutated).not.toBe(s);
+  return mutated;
+}],
   ['missing package record', (s: string) => s.replace("  '" + legacy + "@2.79.0':", "  'unrelated@2.79.0':")],
   ['integrity drift', (s: string) => s.replace('sha512-p2GKvdbF9d/', 'sha512-altered/')],
   ['lock importer drift', (s: string) => s.replace('specifier: 0.5.0-beta', 'specifier: ^0.5.0-beta')],

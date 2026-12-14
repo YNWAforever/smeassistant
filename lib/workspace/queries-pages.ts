@@ -191,6 +191,10 @@ export interface MeasurementRow {
   created_at: string;
   /** The after-snapshot's location; NULL for a workspace-wide action. */
   location_id: string | null;
+  /** The measured action's own location (NULL = all locations). Optional so existing fixtures keep compiling. */
+  action_location_id?: string | null;
+  /** When the after-scan was observed (Postgres text); null when the snapshot is gone. Optional, as above. */
+  after_observed_at?: string | null;
 }
 
 /**
@@ -344,6 +348,12 @@ export interface InsightsModel {
   deliveries: DeliveredWorkRow[];
   /** What the latest scan measured per source, for "what we couldn't check" (QA F-06); null without a scan. */
   headModuleStates?: SnapshotRecord["moduleStates"] | null;
+  /**
+   * Modules measured in both scans of the head's comparable diff (scan_diffs.intersection_modules,
+   * engine spelling `gbp | ig | aeo`); empty when not comparable. A metric delta is honest only
+   * for these (§3.5.3).
+   */
+  headIntersectionModules?: string[];
 }
 
 export interface AuditEventRow {
@@ -1094,6 +1104,7 @@ export async function getInsights(ctx: WorkspaceContext, scope: LocationScope): 
     perLocation,
     deliveries,
     headModuleStates: head?.moduleStates ?? null,
+    headIntersectionModules: headDiff?.comparable ? headDiff.intersection_modules ?? [] : [],
   };
 }
 

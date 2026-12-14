@@ -53,7 +53,7 @@ export function EmptyState({ kind, title, body, action, actionHref, locale, leve
  * `reference` is a short, non-sensitive code (Next's error digest) the owner
  * can quote to Fimmick; `secondary` is an optional way out, such as a link home.
  */
-export function ErrorState({ onRetry, body, reference, secondary, locale, level }: { onRetry?: () => void; body?: string; reference?: string; secondary?: ReactNode; locale: PrototypeLocale; level?: 1 | 2 }) {
+export function ErrorState({ onRetry, title, body, reference, secondary, locale, level }: { onRetry?: () => void; title?: string; body?: string; reference?: string; secondary?: ReactNode; locale: PrototypeLocale; level?: 1 | 2 }) {
   const t = copy[locale].ui.states
   const actions = onRetry || secondary
     ? <div className="flex flex-wrap justify-center gap-2">{onRetry && <Button onClick={onRetry} className="min-h-11"><RotateCcw aria-hidden="true" />{t.retry}</Button>}{secondary}</div>
@@ -63,7 +63,7 @@ export function ErrorState({ onRetry, body, reference, secondary, locale, level 
       tone="error"
       live="assertive"
       icon={<EmptyIllustration kind="error" />}
-      title={t.errorTitle}
+      title={title ?? t.errorTitle}
       body={body ?? t.errorBody}
       action={<>{actions}{reference && <p className="kinnso-state-reference text-xs text-ink-3">{fill(t.reference, { code: reference })}</p>}</>}
       level={level}

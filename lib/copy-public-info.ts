@@ -27,7 +27,7 @@ export type PublicInfoCopy = {
     title: string
     pillars: Item[]
     approval: { title: string; steps: Item[] }
-    retention: { title: string; body: string; link: string }
+    retention: { title: string; body: string; link: string; aiApps: string }
   }
 }
 
@@ -109,6 +109,7 @@ export const infoEn: PublicInfoCopy = {
       title: "Retention and deletion",
       body: "Scan evidence, drafts, assets, audit events, connection tokens and billing records each need their own purpose and retention rule. Customer data is not used for model training without explicit contractual consent.",
       link: "Read measurement limitations",
+      aiApps: "If you connect an AI app, what it reads is covered by that AI company's own terms. You can disconnect it any time in Settings.",
     },
   },
 }
@@ -191,6 +192,7 @@ export const infoZhHK: PublicInfoCopy = {
       title: "保留與刪除",
       body: "掃描證據、草稿、素材、審計事件、連接憑證及帳單紀錄，各自需要用途及保留規則。未有明確合約同意，客戶資料不會用於訓練模型。",
       link: "查看量度限制",
+      aiApps: "如果你連接 AI 應用程式，其讀取的資料受該 AI 公司自己的條款約束。你隨時可以在設定中中斷連接。",
     },
   },
 }
@@ -273,6 +275,7 @@ export const infoZhTW: PublicInfoCopy = {
       title: "保留與刪除",
       body: "掃描證據、草稿、素材、稽核事件、連接憑證與帳單紀錄，各自需要用途與保留規則。未經明確合約同意，客戶資料不會用於訓練模型。",
       link: "查看量測限制",
+      aiApps: "若你連接 AI 應用程式，它所讀取的內容受該 AI 公司自己的條款規範。你隨時可以在設定中中斷連接。",
     },
   },
 }
