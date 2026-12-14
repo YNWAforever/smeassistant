@@ -1,5 +1,7 @@
 # Owner Studio Eight-Owner Pilot and Integration Implementation Plan
 
+> Superseded by `2026-12-14-owner-studio-clean-room-pilot.md` after the legacy provider run was quarantined.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Close the Owner Studio release gates, run a balanced eight-owner Hong Kong and Taiwan pilot, and select one evidence-backed integration slice without automatic publishing or unresolved spending.

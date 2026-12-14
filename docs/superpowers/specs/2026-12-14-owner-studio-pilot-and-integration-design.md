@@ -1,5 +1,7 @@
 # Owner Studio Eight-Owner Pilot and Integration Design
 
+> Superseded by `2026-12-14-owner-studio-clean-room-pilot-design.md` after the legacy provider run was quarantined.
+
 ## Status
 
 Approved for implementation planning on 14 December 2026. This design does not approve production enrolment, live model spending, publishing or starting the pilot.
