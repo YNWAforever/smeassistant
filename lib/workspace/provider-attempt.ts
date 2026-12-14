@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { LLMOptions, LLMOutcome } from "@/lib/llm";
-import type { ProviderUsageObservation } from "./provider-usage";
+import type { ProviderAttempt, ProviderUsageObservation } from "./provider-usage";
 import type { ActionRunRepository, ProviderUsageAttribution } from "@/lib/repositories/artifacts";
 
 type Recorder = Pick<ActionRunRepository, "beginProviderAttempt" | "observeProviderAttempt">;
@@ -15,6 +15,7 @@ export async function invokeProviderAttempt(input: {
   persistence: unknown;
   attribution: Omit<ProviderUsageAttribution, "attemptId">;
   model: string | null;
+  provider?: ProviderAttempt["provider"];
   options: LLMOptions;
   call: (options: LLMOptions) => Promise<LLMOutcome>;
 }): Promise<LLMOutcome> {
@@ -40,7 +41,11 @@ export async function invokeProviderAttempt(input: {
   const attribution = { ...input.attribution, attemptId: randomUUID() };
   // Must commit before any network effect. A failure cannot spend then lose
   // the existence/identity of the request.
-  await recorder.beginProviderAttempt({ ...attribution, model: input.model, startedAt: new Date() });
+  const sessionId = input.options.sessionId;
+  await recorder.beginProviderAttempt({
+    ...attribution, model: input.model, startedAt: new Date(),
+    ...(input.provider === "opencode" && sessionId === attribution.runId ? { provider: input.provider, sessionId } : {}),
+  });
   let observationAttempted = false;
   const observe = async (observation: ProviderUsageObservation) => {
     observationAttempted = true;

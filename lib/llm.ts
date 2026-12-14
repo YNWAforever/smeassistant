@@ -21,9 +21,11 @@ import type { ExecutionBudget } from "./jobs/execution-budget";
 // MissingSessionID unless the request carries `x-opencode-session` (one stable id
 // per conversation) and the client names itself in User-Agent
 // (https://opencode.ai/docs/go/#where-can-i-use-it).
-const OPENCODE_BASE_URL = "https://opencode.ai/inference/go/v1";
+const OPENCODE_ORIGIN = "https://opencode.ai";
+const OPENCODE_BASE_URL = `${OPENCODE_ORIGIN}/inference/go/v1`;
 const USER_AGENT = "sme-scanner/1.0";
-const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+const OPENROUTER_ORIGIN = "https://openrouter.ai";
+const OPENROUTER_BASE_URL = `${OPENROUTER_ORIGIN}/api/v1`;
 const OPENCODE_MODEL = "deepseek-v4.1-flash";
 const OPENROUTER_MODEL = "openai/gpt-4o-mini";
 
@@ -36,19 +38,31 @@ const BASE_URL = (process.env.LLM_BASE_URL ?? "").trim().replace(/\/$/, "");
 const MODEL = (process.env.LLM_MODEL ?? "").trim();
 const REFERER = process.env.NEXT_PUBLIC_APP_URL ?? "https://smescanner.fimmick.com";
 
+function httpsOrigin(baseUrl: string): string | null {
+  try {
+    const url = new URL(baseUrl);
+    return url.protocol === "https:" && !url.username && !url.password ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
 function resolveLLMConfig() {
   const hasOpenCodeKey = OPENCODE_API_KEY.length > 0 || LLM_API_KEY.length > 0;
   const hasOpenRouterKey = OPENROUTER_KEY.length > 0;
   const baseUrl = BASE_URL || (hasOpenCodeKey ? OPENCODE_BASE_URL : hasOpenRouterKey ? OPENROUTER_BASE_URL : OPENCODE_BASE_URL);
-  const usingOpenRouterBase = baseUrl.includes("openrouter.ai");
-  const usingOpenCodeBase = baseUrl.includes("opencode.ai");
+  const origin = httpsOrigin(baseUrl);
+  const usingOpenRouterBase = origin === OPENROUTER_ORIGIN;
+  const usingOpenCodeBase = origin === OPENCODE_ORIGIN;
 
   let apiKey = "";
   if (usingOpenRouterBase) {
     apiKey = OPENROUTER_KEY;
   } else if (usingOpenCodeBase) {
     apiKey = OPENCODE_API_KEY || LLM_API_KEY;
-  } else {
+  } else if (!/opencode\.ai|openrouter\.ai/i.test(baseUrl)) {
+    // Preserve explicitly configured custom gateways. A misconfigured named
+    // provider must never fall through to the other gateway's credentials.
     apiKey = OPENCODE_API_KEY || LLM_API_KEY || OPENROUTER_KEY;
   }
 
@@ -61,6 +75,12 @@ function resolveLLMConfig() {
 
 export function llmConfigured(): boolean {
   return resolveLLMConfig().configured;
+}
+
+/** The model and provider selected by the native transport, safe to persist. */
+export function llmTransportIdentity(): { model: string; provider?: "opencode" } {
+  const { model, configured, usingOpenCodeBase } = resolveLLMConfig();
+  return configured && usingOpenCodeBase ? { model, provider: "opencode" } : { model };
 }
 
 /** Host only, never the full URL/key, for a failure log. */
@@ -378,7 +398,8 @@ async function trackedCompletion(request: (signal: AbortSignal) => Promise<Respo
       try { data = await response.json(); }
       catch {
         if (closed) return hardEnd;
-        await observe({ state: "unknown", usage: { inputTokens: null, outputTokens: null }, reason: "invalid_provider_response", late });
+        await observe({ state: "unknown", usage: { inputTokens: null, outputTokens: null },
+          reason: "invalid_provider_response", late, ...(providerRequestId ? { providerRequestId } : {}) });
         return { ok: false, code: "invalid_provider_response", retryable: false, usagePending: true };
       }
       if (closed) return hardEnd;

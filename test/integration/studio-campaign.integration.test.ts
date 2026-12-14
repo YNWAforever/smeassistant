@@ -686,6 +686,40 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     expect((await runtime.query("SELECT id FROM output_versions WHERE action_id=$1", [actionId])).rows).toEqual([{ id: first.versionId }]);
     const run = (await runtime.query("SELECT output,input_tokens,output_tokens FROM action_runs WHERE id=$1", [result.runId])).rows[0];
     expect(run).toMatchObject({ output: null, input_tokens: 30, output_tokens: 24 });
+    const { rows } = await runtime.query(
+      "SELECT payload FROM audit_events WHERE entity_id=$1 AND event='run.failed'", [result.runId],
+    );
+    expect(rows).toEqual([{ payload: {
+      locale: "zh-HK", agent_key: "promotion_copy", action_id: actionId, reason: "campaign_too_long",
+      length_correction: { limit: 20, original: 34, final: 34, corrected: false },
+    } }]);
+  });
+
+  it("audits a dispatched length correction on success without storing campaign wording in the payload", async () => {
+    const { actionId, submit, llm } = await scenario();
+    const first = await submit();
+    const original = await llm.mock.results[0].value;
+    const body = JSON.parse(original.text).body;
+    llm.mockResolvedValueOnce({ ...original, text: JSON.stringify({ title: "Lunch", body: `${body} 😋` }) });
+    const result = await submit({
+      requestId: randomUUID(), baseVersionId: first.versionId, refinement: "At most 34 characters",
+    });
+    expect(result).toMatchObject({ state: "succeeded", versionNo: 2 });
+    expect(llm).toHaveBeenCalledTimes(3);
+    const { rows } = await runtime.query(
+      "SELECT payload FROM audit_events WHERE entity_id IN ($1,$2) AND event='run.succeeded' ORDER BY entity_id=$1 DESC",
+      [first.runId, result.runId],
+    );
+    expect(rows).toEqual([
+      { payload: {
+        locale: "zh-HK", agent_key: "promotion_copy", action_id: actionId,
+        version_id: first.versionId, version_no: 1,
+      } },
+      { payload: {
+        locale: "zh-HK", agent_key: "promotion_copy", action_id: actionId, version_id: result.versionId, version_no: 2,
+        length_correction: { limit: 34, original: 36, final: 34, corrected: true },
+      } },
+    ]);
   });
 
   it("recovers an empty completion from the audit reason before and after a successful retry", async () => {

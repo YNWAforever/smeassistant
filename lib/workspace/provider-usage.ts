@@ -14,6 +14,8 @@ export interface ProviderAttempt extends Omit<ProviderUsageObservation, "state">
   startedAt: string;
   finishedAt?: string;
   model: string | null;
+  provider?: "opencode";
+  sessionId?: string;
   state: "pending" | ProviderUsageObservation["state"];
   costUsd: number | null;
 }
@@ -52,15 +54,24 @@ function summarize(attempts: Record<string, ProviderAttempt>): ProviderUsageReco
     knownCostUsd: Math.round(rows.reduce((total, row) => total + (row.costUsd ?? 0), 0) * 1e6) / 1e6 };
 }
 
-export function beginProviderUsage(previous: ProviderUsageRecord | null, input: { id: string; model: string | null; startedAt: string }): ProviderUsageRecord {
-  if (!input.id || !Number.isFinite(Date.parse(input.startedAt))) throw new Error("invalid_provider_attempt");
+export function beginProviderUsage(
+  previous: ProviderUsageRecord | null,
+  { id, model, startedAt, provider, sessionId }: Pick<ProviderAttempt, "id" | "model" | "startedAt" | "provider" | "sessionId">,
+): ProviderUsageRecord {
+  if (!id || !Number.isFinite(Date.parse(startedAt))) throw new Error("invalid_provider_attempt");
+  if ((provider !== undefined || sessionId !== undefined) && (provider !== "opencode" || !sessionId)) {
+    throw new Error("invalid_provider_attempt");
+  }
   const attempts = { ...previous?.attempts };
-  if (attempts[input.id]) {
-    if (attempts[input.id].model !== input.model) throw new Error("provider_attempt_conflict");
+  const existing = attempts[id];
+  if (existing) {
+    if (existing.model !== model || existing.provider !== provider || existing.sessionId !== sessionId) {
+      throw new Error("provider_attempt_conflict");
+    }
     return previous!;
   }
-  attempts[input.id] = { ...input, sequence: Object.keys(attempts).length + 1, state: "pending",
-    usage: { inputTokens: null, outputTokens: null }, costUsd: null };
+  attempts[id] = { id, model, startedAt, ...(provider && sessionId ? { provider, sessionId } : {}),
+    sequence: Object.keys(attempts).length + 1, state: "pending", usage: { inputTokens: null, outputTokens: null }, costUsd: null };
   return summarize(attempts);
 }
 export function settleProviderUsage(previous: ProviderUsageRecord, id: string, observation: ProviderUsageObservation, finishedAt: string): ProviderUsageRecord {
@@ -81,4 +92,22 @@ export function settleProviderUsage(previous: ProviderUsageRecord, id: string, o
     return previous;
   }
   return summarize({ ...previous.attempts, [id]: { ...attempt, ...observation, finishedAt, costUsd: computeCostUsd(observation.usage, attempt.model) } });
+}
+
+/** Supplement incomplete measurements only after verification. Ordinary observations stay immutable. */
+export function completeVerifiedAttempt(previous: ProviderUsageRecord, id: string,
+  state: "reported" | "rejected", inputTokens: number, outputTokens: number, finishedAt: string): ProviderUsageRecord {
+  const attempt = previous.attempts[id];
+  const valid = (n: number) => Number.isSafeInteger(n) && n >= 0;
+  if (!attempt || !valid(inputTokens) || !valid(outputTokens) ||
+      (state === "rejected") !== (inputTokens === 0 && outputTokens === 0) ||
+      (attempt.state !== "unknown" && attempt.state !== "pending" && attempt.state !== state) ||
+      (attempt.usage.inputTokens !== null && attempt.usage.outputTokens !== null) ||
+      (attempt.usage.inputTokens !== null && attempt.usage.inputTokens !== inputTokens) ||
+      (attempt.usage.outputTokens !== null && attempt.usage.outputTokens !== outputTokens)) {
+    throw new Error("provider_settlement_conflict");
+  }
+  const usage = { inputTokens, outputTokens };
+  return summarize({ ...previous.attempts, [id]: { ...attempt, state, usage,
+    finishedAt, late: true, reason: "verified_settlement", costUsd: computeCostUsd(usage, attempt.model) } });
 }

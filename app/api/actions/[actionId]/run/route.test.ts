@@ -48,7 +48,10 @@ vi.mock("@/lib/workspace/run-notices", () => ({ sendDraftFailedNotice: mocks.sen
 vi.mock("@/lib/repositories/claims", () => ({
   recordClaimAuditEvent: (row: Record<string, unknown>) => mocks.db?.audit(row),
 }));
-vi.mock("@/lib/llm", () => ({ llmConfigured: () => true, llmCompleteDetailed: async (...args: unknown[]) => { const result = await mocks.llmComplete(...args); return result ? { ok: true, result } : { ok: false, code: "no_model_output", retryable: false }; },
+vi.mock("@/lib/llm", () => ({
+  llmConfigured: () => true,
+  llmTransportIdentity: () => ({ model: "fixture-action-model" }),
+  llmCompleteDetailed: async (...args: unknown[]) => { const result = await mocks.llmComplete(...args); return result ? { ok: true, result } : { ok: false, code: "no_model_output", retryable: false }; },
   llmComplete: (...args: unknown[]) => mocks.llmComplete(...args),
 }));
 vi.mock("@/lib/security/rate-limit", async (importOriginal) => ({
@@ -188,6 +191,9 @@ describe("guided campaign run", () => {
     expect(mocks.campaignEnabled).toHaveBeenCalledWith(WORKSPACE_ID);
     expect(prepareCampaign).toHaveBeenCalledWith({ actionId: ACTION_ID, actorId: "user-1", command: { ...campaign, brief: { goal: "Lunch" } } });
     expect(mocks.llmComplete.mock.calls[0][0]).toContain("Google Business post");
+    expect(mocks.db!.calls).toContainEqual(expect.objectContaining({
+      table: "action_runs", op: "insert", payload: expect.objectContaining({ model: "fixture-action-model" }),
+    }));
     expect(mocks.db!.rpc).toHaveBeenCalledOnce();
   });
 

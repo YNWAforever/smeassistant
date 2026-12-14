@@ -26,7 +26,7 @@ import {
   type AgentOutput,
 } from "@/lib/agents";
 import { localized, resolveText } from "@/lib/domain";
-import { llmComplete, llmCompleteDetailed, llmConfigured, type LLMUsage, type LLMOutcome } from "@/lib/llm";
+import { llmComplete, llmCompleteDetailed, llmConfigured, llmTransportIdentity, type LLMUsage, type LLMOutcome } from "@/lib/llm";
 import { runErrorLabel } from "@/lib/assistant/draft-failure";
 import { checkAiBudget } from "@/lib/budgets/ai";
 import { deriveFaqQuestions, profileFactFor } from "./faq-questions";
@@ -571,6 +571,8 @@ async function executeActionRun(db: ArtifactRepository, input: RunAgentInput): P
     throw new RunError("provider_unconfigured");
   }
 
+  const transport = input.llm || input.llmDetailed ? null : llmTransportIdentity();
+  const model = transport?.model ?? (process.env.LLM_MODEL || null);
   // F-14: a live run for this action ends the request here, before any model
   // call or second draft; the owner sees the first run's result on refresh.
   const runId = await persistence.queue({
@@ -589,7 +591,7 @@ async function executeActionRun(db: ArtifactRepository, input: RunAgentInput): P
       ...(offer ? { offer_id: offer.id, offer_revision: offer.revision } : {}),
     },
     promptVersion: agent.promptVersion,
-    model: process.env.LLM_MODEL || null,
+    model,
     now,
     ...(input.inputs && Object.keys(input.inputs).length
       ? { providedInputs: provided }
@@ -621,11 +623,13 @@ async function executeActionRun(db: ArtifactRepository, input: RunAgentInput): P
   // outcome (or thrown transport) replaces this with measured or unknown usage.
   let usage: LLMUsage = { inputTokens: 0, outputTokens: 0 };
   let offerIssue: FinishActionRunInput["offerIssue"];
+  let lengthCorrection: FinishActionRunInput["lengthCorrection"];
   let output: AgentOutput | null = null,
     reason: string | undefined,
     attempts = 0;
   try {
     const limit = campaign && campaignCharacterLimit(campaign);
+    let overrun: { limit: number; original: number } | undefined;
     let prompt = agent.buildPrompt(ctx);
     if (limit) prompt += `\nThe entire body must be at most ${limit} characters, including spaces, newlines, emoji and hashtags. Keep the price, dates and all terms. Remove optional wording first.`;
     // The route runs this inline under maxDuration (ROUTE_MAX_DURATION_MS).
@@ -658,13 +662,21 @@ async function executeActionRun(db: ArtifactRepository, input: RunAgentInput): P
         };
         outcome = await invokeProviderAttempt({
           persistence, attribution: { ...attribution, workspaceId: row.workspace_id },
-          model: process.env.LLM_MODEL || null, options,
+          model, options,
+          provider: campaign ? transport?.provider : undefined,
           call: async observedOptions => {
+            // The attempt recorder has admitted dispatch. Retain the retry
+            // even if its transport or usage reporting subsequently fails.
+            if (overrun) lengthCorrection = { ...overrun, final: null, corrected: false };
             if (input.llm) {
               const result = await input.llm(prompt, observedOptions);
               return result ? { ok: true, result } : { ok: false, code: "no_model_output", retryable: false };
             }
-            return (input.llmDetailed ?? llmCompleteDetailed)(prompt, observedOptions);
+            const completion = await (input.llmDetailed ?? llmCompleteDetailed)(prompt, observedOptions);
+            if (!completion.ok && (completion.code === "ai_paused" || completion.code === "provider_unconfigured")) {
+              lengthCorrection = undefined;
+            }
+            return completion;
           },
         });
       } catch {
@@ -691,8 +703,13 @@ async function executeActionRun(db: ArtifactRepository, input: RunAgentInput): P
       reason = output ? undefined : "invalid_output";
       if (output && limit && !output.facts_needed.length) {
         const length = Array.from(output.body).length;
+        if (lengthCorrection) {
+          lengthCorrection.final = length;
+          lengthCorrection.corrected = length <= limit;
+        }
         if (length > limit) {
           // Use only the existing validation retry, deadline and accounting. Never truncate offer terms.
+          overrun = { limit, original: length };
           output = null;
           reason = "campaign_too_long";
           prompt += `\nThe previous body had ${length} characters. Rewrite more concisely within ${limit} characters, without changing any offer facts.`;
@@ -774,6 +791,7 @@ async function executeActionRun(db: ArtifactRepository, input: RunAgentInput): P
     costUsd: computeCostUsd(usage),
     output,
     ...(offerIssue && { offerIssue }),
+    ...(lengthCorrection && { lengthCorrection }),
     ...(reason ? { error: reason === "offer_conflict" ? reason :
       runErrorLabel(locale, reason) === reason ? FRIENDLY_ERROR[locale] : runErrorLabel(locale, reason), reason } : {}),
     ...(offer ? { offerRevision: offer.revision } : {}),

@@ -43,7 +43,10 @@ vi.mock("../../lib/auth", async (original) => ({
     membership: state.membership,
   }),
 }));
-vi.mock("../../lib/llm", () => ({ llmConfigured: () => true, llmCompleteDetailed: async (...args: unknown[]) => { const result = await state.llm(...args); return result ? { ok: true, result } : { ok: false, code: "no_model_output", retryable: false }; },
+vi.mock("../../lib/llm", () => ({
+  llmConfigured: () => true,
+  llmTransportIdentity: () => ({ model: "fixture-action-model" }),
+  llmCompleteDetailed: async (...args: unknown[]) => { const result = await state.llm(...args); return result ? { ok: true, result } : { ok: false, code: "no_model_output", retryable: false }; },
   llmComplete: (...args: unknown[]) => state.llm(...args),
 }));
 vi.mock("../../lib/security/rate-limit", async (original) => ({
@@ -318,21 +321,26 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")(
         expect(res.status).toBe(200);
         expect(await res.json()).toMatchObject({ state: "succeeded" });
         expect(state.llm).toHaveBeenCalledTimes(2);
-        expect(
-          (
-            await runtime.query(
-              "SELECT input_tokens,output_tokens,state,requested_by FROM action_runs WHERE action_id=$1",
-              [action],
-            )
-          ).rows,
-        ).toEqual([
-          {
-            input_tokens: 110,
-            output_tokens: 52,
-            state: "succeeded",
-            requested_by: actor,
-          },
-        ]);
+        const { rows: runs } = await runtime.query(
+          `SELECT input_tokens, output_tokens, state, requested_by, model,
+             input #> '{provider_usage,attempts}' AS attempts
+           FROM action_runs WHERE action_id=$1`,
+          [action],
+        );
+        expect(runs).toMatchObject([{
+          input_tokens: 110,
+          output_tokens: 52,
+          state: "succeeded",
+          requested_by: actor,
+          model: "fixture-action-model",
+        }]);
+        const attempts = Object.values(runs[0].attempts);
+        expect(attempts).toHaveLength(2);
+        for (const attempt of attempts) {
+          expect(attempt).toMatchObject({ model: "fixture-action-model" });
+          expect(attempt).not.toHaveProperty("provider");
+          expect(attempt).not.toHaveProperty("sessionId");
+        }
         expect(
           (
             await runtime.query(

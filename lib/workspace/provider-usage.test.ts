@@ -9,6 +9,19 @@ describe("provider attempt usage", () => {
     expect(begin()).toMatchObject({ status: "pending", inputTokens: null, outputTokens: null, costUsd: null,
       attempts: { "attempt-1": { state: "pending", usage: { inputTokens: null, outputTokens: null } } } });
   });
+  it("stores flat session provenance and preserves it through settlement", () => {
+    const input = { id: "attempt-1", model: "fixture", startedAt, provider: "opencode" as const, sessionId: "run-1" };
+    const reservation = beginProviderUsage(null, { ...input, ...{ extra: "outside the attempt contract" } });
+    expect(reservation.attempts["attempt-1"]).toEqual({
+      ...input, sequence: 1, state: "pending", usage: { inputTokens: null, outputTokens: null }, costUsd: null,
+    });
+    const settled = settleProviderUsage(reservation, "attempt-1", measured, finishedAt);
+    expect(settled.attempts["attempt-1"]).toMatchObject({
+      model: "fixture", provider: "opencode", sessionId: "run-1", providerRequestId: "provider-1",
+    });
+    expect(beginProviderUsage(reservation, input)).toBe(reservation);
+    expect(() => beginProviderUsage(reservation, { ...input, sessionId: "another-run" })).toThrow("provider_attempt_conflict");
+  });
   it("settles late measured usage once and preserves request identity", () => {
     const settled = settleProviderUsage(begin(), "attempt-1", { ...measured, late: true }, finishedAt);
     expect(settled).toMatchObject({ status: "complete", inputTokens: 17, outputTokens: 9,
