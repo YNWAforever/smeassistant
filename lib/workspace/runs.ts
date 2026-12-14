@@ -9,6 +9,7 @@ import {
 import { assetRepository } from "@/lib/repositories/assets";
 import { offerRepository, type OfferRepository } from "@/lib/repositories/offers";
 import { conflictingOfferFacts, offerPriceMismatch, requestsOfferChange, type OfferEvidence } from "@/lib/agents/offer-checks";
+import { campaignCharacterLimit } from "@/lib/studio/campaign-length";
 import { CampaignReplay } from "@/lib/repositories/studio-campaign-run";
 import { CampaignError, parseCampaignCommand } from "@/lib/studio/campaign-command";
 import type { CampaignCommand } from "@/lib/studio/types";
@@ -624,7 +625,9 @@ async function executeActionRun(db: ArtifactRepository, input: RunAgentInput): P
     reason: string | undefined,
     attempts = 0;
   try {
-    const prompt = agent.buildPrompt(ctx);
+    const limit = campaign && campaignCharacterLimit(campaign);
+    let prompt = agent.buildPrompt(ctx);
+    if (limit) prompt += `\nThe entire body must be at most ${limit} characters, including spaces, newlines, emoji and hashtags. Keep the price, dates and all terms. Remove optional wording first.`;
     // The route runs this inline under maxDuration (ROUTE_MAX_DURATION_MS).
     // An old fixed "two attempts, 45 s each" loop once asked for 90 s of model
     // time inside a 60 s function: the platform killed the handler mid-second-attempt and
@@ -686,6 +689,15 @@ async function executeActionRun(db: ArtifactRepository, input: RunAgentInput): P
       }
       output = parseAgentOutput(outcome.result.text, agent.outputSchema);
       reason = output ? undefined : "invalid_output";
+      if (output && limit && !output.facts_needed.length) {
+        const length = Array.from(output.body).length;
+        if (length > limit) {
+          // Use only the existing validation retry, deadline and accounting. Never truncate offer terms.
+          output = null;
+          reason = "campaign_too_long";
+          prompt += `\nThe previous body had ${length} characters. Rewrite more concisely within ${limit} characters, without changing any offer facts.`;
+        }
+      }
       if (!output && (outcome.result.usage.inputTokens === null || outcome.result.usage.outputTokens === null)) {
         reason = "provider_usage_pending";
         break;

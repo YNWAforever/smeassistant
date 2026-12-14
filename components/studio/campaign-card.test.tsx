@@ -58,6 +58,21 @@ it.each([["en", "no text"], ["zh-HK", "冇產生文案"], ["zh-TW", "沒有產�
   },
 )
 
+it("shows the requested character budget on the selected wording only when a limit exists", () => {
+  const view = render(card(ready))
+  expect(screen.queryByText(/characters/)).toBeNull()
+  view.rerender(card({ ...ready, command: { ...command, refinement: "全篇控制在 120 字以內" },
+    version: { ...version, body: "😋\nHK$88 #午餐" } }))
+  expect(screen.getByRole("status")).toHaveTextContent("11 / 120 characters")
+})
+
+it.each(["en", "zh-HK", "zh-TW"] as const)("explains the missed character limit in %s", locale => {
+  render(<StudioCampaignCard {...props} locale={locale} state={{ ...work, status: "failed", usagePending: false,
+    inputHint: "campaign_too_long", retryable: true }} />)
+  expect(screen.getByRole("status")).toHaveTextContent(/character limit|字數上限/)
+  expect(screen.getByText(/^(Retry|再試|重試)$/)).toBeEnabled()
+})
+
 it("explains older offer conflicts without inviting a blind retry", () => {
   render(<StudioCampaignCard {...props} locale="zh-TW" state={{ ...work, status: "failed", usagePending: false, inputHint: "offer_conflict" }} />)
   expect(screen.getByRole("status")).toHaveTextContent(/幣別.*日期.*編輯簡報/)

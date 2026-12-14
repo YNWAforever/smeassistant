@@ -143,6 +143,7 @@ export type CampaignCommand = {
   brief: CampaignBrief
   voice?: "warm" | "professional" | "playful" | "direct"
   refinement?: string
+  inheritedLimit?: number | null
 }
 export type StudioCampaignPart = { kind: "campaign"; actionId: string; runId: string; requestId: string }
 

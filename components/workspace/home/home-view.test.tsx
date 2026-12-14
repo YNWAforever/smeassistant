@@ -116,6 +116,34 @@ describe("owner home v2", () => {
     expect(html).toContain("Review draft")
   })
 
+  it.each([
+    ["en", "View copy", "Open task"],
+    ["zh-HK", "查看文案", "開始做"],
+    ["zh-TW", "查看文案", "開始做"],
+  ] as const)("links to the exported version and reserves the copy label for promotions in %s", (locale, viewCopy, open) => {
+    for (const [templateKey, displayPhaseKey, deliveryState, label] of [
+      ["offer-instagram-post", "exported", "exported", viewCopy],
+      ["offer-google-post", "exported", "exported", viewCopy],
+      ["gbp-post", "exported", "exported", open],
+      ["offer-google-post", "approved_export_ready", "export_ready", open],
+    ] as const) {
+      const priority: ActionOverview = {
+        ...action,
+        id: "saved-task",
+        templateKey,
+        displayPhaseKey,
+        approvalState: "approved",
+        deliveryState,
+        latestVersion: { id: "saved-version", versionNo: 3, approvalState: "approved", deliveryState },
+      }
+      const html = renderToStaticMarkup(<HomeView locale={locale} workspaceSlug="shop" timezone="Asia/Hong_Kong" locations={[]}
+        brief={brief({ priority, openActions: [priority, action] })} role="owner" />)
+      const link = html.match(/<a [^>]*href="([^"]+\/actions\/saved-task\?[^"]+)"[^>]*>([^<]*)/)
+      expect(link?.[1]).toBe(`/${locale}/owner/shop/actions/saved-task?version=saved-version&amp;location=branch`)
+      expect(link?.[2]).toBe(label)
+    }
+  })
+
   it("shows the month as effort counts and never a score", () => {
     const html = renderToStaticMarkup(<HomeView locale="en" workspaceSlug="shop" timezone="Asia/Hong_Kong" locations={[]} brief={brief()} role="owner" />)
     expect(html).toContain("This month")

@@ -84,7 +84,7 @@ function toState(row: Row): CampaignState {
   if (command && command.baseVersionId !== row.latest_id) {
     // Keep the original failure understandable after the owner has fixed it.
     // Never offer to resubmit a stale command.
-    if (row.input_hint === "no_model_output") {
+    if (row.input_hint === "no_model_output" || row.input_hint === "campaign_too_long") {
       return { ...changed(), inputHint: row.input_hint, canStartBrief: false };
     }
     if (row.input_hint?.startsWith("offer_") && row.input_hint !== "offer_change_required") {
@@ -93,7 +93,7 @@ function toState(row: Row): CampaignState {
     return changed();
   }
   const hint = row.input_hint ?? (row.needs_input && missingField(row.facts_needed));
-  const retryable = canGenerate && !row.needs_input && (!row.input_hint || row.input_hint === "no_model_output") &&
+  const retryable = canGenerate && !row.needs_input && (!row.input_hint || row.input_hint === "no_model_output" || row.input_hint === "campaign_too_long") &&
     ["failed", "timed_out", "cancelled"].includes(row.state);
   return { ...ref, status: row.needs_input ? "needs_input" : "failed", usagePending,
     ...(retryable && { retryable }), ...(command && hint && { inputHint: hint }) };
@@ -129,12 +129,13 @@ export async function readCampaignStates(
                  WHEN r.error='offer_conflict' THEN 'offer_conflict'
                  -- Even old runs have a structured reason in their scoped audit event.
                  -- Do not expose the stored error string or the provider response.
-                 WHEN r.state='failed' AND EXISTS (
-                   SELECT 1 FROM audit_events failure
+                 WHEN r.state='failed' THEN (
+                   SELECT failure.payload->>'reason' FROM audit_events failure
                    WHERE failure.workspace_id=r.workspace_id AND failure.entity_type='action_run'
                      AND failure.entity_id=r.id AND failure.event='run.failed'
-                     AND failure.payload->>'reason'='no_model_output'
-                 ) THEN 'no_model_output'
+                     AND failure.payload->>'reason' IN ('no_model_output','campaign_too_long')
+                   ORDER BY failure.id DESC LIMIT 1
+                 )
                  WHEN r.output ? 'body' THEN NULL
                  WHEN (r.output->'facts_needed') ? 'offer_change_required' THEN 'offer_change_required'
                  WHEN (r.output->'facts_needed') ? 'brand_voice' THEN 'brand_voice' END AS input_hint,

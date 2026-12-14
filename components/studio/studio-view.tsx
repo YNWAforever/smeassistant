@@ -6,6 +6,7 @@ import { ArrowLeft, Download, FileText, Menu, MoreHorizontal, PanelRight, Plus, 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition } from "react"
 
 import { Button } from "@/components/ui/button"
+import { useIsMobile } from "@/hooks/use-mobile"
 import type { PrototypeLocale } from "@/lib/copy"
 import type { StudioCampaignInputs } from "@/lib/studio/campaign"
 import {
@@ -235,6 +236,8 @@ function StudioReader({
   const [loadingConversation, setLoadingConversation] = useState(false)
   const [locationSlug, setLocationSlug] = useState(initialLocationSlug)
   const [campaignOpen, setCampaignOpen] = useState(!!campaignInputs)
+  const [dismissedBriefKey, setDismissedBriefKey] = useState<number>()
+  const isMobile = useIsMobile()
   const [awaitingReader, setAwaitingReader] = useState(false)
   const [routing, startNavigation] = useTransition()
   const [verified, setVerified] = useState<StudioCitationRef[] | null>(null)
@@ -912,7 +915,7 @@ function StudioReader({
     setCampaignOpen(restore)
     syncUrl(null, locationSlug, restore)
     setRailOpen(false)
-    setFocusKey((key) => key + 1)
+    setFocusKey((key) => restore && isMobile ? 0 : key + 1)
   }
 
   async function loadList(scopedId: string | null) {
@@ -1040,6 +1043,21 @@ function StudioReader({
     newBrief: () => startConversation(true),
   })
   const { refinement } = campaign
+  const brief = !loadingConversation && !campaign.tail && campaign.brief &&
+    (campaign.brief.resume || dismissedBriefKey !== newChatKey) ? campaign.brief : null
+  const mobileBrief = isMobile && !!brief && !refinement && !streaming
+
+  function closeMobileBrief() {
+    brief?.onCancel?.()
+    // A saved "new" brief can reopen independently of the promotion URL.
+    // Dismiss it for this visit without discarding either draft.
+    setDismissedBriefKey(newChatKey)
+    if (!activeId) {
+      setCampaignOpen(false)
+      syncUrl(null)
+    }
+  }
+
   const submitDisabled = readerDisabled || campaign.pending || !!refinement?.disabled
   const homeHref = `/${locale}/owner/${workspaceSlug}?location=${encodeURIComponent(locationSlug)}`
   const notesHref = `/${locale}/owner/${workspaceSlug}/conversation/notes?location=${encodeURIComponent(locationSlug)}`
@@ -1170,18 +1188,25 @@ function StudioReader({
               error={error}
               onRetry={retry}
               canSaveVersions={canSaveVersions}
-              brief={campaign.tail || (campaign.brief && (
+              brief={campaign.tail || (brief && (
                 <StudioCampaignBrief
-                  key={campaign.brief.resume?.requestId ?? "new"}
+                  key={brief.resume?.requestId ?? "new"}
                   slot={slot}
                   workspaceSlug={workspaceSlug}
                   locationName={location?.name ?? workspaceName}
-                  {...campaign.brief}
+                  {...brief}
+                  onCancel={mobileBrief ? () => {
+                    closeMobileBrief()
+                    setFocusKey(key => key + 1)
+                  } : brief.onCancel}
                   onSwitchScope={() => {
                     locationSelect.current?.focus()
                     try { locationSelect.current?.showPicker?.() } catch { /* The focused native select remains usable. */ }
                   }}
-                  onPlanInChat={prepareStarter}
+                  onPlanInChat={message => {
+                    if (mobileBrief) closeMobileBrief()
+                    prepareStarter(message)
+                  }}
                 />
               ))}
               empty={
@@ -1200,33 +1225,37 @@ function StudioReader({
 
           {role === "viewer" && <p className="studio-role-note">{t.notices.viewer}</p>}
           {conversationReadOnly && <p className="studio-role-note">{t.notices.viewerShared}</p>}
-          <StudioEvidencePicker
-            key={JSON.stringify([workspaceId, locationSlug, newChatKey])}
-            locale={locale}
-            workspaceId={workspaceId}
-            locationId={locationId}
-            selected={evidence}
-            onAccessLost={revoke}
-            onChange={setEvidence}
-            disabled={submitDisabled || !!refinement}
-            canUpload={role === "owner"}
-          />
-          <StudioComposer
-            locale={locale}
-            refinement={refinement}
-            maxLength={refinement ? 240 : STUDIO_MESSAGE_MAX}
-            value={refinement?.text ?? draftText}
-            onChange={refinement?.onChange ?? setDraftText}
-            onSend={refinement?.onSend ?? (() => void send(draftText))}
-            onStop={stopTurn}
-            streaming={streaming}
-            disabled={composerDisabled}
-            submitDisabled={submitDisabled}
-            blockedNote={refinement?.note ?? blockedNote}
-            onClearBlocked={aiBlocked ? () => setAiBlocked(null) : undefined}
-            focusKey={!focusKey && (campaignOpen || draft.brief?.has("new")) ? undefined : focusKey}
-            dictationContext={JSON.stringify([workspaceId, locationSlug, activeId, newChatKey, refinement?.versionId])}
-          />
+          {!mobileBrief && (
+            <>
+              <StudioEvidencePicker
+                key={JSON.stringify([workspaceId, locationSlug, newChatKey])}
+                locale={locale}
+                workspaceId={workspaceId}
+                locationId={locationId}
+                selected={evidence}
+                onAccessLost={revoke}
+                onChange={setEvidence}
+                disabled={submitDisabled || !!refinement}
+                canUpload={role === "owner"}
+              />
+              <StudioComposer
+                locale={locale}
+                refinement={refinement}
+                maxLength={refinement ? 240 : STUDIO_MESSAGE_MAX}
+                value={refinement?.text ?? draftText}
+                onChange={refinement?.onChange ?? setDraftText}
+                onSend={refinement?.onSend ?? (() => void send(draftText))}
+                onStop={stopTurn}
+                streaming={streaming}
+                disabled={composerDisabled}
+                submitDisabled={submitDisabled}
+                blockedNote={refinement?.note ?? blockedNote}
+                onClearBlocked={aiBlocked ? () => setAiBlocked(null) : undefined}
+                focusKey={!focusKey && (campaignOpen || draft.brief?.has("new")) ? undefined : focusKey}
+                dictationContext={JSON.stringify([workspaceId, locationSlug, activeId, newChatKey, refinement?.versionId])}
+              />
+            </>
+          )}
         </section>
 
         {initialLocationSlug === locationSlug && <StudioContextPanel locale={locale} summary={contextSummary} open={contextOpen} onClose={closeContext} focusOnOpen={contextOpen} newActionHref={canSaveVersions && locationSlug !== "all" ? `/${locale}/owner/${workspaceSlug}/actions/new?location=${encodeURIComponent(locationSlug)}` : undefined} actionHrefBase={`/${locale}/owner/${workspaceSlug}/actions`} actionLocation={locationSlug} />}

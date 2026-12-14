@@ -7,6 +7,7 @@ import type { ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { PostingCheck } from "@/components/workspace/copy-follow-up-card"
 import type { PrototypeLocale } from "@/lib/copy"
+import { campaignCharacterLimit } from "@/lib/studio/campaign-length"
 import { studioCampaignCopy } from "@/lib/copy-studio-campaign"
 import type { CampaignState, CampaignVersion } from "@/lib/studio/campaign-state"
 import { formatStudioCopy, studioText } from "@/lib/studio/copy"
@@ -74,7 +75,8 @@ export function StudioCampaignCard({
   const newBrief = onNewBrief && <Button size="sm" variant="ghost" disabled={disabled} onClick={onNewBrief}>{t.newBrief}</Button>
   if (state.status !== "ready") {
     const check = state.status === "pending" || state.usagePending
-    const changed = state.inputHint === "no_model_output" ? t.previousEmpty :
+    const missedLimit = state.inputHint === "campaign_too_long"
+    const changed = missedLimit ? t.previousLong : state.inputHint === "no_model_output" ? t.previousEmpty :
       state.inputHint === "offer_conflict" ? t.previousConflict : t.changedWork
     const message = state.status === "changed" ? changed : state.status === "pending" ? t.pending :
       state.usagePending ? t.settling : state.inputHint ? t[state.inputHint] : state.status === "needs_input" ? t.needsInput : t.failed
@@ -98,6 +100,7 @@ export function StudioCampaignCard({
   const { newerWork } = state
   const selected = state.latestEdit ?? state.version
   const { posting, manualPosting, earlierReports = [] } = state
+  const limit = command && campaignCharacterLimit(command)
   const awaitingAnswer = selected.approval === "approved" && posting?.status === "pending" && posting.versionId === selected.versionId
   const showPosting = posting && (command || posting.status === "posted" || posting.status === "unknown")
   const checkLabel = state.usagePending && onCheck ? undefined : t.check
@@ -117,7 +120,8 @@ export function StudioCampaignCard({
     <CampaignReply locale={locale} requestId={requestId}>
       <div className="studio-campaign-output">
         <h3 role="status">{[formatStudioCopy(t.version, { n: selected.versionNo }), t[state.channel],
-          state.latestEdit && t.savedEdit, selected.approval === "approved" && t.approved].filter(Boolean).join(" · ")}</h3>
+          state.latestEdit && t.savedEdit, selected.approval === "approved" && t.approved,
+          limit && formatStudioCopy(t.characterBudget, { count: Array.from(selected.body).length, limit })].filter(Boolean).join(" · ")}</h3>
         <Wording version={selected} locale={locale} />
         {state.usagePending && checkButton && <div className="studio-campaign-buttons"><span role="status">{t.settling}</span>{checkButton}</div>}
         {newerWork && <p className="studio-campaign-note">{t.newer} <Link prefetch={false} href={withLocation(`${actions}/${state.actionId}`, locationSlug)}>{t.tasks}</Link></p>}

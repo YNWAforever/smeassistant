@@ -14,7 +14,8 @@ const schema = z.object({
   brief: z.object({ goal: text, audience: optionalText, bookingInstruction: optionalText }).strict(),
   voice: z.enum(["warm", "professional", "playful", "direct"]).optional(),
   refinement: text.optional(),
-}).strict().refine(command => !command.refinement || command.baseVersionId !== null);
+  inheritedLimit: z.number().int().positive().max(99999).nullable().optional(),
+}).strict().refine(command => command.refinement ? command.baseVersionId !== null : command.inheritedLimit === undefined);
 
 export type CampaignFailure = "invalid_campaign" | "forbidden" | "offer_changed" | "version_conflict"
   | "request_conflict" | "conversation_busy" | "conversation_unavailable";

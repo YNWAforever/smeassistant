@@ -278,6 +278,63 @@ describe("Studio promotion entry", () => {
     within(screen.getByRole("navigation", { name: t.rail.listLabel })).getByRole("button", { name: chat.title }),
   )
 
+  it("returns to the unsent chat draft when a fresh mobile brief is cancelled", () => {
+    vi.stubGlobal("innerWidth", 390)
+    installFetch(() => jsonResponse({}, 500))
+    const view = render(<StudioView {...baseProps()} />)
+    fireEvent.change(composer(), { target: { value: "Unsent question" } })
+    window.history.replaceState(null, "", "/conversation?new=1&ask=promote_offer")
+    view.rerender(<StudioView {...baseProps({ campaignInputs })} />)
+
+    expect(screen.getByRole("heading", { name: "Promotion brief" })).toHaveFocus()
+    expect(screen.queryByRole("textbox", { name: t.composer.label })).toBeNull()
+    expect(screen.queryByRole("button", { name: t.evidence.title })).toBeNull()
+    fireEvent.change(screen.getByLabelText(/What should this promotion achieve/), { target: { value: "Lunch crowds" } })
+    fireEvent.click(button("Cancel"))
+
+    expect(screen.queryByRole("heading", { name: "Promotion brief" })).toBeNull()
+    expect(window.location.search).not.toContain("ask=promote_offer")
+    expect(composer()).toHaveValue("Unsent question")
+    expect(composer()).toHaveFocus()
+    expect(button(t.composer.send)).toBeEnabled()
+    expect(button(t.evidence.title)).toBeVisible()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("opens the mobile composer with the planning question when no offers are available", () => {
+    vi.stubGlobal("innerWidth", 390)
+    installFetch(() => jsonResponse({}, 500))
+    render(<StudioView {...baseProps({ campaignInputs: { ...campaignInputs, offers: [], offerCount: 0, status: "no_offers" } })} />)
+    fireEvent.click(button("Plan in chat"))
+    expect(screen.queryByRole("heading", { name: "Promotion brief" })).toBeNull()
+    expect(composer().value).toContain("Help me plan a promotion")
+    expect(composer()).toHaveFocus()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("keeps mobile chat and refinement accessible after editing a saved brief", async () => {
+    vi.stubGlobal("innerWidth", 390)
+    installFetch(() => jsonResponse({ campaigns: [ready] }))
+    render(<StudioView {...resumed} />)
+    await screen.findByText(version.body)
+    fireEvent.change(composer(), { target: { value: "Unsent question" } })
+    fireEvent.click(button("Edit brief"))
+    expect(screen.getByRole("heading", { name: "Promotion brief" })).toHaveFocus()
+    expect(screen.queryByRole("textbox", { name: t.composer.label })).toBeNull()
+    fireEvent.click(button("Cancel"))
+    expect(composer()).toHaveFocus()
+    expect(composer()).toHaveValue("Unsent question")
+
+    fireEvent.click(button("Edit brief"))
+    fireEvent.click(button("Refine in chat"))
+    expect(composer()).toHaveFocus()
+    expect(composer()).toHaveValue("")
+    fireEvent.change(composer(), { target: { value: "Shorter please" } })
+    fireEvent.click(button("Cancel"))
+    expect(composer()).toHaveFocus()
+    expect(composer()).toHaveValue("Unsent question")
+  })
+
   function fillBrief() {
     render(<StudioView {...baseProps({ campaignInputs })} />)
     fireEvent.change(screen.getByLabelText(/What should this promotion achieve/), { target: { value: " Lunch crowds " } })
@@ -371,7 +428,7 @@ describe("Studio promotion entry", () => {
     expect(fetchMock.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1)
   })
 
-  it("refine targets the selected saved edit", async () => {
+  it.each([undefined, 120])("refine targets the selected saved edit with prior ceiling %s", async limit => {
     const runs: CampaignCommand[] = []
     installFetch((url, init) => {
       if (url.endsWith("/run")) {
@@ -379,7 +436,7 @@ describe("Studio promotion entry", () => {
         return jsonResponse({ runId, state: "running" })
       }
       if (url.includes("/campaigns?")) return jsonResponse({ campaigns: new URL(url, window.location.origin).searchParams.getAll("requestId")
-        .map(id => id === requestId ? { ...ready, latestEdit } :
+        .map(id => id === requestId ? { ...ready, latestEdit, command: limit ? { ...command, baseVersionId: VERSION_ID, refinement: "最多120字" } : command } :
           { ...ready, command: runs[0], requestId: id, status: "pending", usagePending: false }) })
       return detail([marker(), marker(runs[0], 2)])
     })
@@ -394,7 +451,7 @@ describe("Studio promotion entry", () => {
     fireEvent.change(composer(), { target: { value: "  Shorter please  " } })
     fireEvent.click(button(t.composer.send))
     await screen.findByRole("button", { name: "Check status" })
-    expect(runs).toEqual([{ ...command, requestId: expect.not.stringMatching(requestId), baseVersionId: editId, refinement: "Shorter please" }])
+    expect(runs).toEqual([{ ...command, requestId: expect.not.stringMatching(requestId), baseVersionId: editId, refinement: "Shorter please", ...(limit && { inheritedLimit: limit }) }])
     expect(composer()).toHaveValue("Unsent question")
     expect(fetchMock.mock.calls.filter(([, init]) => init.method === "POST").map(([url]) => url)).toEqual([`/api/actions/${ACTION_ID}/run`])
   })

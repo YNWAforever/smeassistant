@@ -91,11 +91,11 @@ describe("campaign lookups", () => {
       expect(await readStudioCampaigns("workspace", conversation.id, [requestId])).toMatchObject({ ok: false, error: "invalid_response" })
     }
   })
-  it("accepts the empty draft hint but rejects unrecognised service messages", async () => {
+  it("accepts known draft failures but rejects unrecognised service messages", async () => {
     const row = { ...part, status: "failed", channel: "google", usagePending: false, retryable: true }
-    for (const inputHint of ["no_model_output", "private provider message"]) {
+    for (const inputHint of ["no_model_output", "campaign_too_long", "private provider message"]) {
       stubFetch(() => jsonResponse({ campaigns: [{ ...row, inputHint }] }))
-      expect((await readStudioCampaigns("workspace", conversation.id, [requestId])).ok).toBe(inputHint === "no_model_output")
+      expect((await readStudioCampaigns("workspace", conversation.id, [requestId])).ok).toBe(inputHint !== "private provider message")
     }
   })
 

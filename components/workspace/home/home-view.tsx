@@ -75,6 +75,8 @@ export function HomeView({
       ? withLocation(`${base}/business/integrations`, location)
       : withLocation(`${base}/actions/${encodeURIComponent(action.id)}${versionId ? `?version=${encodeURIComponent(versionId)}` : ""}`, location)
   const primaryHref = priority?.latestVersion ? hrefFor(priority, priority.latestVersion.id) : priority ? hrefFor(priority) : null
+  const exportedPromotion = priority?.displayPhaseKey === "exported" &&
+    (priority.templateKey === "offer-instagram-post" || priority.templateKey === "offer-google-post")
   const primaryLabel = role === "viewer"
     ? copy.view
     : priority?.latestVersion?.approvalState === "draft"
@@ -84,7 +86,7 @@ export function HomeView({
         ? copy.tryAgain
         : priority?.displayPhaseKey === "answers_saved"
           ? copy.continueTask
-          : copy.open
+          : exportedPromotion ? copy.viewCopy : copy.open
   const askHref = (ask: "promote_offer" | "write_ig" | "reply_reviews" | "plan_week") =>
     withLocation(`${base}/conversation?new=1&ask=${ask}`, location)
   const allTasks = <Link href={withLocation(`${base}/actions`, location)}>{copy.seeAllTasks}<ArrowRight aria-hidden="true" /></Link>

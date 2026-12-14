@@ -329,6 +329,7 @@ test.describe("Owner Studio guided promotion", () => {
         await setLunchOutput(environment.llm, body);
         const { goal, prepare } = await fillLunchBrief(page, merchant, market);
         const before = (await modelRequests(environment.llm)).length;
+        const refinement = "Use a warmer tone in at most 120 characters";
         const expectPrivate = watchPrivateText(page, [goal, booking, refinement, body]);
         // Keep the overflow menu on the same line as the New conversation
         // control even with a long English label at phone width.
@@ -366,6 +367,7 @@ test.describe("Owner Studio guided promotion", () => {
         expect(requests).toHaveLength(2);
         expect(campaignInput(requests[1])).toMatchObject({ brief: { goal, bookingInstruction: booking }, baseBody: body, refinement });
         await expect(page.getByText(finalText, { exact: true })).toBeVisible({ timeout: 30_000 });
+        await expect(page.getByText(`${Array.from(finalText).length} / 120 characters`, { exact: false })).toBeVisible();
         const review = page.getByRole("link", { name: "Review version 2", exact: true });
         await expect(review).toHaveAttribute("href", new RegExp(revised.versionId));
         expect(new URL(page.url()).searchParams.get("chat")).toBe(chat);
@@ -1014,6 +1016,13 @@ test.describe("Owner Studio guided promotion", () => {
       for (const currentWidth of [width, width === 390 ? 1440 : 390]) {
         await page.setViewportSize({ width: currentWidth, height: 900 });
         await expect(brief.getByLabel(t.goal)).toHaveValue(goal);
+        const composer = page.getByLabel(studioText(locale).composer.label, { exact: true });
+        if (currentWidth === 390) {
+          await expect(composer).toBeHidden();
+          await expect(brief.getByRole("button", { name: t.cancel, exact: true })).toBeVisible();
+        } else {
+          await expect(composer).toBeVisible();
+        }
         await expect(page.locator(".studio-new-chat")).toHaveAccessibleName(studioText(locale).header.newChat);
         const booking = brief.getByLabel(t.bookingInstruction);
         await booking.focus();
