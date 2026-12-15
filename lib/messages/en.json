@@ -42,6 +42,7 @@
   },
   "draftFailure": {
     "statusUnconfirmed": "We couldn't confirm the last draft finished. Check for a saved draft before writing another.",
+    "accountingPending": "AI drafting is paused while we check the last request. You can still open saved work.",
     "serviceUnavailable": "AI drafting is not available yet. Please contact support before trying again.",
     "tryLater": "The AI service could not complete this draft. Please try again later.",
     "providerLimited": "The AI service has reached a request or usage limit. Your existing draft is safe. You can edit and save it manually, or contact support to restore AI drafting.",

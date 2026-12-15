@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { LLMOptions, LLMOutcome } from "@/lib/llm";
 import type { ProviderAttempt, ProviderUsageObservation } from "./provider-usage";
 import type { ActionRunRepository, ProviderUsageAttribution } from "@/lib/repositories/artifacts";
+import type { PilotAiScope } from "@/lib/studio/pilot-ai";
 
 type Recorder = Pick<ActionRunRepository, "beginProviderAttempt" | "observeProviderAttempt">;
 /** Existing injected legacy test/adapter capabilities do not claim tracked transport. */
@@ -16,6 +17,7 @@ export async function invokeProviderAttempt(input: {
   attribution: Omit<ProviderUsageAttribution, "attemptId">;
   model: string | null;
   provider?: ProviderAttempt["provider"];
+  pilotAi?: PilotAiScope;
   options: LLMOptions;
   call: (options: LLMOptions) => Promise<LLMOutcome>;
 }): Promise<LLMOutcome> {
@@ -36,7 +38,8 @@ export async function invokeProviderAttempt(input: {
   const recorder = recorderOf(input.persistence);
   if (!recorder) {
     const options = optionsAtDispatch();
-    return expired() || (budget && (options.timeoutMs ?? 0) <= 0) ? unsent : input.call(options);
+    return expired() || (budget && (options.timeoutMs ?? 0) <= 0) ? unsent
+      : input.call(input.pilotAi ? { ...options, pilotAi: input.pilotAi } : options);
   }
   const attribution = { ...input.attribution, attemptId: randomUUID() };
   // Must commit before any network effect. A failure cannot spend then lose
@@ -71,7 +74,11 @@ export async function invokeProviderAttempt(input: {
   }
   let outcome: LLMOutcome;
   try {
-    outcome = await input.call({ ...options, onUsageObservation: observe });
+    outcome = await input.call({
+      ...options,
+      onUsageObservation: observe,
+      ...(input.pilotAi ? { pilotAi: { ...input.pilotAi, attemptId: attribution.attemptId } } : {}),
+    });
   } catch {
     await observe({ state: "unknown", usage: { inputTokens: null, outputTokens: null }, reason: "network_error" });
     return { ok: false, code: "network_error", retryable: false, usagePending: true };

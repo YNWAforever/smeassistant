@@ -5,7 +5,7 @@ import { runLiveAssistant, type LiveRunInput } from "@/lib/assistant/live";
 import { fallbackIntentFor } from "@/lib/assistant/templates";
 import { AiBudgetRefusal, type AiBudgetDecision } from "@/lib/budgets/ai";
 import { copy as appCopy, type PrototypeLocale } from "@/lib/copy";
-import type { LLMChatMessage, LLMStreamOutcome, LLMUsage } from "@/lib/llm";
+import type { LLMChatMessage, LLMOutcome, LLMStreamOutcome, LLMUsage } from "@/lib/llm";
 import { START_TASK_OBJECTIVE_MAX, type AssistantIntentId, type AssistantNextStep, type DemoAssistantRunResponse, type EvidenceReference } from "@/lib/pocket-assistant/contracts";
 import { goalTemplateKeys } from "@/lib/workspace/templates";
 import { studioText } from "./copy";
@@ -84,7 +84,7 @@ export interface StudioAppendMessageInput {
 
 /** The two model calls a turn can make, injected by the route's production wrapper. */
 export interface StudioTurnLlm {
-  classify(messages: LLMChatMessage[]): Promise<{ ok: true; result: { text: string; usage: LLMUsage } } | { ok: false; code: string }>;
+  classify(messages: LLMChatMessage[]): Promise<LLMOutcome>;
   answer(messages: LLMChatMessage[], onDelta?: (delta: string) => void): Promise<LLMStreamOutcome>;
 }
 
@@ -163,8 +163,12 @@ function budgetCode(decision: Extract<AiBudgetDecision, { allowed: false }>): St
 
 /** Provider/transport failures all read as "the AI provider is unavailable" to the owner. */
 function llmFailureCode(code: string): StudioErrorCode {
-  if (code === "ai_paused") return "ai_paused";
+  if (code === "ai_paused" || code === "ai_budget_reached" || code === "ai_accounting_pending") return code;
   return "ai_unavailable";
+}
+
+function isPilotBlockCode(code: string): code is "ai_paused" | "ai_budget_reached" | "ai_accounting_pending" {
+  return code === "ai_paused" || code === "ai_budget_reached" || code === "ai_accounting_pending";
 }
 
 function isMissingConversation(error: unknown): boolean {
@@ -344,6 +348,21 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
         classifierOutcome = null;
       }
       if (classifierOutcome?.ok) break;
+      if (classifierOutcome && classifierOutcome.retryable === false) break;
+    }
+    if (classifierOutcome && !classifierOutcome.ok && isPilotBlockCode(classifierOutcome.code)) {
+      const notice = copy.errors[classifierOutcome.code];
+      const content = `${copy.notices.failed}\n\n${notice}`;
+      return persistAndEmit(
+        { input, emitter, db, conversationId, workspaceId, actorId, cost },
+        {
+          content,
+          parts: [{ kind: "text", text: content }, { kind: "warning", code: classifierOutcome.code, text: notice }],
+          intent: null,
+          usage: null,
+        },
+        { ok: false, code: classifierOutcome.code, turn: "chat" },
+      );
     }
     if (classifierOutcome?.ok) classification = withStartTaskObjective(parseStudioClassification(classifierOutcome.result.text, allowlist), text);
 
@@ -511,13 +530,14 @@ async function executeAnswer(args: AnswerInput): Promise<StudioTurnResult> {
   }
 
   // Post-persistence provider failure: keep the thread continuous and honest.
-  const notice = copy.notices.failed;
+  const notice = isPilotBlockCode(outcome.code) ? copy.errors[outcome.code] : copy.notices.failed;
   const partial = typeof outcome.text === "string" && outcome.text.trim() ? outcome.text.trim() : null;
   const content = partial ? `${partial}\n\n${notice}` : notice;
-  const warningCode = outcome.code === "stream_interrupted" ? "stream_interrupted" : "ai_unavailable";
+  const warningCode = outcome.code === "stream_interrupted" ? "stream_interrupted"
+    : outcome.code === "ai_accounting_pending" ? "ai_accounting_pending" : "ai_unavailable";
   const parts: StudioMessagePart[] = [
     { kind: "text", text: content },
-    { kind: "warning", code: warningCode, text: outcome.code === "ai_paused" ? copy.errors.ai_paused : notice },
+    { kind: "warning", code: warningCode, text: notice },
   ];
   return persistAndEmit(args, {
     content,

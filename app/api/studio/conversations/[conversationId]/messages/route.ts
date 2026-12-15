@@ -321,10 +321,16 @@ async function handlePost(request: Request, params: Promise<{ conversationId: st
             if (missing.length) await lifetime.work(() => loadEvidence(missing));
             return refs.map((ref) => evidenceCache.get(evidenceKey(ref))).filter((context): context is StudioEvidenceContext => Boolean(context));
           },
-          llm: studioTurnLlm(turnBudget),
+          llm: studioTurnLlm(turnBudget, {
+            workspaceId: membership.workspaceId,
+            actorId: membership.userId,
+            conversationId,
+            providerSessionId: crypto.randomUUID(),
+          }),
           executionBudget: turnBudget,
           cancelSignal: cancel.signal,
           liveAssistant: input => runLiveAssistant({ ...input,
+            pilotAiConversationId: conversationId,
             executionBudget: turnBudget,
             persistence: studioDraftPersistence(turnSession, deadline),
             deferUsageSettlement: work => lifetime.completeWith(work),

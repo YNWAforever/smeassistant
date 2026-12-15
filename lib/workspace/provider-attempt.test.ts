@@ -94,7 +94,10 @@ describe("provider attempt reservation", () => {
     }));
   });
   it("holds an OpenCode campaign response with measured tokens but no request ID", async () => {
-    const persistence = { beginProviderAttempt: vi.fn(async () => {}), observeProviderAttempt: vi.fn(async () => {}) };
+    const persistence = {
+      beginProviderAttempt: vi.fn(async (_input: { attemptId: string }) => {}),
+      observeProviderAttempt: vi.fn(async () => {}),
+    };
     const call = vi.fn(async (options: LLMOptions) => {
       await options.onUsageObservation!({ state: "reported", usage: measured });
       return { ok: true as const, result: { text: "Fixture copy", usage: measured } };
@@ -137,5 +140,33 @@ describe("provider attempt reservation", () => {
     expect(persistence.observeProviderAttempt).toHaveBeenCalledWith(expect.objectContaining({
       observation: { state: "unknown", reason: "network_error", usage: { inputTokens: null, outputTokens: null } },
     }));
+  });
+  it("reuses the action attempt id for the pilot scope and records one observation", async () => {
+    const runId = "66666666-6666-4666-8666-666666666666";
+    const persistence = {
+      beginProviderAttempt: vi.fn(async (_input: { attemptId: string }) => {}),
+      observeProviderAttempt: vi.fn(async () => {}),
+    };
+    let observed: LLMOptions | undefined;
+    const call = vi.fn(async (options: LLMOptions) => {
+      observed = options;
+      await options.onUsageObservation!({ state: "reported", usage: measured, providerRequestId: "provider-1" });
+      return { ok: true as const, result: { text: "Reply", usage: measured } };
+    });
+    const pilotAi = {
+      workspaceId: "77777777-7777-4777-8777-777777777777",
+      actorId: "88888888-8888-4888-8888-888888888888",
+      purpose: "assistant_draft" as const,
+      conversationId: "99999999-9999-4999-8999-999999999999",
+      runId,
+      providerSessionId: runId,
+    };
+    await invokeProviderAttempt({
+      persistence, attribution: { ...attribution, runId }, model: "deepseek-v4.1-flash",
+      provider: "opencode", pilotAi, options: { sessionId: runId }, call,
+    });
+    const beginId = persistence.beginProviderAttempt.mock.calls[0][0].attemptId;
+    expect(observed?.pilotAi?.attemptId).toBe(beginId);
+    expect(persistence.observeProviderAttempt).toHaveBeenCalledTimes(1);
   });
 });

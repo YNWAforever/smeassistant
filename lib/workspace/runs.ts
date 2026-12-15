@@ -13,6 +13,7 @@ import { campaignCharacterLimit } from "@/lib/studio/campaign-length";
 import { CampaignReplay } from "@/lib/repositories/studio-campaign-run";
 import { CampaignError, parseCampaignCommand } from "@/lib/studio/campaign-command";
 import type { CampaignCommand } from "@/lib/studio/types";
+import type { PilotAiScope } from "@/lib/studio/pilot-ai";
 import { assetLocationScope, assetUsableByAction } from "@/lib/workspace/assets";
 import { inLocationScope, roleAtLeast, type Membership } from "@/lib/auth";
 import {
@@ -51,7 +52,7 @@ import { invokeProviderAttempt } from "./provider-attempt";
  * never overwrites an existing draft (a version is only created on success).
  */
 export type RunErrorCode =
-  "action_not_found" | "agent_unavailable" | "forbidden" | "ai_budget_reached" | "ai_paused" | "run_in_progress" | "provider_unconfigured" | "provider_usage_pending";
+  "action_not_found" | "agent_unavailable" | "forbidden" | "ai_budget_reached" | "ai_accounting_pending" | "ai_paused" | "run_in_progress" | "provider_unconfigured" | "provider_usage_pending";
 
 export class RunError extends Error {
   constructor(public readonly code: RunErrorCode) {
@@ -608,6 +609,14 @@ async function executeActionRun(db: ArtifactRepository, input: RunAgentInput): P
     ipHash: input.ipHash,
   };
   await persistence.start(attribution);
+  const pilotAi: PilotAiScope | undefined = campaign ? {
+    workspaceId: row.workspace_id,
+    actorId: input.actorId,
+    purpose: "campaign_generate",
+    conversationId: campaign.conversationId,
+    runId,
+    providerSessionId: runId,
+  } : undefined;
   if (blocking.length) {
     return persistence.finish({
       ...attribution,
@@ -662,8 +671,7 @@ async function executeActionRun(db: ArtifactRepository, input: RunAgentInput): P
         };
         outcome = await invokeProviderAttempt({
           persistence, attribution: { ...attribution, workspaceId: row.workspace_id },
-          model, options,
-          provider: campaign ? transport?.provider : undefined,
+          model, options, provider: transport?.provider, pilotAi,
           call: async observedOptions => {
             // The attempt recorder has admitted dispatch. Retain the retry
             // even if its transport or usage reporting subsequently fails.
@@ -688,6 +696,10 @@ async function executeActionRun(db: ArtifactRepository, input: RunAgentInput): P
       }
       usage = addUsage(usage, outcome.ok ? outcome.result.usage : outcome.usage, attempt === 0);
       if (!outcome.ok) {
+        if (outcome.code === "ai_accounting_pending" || outcome.code === "ai_budget_reached" || outcome.code === "ai_paused") {
+          reason = outcome.code;
+          break;
+        }
         reason = outcome.usagePending ? "provider_usage_pending" : outcome.code;
         // A 429 without a positive provider-supplied retry window must not
         // trigger an immediate second request that can deepen the rate limit.
@@ -785,16 +797,18 @@ async function executeActionRun(db: ArtifactRepository, input: RunAgentInput): P
   }
   // Persistence is outside the model catch: a rollback must surface as unavailable,
   // never a false succeeded/failed terminal result or a second finish attempt.
-  return persistence.finish({
+  const finished = await persistence.finish({
     ...attribution,
     usage,
     costUsd: computeCostUsd(usage),
     output,
     ...(offerIssue && { offerIssue }),
     ...(lengthCorrection && { lengthCorrection }),
-    ...(reason ? { error: reason === "offer_conflict" ? reason :
+    ...(reason ? { error: reason === "offer_conflict" || reason === "ai_accounting_pending" ? reason :
       runErrorLabel(locale, reason) === reason ? FRIENDLY_ERROR[locale] : runErrorLabel(locale, reason), reason } : {}),
     ...(offer ? { offerRevision: offer.revision } : {}),
     finishedAt: new Date(),
   });
+  if (reason === "ai_accounting_pending") throw new RunError("ai_accounting_pending");
+  return finished;
 }
