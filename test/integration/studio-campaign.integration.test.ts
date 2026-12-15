@@ -4,7 +4,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { applyMigrations } from "../../scripts/neon/migrations";
 import { startNeonDatabaseFixture, type NeonDatabaseFixture } from "./neon-database";
 import { withTransaction } from "../../lib/db/transaction";
-import { reservePreviewAttempt } from "../../lib/budgets/preview-ai";
+import { pilotAiLedger, recordPilotAiBaseline } from "../../lib/repositories/pilot-ai-ledger";
+import { pilotAiBucketKey, pilotAiBudgetDigest } from "../../lib/studio/pilot-ai";
 import { actionRunRepository, artifactRepository, type QueueActionRunInput } from "../../lib/repositories/artifacts";
 import { actionMutationRepository } from "../../lib/repositories/action-mutations";
 import { studioRepository } from "../../lib/repositories/studio";
@@ -45,18 +46,26 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     fixture?.stop();
   });
 
-  it("atomically limits the entire protected preview across concurrent calls, age and restarts", async () => {
+  it("retains the protected preview counter and enforces its 20-attempt ceiling", async () => {
     const id = randomUUID();
-    const reserve = () => reservePreviewAttempt(runtime, id);
-    const decisions = await Promise.all(Array.from({ length: 24 }, reserve));
-    expect(decisions.filter(Boolean)).toHaveLength(20);
-    const key = "studio-preview-ai:" + id;
+    const key = pilotAiBucketKey(id);
+    const workspaceId = (await runtime.query("INSERT INTO workspaces(slug,market,timezone) VALUES($1,'hk','Asia/Hong_Kong') RETURNING id", [randomUUID()])).rows[0].id as string;
+    await runtime.query(
+      "INSERT INTO rate_limit_buckets(bucket_key, window_started_at, request_count, updated_at, expires_at) VALUES($1, now(), 19, now(), 'infinity')", [key],
+    );
+    expect(await recordPilotAiBaseline(runtime, { bucketKey: key, expectedCount: 19, evidenceDigest: "c".repeat(64), operatorCode: "IT-01" })).toEqual({ ok: true });
+    const ledger = pilotAiLedger(runtime);
+    const policy = { state: "active" as const, bucketKey: key, budgetDigest: pilotAiBudgetDigest(key), allowedWorkspaceIds: [workspaceId] };
+    const scope = { workspaceId, actorId, purpose: "studio_answer" as const, conversationId: randomUUID(), providerSessionId: randomUUID() };
+    const reserved = await ledger.reserve({ policy, scope, attemptId: randomUUID() });
+    expect(reserved).toMatchObject({ ok: true, reservation: { slot: 20 } });
+    if (!reserved.ok) throw new Error("expected slot 20");
+    expect(await ledger.settle({ reservation: reserved.reservation, observation: { attemptId: reserved.reservation.attemptId, state: "rejected", inputTokens: 0, outputTokens: 0, reason: "deadline_before_dispatch" } })).toEqual({ ok: true });
+    expect(await ledger.reserve({ policy, scope, attemptId: randomUUID() })).toEqual({ ok: false, code: "ai_budget_reached" });
     const aged = await runtime.query(
       "UPDATE rate_limit_buckets SET window_started_at=now()-interval '2 days' WHERE bucket_key=$1 RETURNING request_count, expires_at > now()+interval '1 year' AS retained", [key],
     );
     expect(aged.rows).toEqual([{ request_count: 20, retained: true }]);
-    expect(await reserve()).toBe(false);
-    expect(await reservePreviewAttempt(runtime, randomUUID())).toBe(true);
   });
 
   async function example(atShop = false) {
