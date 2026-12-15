@@ -222,3 +222,15 @@ Stop before Task 3 if:
 3. Keep `AI_DRAFTS_PAUSED=true`.
 4. Redeploy Preview and confirm generation remains paused.
 5. Leave the legacy UAT incident quarantined.
+
+## Pilot AI attribution baseline and rollback (16 December 2026)
+
+The protected Preview now requires every AI request to be durable and attributable before the next request can run. This section is performed only during an explicitly approved Preview handoff and never authorizes inference.
+
+1. Keep `AI_DRAFTS_PAUSED=true` and verify the serving Preview is paused before reading or writing readiness data. No non-inference model-list check is needed for this step.
+2. Verify the Preview deployment is the exact `codex/studio-reliability-pilot` revision, `VERCEL_ENV` is Preview, `STUDIO_PREVIEW_AI_BUDGET_ID` is present, the model and base URL match `deepseek-v4.1-flash` and `https://opencode.ai/inference/go/v1`, and `STUDIO_CAMPAIGN_WORKSPACE_IDS` contains only the approved practice workspace UUIDs.
+3. In the isolated database, inspect the existing `rate_limit_buckets` row for `studio-preview-ai:<budget-id>` and the existing rehearsal evidence. Record the verified current count and evidence digest privately. Do not reset or create the row by this feature.
+4. After the private review, run `pnpm ops:pilot-ai-baseline -- --budget-id <id> --expected-count <0-20> --evidence-digest <64-hex> --operator-code <restricted-ref>` with the isolated database URL in `DATABASE_URL`. The command records the single baseline and refuses a missing bucket, count mismatch, existing baseline or existing attempts. It prints only a redacted digest prefix, count and result.
+5. Verify `AI_DRAFTS_PAUSED=true` remains in effect, the counter count is unchanged by the baseline check because the baseline is not a reservation, and no `pilot.ai_reserved`, `pilot.ai_settled` or `pilot.ai_hold` row exists from this step.
+6. For rollback, pause AI first and verify the pause on the serving Preview. Preserve the baseline, counter and ledger records. Never reset them or restore an older code path as a way to resume.
+7. Keep the `503` `ai_accounting_pending` notice localized and non-retryable. Do not expose provider references or raw errors to owners.
