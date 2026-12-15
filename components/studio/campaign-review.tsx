@@ -9,6 +9,7 @@ import type { ActionDetailViewProps } from "@/components/workspace/action-detail
 import { campaignReviewCopy } from "@/components/workspace/action-detail/campaign-copy"
 import type { PrototypeLocale } from "@/lib/copy"
 import { studioCampaignCopy } from "@/lib/copy-studio-campaign"
+import { subscribeAuthSessionChange } from "@/lib/identity/session-events"
 import { EXPECTED_ACTOR } from "@/lib/workspace/expected-actor"
 import { useRevokeStudioReview } from "./draft-session"
 import { useStudioOverlay } from "./use-studio-overlay"
@@ -22,6 +23,10 @@ const editorUnavailable = {
   en: "The editor couldn’t load. Open the task to review this version.",
   "zh-HK": "載入唔到編輯器。請開啟任務核對呢個版本。",
   "zh-TW": "無法載入編輯器。請開啟任務確認這個版本。",
+}
+
+function documentHidden(): boolean {
+  return document.visibilityState === "hidden"
 }
 
 /** Keep navigation outside both the pending and failed editor trees. */
@@ -51,13 +56,17 @@ export function CampaignReview({
   const router = useRouter()
   const revoke = useRevokeStudioReview()
   const [revoked, setRevoked] = useState(false)
-  const [concealed, setConcealed] = useState(false)
+  // Server authorization can become stale before hydration or while another
+  // tab switches accounts. Never paint the review until this tab verifies the
+  // current session.
+  const [concealed, setConcealed] = useState(true)
   const check = useRef<AbortController | null>(null)
   // The fallback link is outside the editor and needs the same exact target.
-  const review = !revoked && !concealed && requestId && authorized?.inScope && authorized.role !== "viewer" &&
+  const authorizedReview = requestId && authorized?.inScope && authorized.role !== "viewer" &&
     authorized.initialVersionId && authorized.detail.versions.some(version =>
       version.id === authorized.initialVersionId && version.action_id === authorized.detail.action.id)
     ? authorized : null
+  const review = !revoked && !concealed ? authorizedReview : null
   const rootRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
   const returnFocusRef = useRef<HTMLElement>(null)
@@ -98,14 +107,27 @@ export function CampaignReview({
   useStudioOverlay({ active: true, rootRef, initialFocusRef: closeRef, returnFocusRef, onClose: close })
 
   useEffect(() => {
-    if (!authorized || !requestId) return
+    if (!authorizedReview || !requestId) return
+    let active = true
     function conceal() {
       check.current?.abort()
-      setConcealed(true)
+      check.current = null
+      if (active) setConcealed(true)
     }
-    async function restore() {
-      if (document.visibilityState === "hidden") return
-      check.current?.abort()
+    async function restore(force = false) {
+      if (!active) return
+      if (force) {
+        check.current?.abort()
+        check.current = null
+      }
+      if (documentHidden()) {
+        setConcealed(true)
+        return
+      }
+      // Focus and visibilitychange can arrive together on return. One
+      // in-flight check is enough, while a real session change forces a
+      // fresh request that cannot reuse the previous session's result.
+      if (check.current) return
       const controller = new AbortController()
       check.current = controller
       setConcealed(true)
@@ -117,7 +139,7 @@ export function CampaignReview({
             headers: { [EXPECTED_ACTOR]: userId }, signal: controller.signal,
           },
         )
-        if (controller.signal.aborted) return
+        if (!active || controller.signal.aborted || documentHidden()) return
         if (response.status === 204) setConcealed(false)
         else if ([401, 403, 404].includes(response.status)) {
           setRevoked(true)
@@ -130,19 +152,27 @@ export function CampaignReview({
       }
     }
     function visibility() {
-      if (document.visibilityState === "hidden") conceal()
+      if (documentHidden()) conceal()
       else void restore()
     }
+    function resume() { void restore() }
+    void restore()
     window.addEventListener("blur", conceal)
-    window.addEventListener("focus", restore)
+    window.addEventListener("focus", resume)
+    window.addEventListener("pageshow", resume)
     document.addEventListener("visibilitychange", visibility)
+    const stopSessionChanges = subscribeAuthSessionChange(() => { void restore(true) })
     return () => {
+      active = false
       check.current?.abort()
+      check.current = null
+      stopSessionChanges()
       window.removeEventListener("blur", conceal)
-      window.removeEventListener("focus", restore)
+      window.removeEventListener("focus", resume)
+      window.removeEventListener("pageshow", resume)
       document.removeEventListener("visibilitychange", visibility)
     }
-  }, [authorized, requestId, revoke, userId, workspaceId])
+  }, [authorizedReview, requestId, revoke, userId, workspaceId])
 
   useLayoutEffect(() => {
     // Same-workspace Back is outside the Studio draft provider's leave guard.
@@ -204,7 +234,7 @@ export function CampaignReview({
               },
             }} />
           </ReviewEditorBoundary>
-          : concealed
+          : authorizedReview && concealed
             ? <p className="p-4" role="status">{t.accessCheck}</p>
             : <p className="p-4" role="alert">{t.unavailable}</p>}
       </section>

@@ -404,6 +404,13 @@ describe("Studio campaign review", () => {
   }
   beforeEach(() => {
     vi.clearAllMocks();
+    write.mockReset();
+    write.mockImplementation(async (input, init) => {
+      if (init?.method === "HEAD" && String(input).startsWith("/api/studio/conversations?workspaceId=")) {
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected fetch ${String(input)} ${init?.method ?? "GET"}`);
+    });
     vi.stubGlobal("fetch", write);
     clientMocks.approveVersion.mockReset();
     clientMocks.exportVersion.mockReset();
@@ -446,7 +453,7 @@ describe("Studio campaign review", () => {
     expect(card).toHaveAttribute("inert");
     const close = screen.getByRole("button", { name: "Close" });
     expect(close).toHaveFocus();
-    expect(screen.getByRole("link", { name: "Open task" })).toHaveAttribute("href",
+    expect(await screen.findByRole("link", { name: "Open task" })).toHaveAttribute("href",
       "/en/owner/shop/actions/act-1?location=central&chat=chat&from=studio&version=v2");
     fireEvent.click(await screen.findByRole("button", { name: "Edit text" }));
     fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "Keep this text" } });
