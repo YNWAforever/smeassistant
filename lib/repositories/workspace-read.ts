@@ -28,7 +28,10 @@ function pageLimit(value: number): number {
 
 const WORKSPACE_COLUMNS = "id, slug, business_name, market, tier, timezone, is_demo, instagram_handle, industry, district";
 const LOCATION_COLUMNS = "id, workspace_id, slug, name, address, district, is_primary, place_id";
-const INTERNAL_USAGE_EVENTS = ["run.provider_reserved", "run.usage_observed", "run.usage_reconciled"];
+const INTERNAL_USAGE_EVENTS = [
+  "run.provider_reserved", "run.usage_observed", "run.usage_reconciled",
+  "pilot.ai_reserved", "pilot.ai_settled", "pilot.ai_hold",
+];
 
 /** Audit events that count as "the owner did something this week". */
 const EFFORT_EVENTS = ["version.approved", "delivery.exported", "delivery.copied", "action.applied"];

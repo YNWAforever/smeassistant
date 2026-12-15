@@ -1,0 +1,91 @@
+import { describe, expect, it } from "vitest";
+import {
+  normalizePilotAiObservation,
+  summarizePilotAiHistory,
+} from "./pilot-ai-ledger";
+import { pilotAiBudgetDigest, pilotAiIdempotencyKey, type PilotAiObservation } from "@/lib/studio/pilot-ai";
+
+const digest = pilotAiBudgetDigest("studio-preview-ai:clean-pilot");
+const attemptOne = "11111111-1111-4111-8111-111111111111";
+const attemptTwo = "22222222-2222-4222-8222-222222222222";
+const workspace = "33333333-3333-4333-8333-333333333333";
+const actor = "44444444-4444-4444-8444-444444444444";
+const session = "55555555-5555-4555-8555-555555555555";
+const baseline = {
+  idempotency_key: pilotAiIdempotencyKey(digest, "baseline"),
+  event: "pilot.ai_baseline",
+  payload: { version: 1, budget_digest: digest, starting_count: 5, evidence_digest: "a".repeat(64), operator_code: "OP-01" },
+};
+function reservation(slot: number, attemptId: string) {
+  return {
+    idempotency_key: pilotAiIdempotencyKey(digest, "reserved", slot),
+    event: "pilot.ai_reserved",
+    payload: {
+      version: 1, budget_digest: digest, slot, attempt_id: attemptId, workspace_id: workspace,
+      actor_id: actor, purpose: "studio_answer", conversation_id: null, run_id: null, provider_session_id: session,
+    },
+  };
+}
+function settlement(slot: number, attemptId: string, overrides: Partial<PilotAiObservation> = {}) {
+  const observation: PilotAiObservation = {
+    attemptId, state: "reported", inputTokens: 12, outputTokens: 4, providerRequestId: `req-${slot}`, reason: "ok", ...overrides,
+  };
+  return {
+    idempotency_key: pilotAiIdempotencyKey(digest, "settled", slot),
+    event: "pilot.ai_settled",
+    payload: {
+      version: 1, budget_digest: digest, slot, attempt_id: attemptId, state: observation.state,
+      input_tokens: observation.inputTokens, output_tokens: observation.outputTokens,
+      provider_request_id: observation.providerRequestId ?? null, reason: observation.reason,
+    },
+  };
+}
+
+describe("pilot AI ledger history", () => {
+  it("accepts the verified starting count before the first reserved slot", () => {
+    const history = summarizePilotAiHistory({ events: [], digest, count: 5, hasBaseline: true, baselineCount: 5 });
+    expect(history).toMatchObject({ invalid: false, hold: false, settledAll: true, nextSlot: 6 });
+    expect(baseline.event).toBe("pilot.ai_baseline");
+  });
+
+  it("blocks on a pending or unknown prior slot and releases after a complete settlement", () => {
+    const pending = summarizePilotAiHistory({
+      events: [reservation(6, attemptOne)], digest, count: 6, hasBaseline: true, baselineCount: 5,
+    });
+    expect(pending).toMatchObject({ invalid: false, settledAll: false, nextSlot: null });
+    const settled = summarizePilotAiHistory({
+      events: [reservation(6, attemptOne), settlement(6, attemptOne)], digest, count: 6, hasBaseline: true, baselineCount: 5,
+    });
+    expect(settled).toMatchObject({ invalid: false, settledAll: true, nextSlot: 7 });
+    const unknown = summarizePilotAiHistory({
+      events: [reservation(6, attemptOne), settlement(6, attemptOne, { state: "unknown", inputTokens: null, outputTokens: null, providerRequestId: undefined, reason: "missing_provider_request_id" })],
+      digest, count: 6, hasBaseline: true, baselineCount: 5,
+    });
+    expect(unknown).toMatchObject({ invalid: true });
+  });
+
+  it("rejects duplicate provider identities and malformed records", () => {
+    const duplicate = summarizePilotAiHistory({
+      events: [
+        reservation(6, attemptOne), settlement(6, attemptOne),
+        reservation(7, attemptTwo), settlement(7, attemptTwo, { providerRequestId: "req-6" }),
+      ],
+      digest, count: 7, hasBaseline: true, baselineCount: 5,
+    });
+    expect(duplicate.hold).toBe(true);
+    const malformed = summarizePilotAiHistory({
+      events: [{ ...reservation(6, attemptOne), payload: { version: 1 } }], digest, count: 6, hasBaseline: true, baselineCount: 5,
+    });
+    expect(malformed.invalid).toBe(true);
+    const missingBaseline = summarizePilotAiHistory({ events: [], digest, count: 5, hasBaseline: false });
+    expect(missingBaseline.invalid).toBe(true);
+  });
+
+  it("holds missing identity or incomplete usage instead of settling reported", () => {
+    const base: PilotAiObservation = { attemptId: attemptOne, state: "reported", inputTokens: 4, outputTokens: 2, providerRequestId: "req-1", reason: "ok" };
+    expect(normalizePilotAiObservation({ ...base, providerRequestId: undefined })).toMatchObject({ state: "unknown", reason: "missing_provider_request_id" });
+    expect(normalizePilotAiObservation({ ...base, inputTokens: null })).toMatchObject({ state: "unknown", reason: "incomplete_usage" });
+    expect(normalizePilotAiObservation({ ...base, state: "rejected", inputTokens: 0, outputTokens: 0, reason: "deadline_before_dispatch" }))
+      .toMatchObject({ state: "rejected" });
+  });
+});
