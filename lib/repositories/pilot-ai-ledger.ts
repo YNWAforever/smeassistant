@@ -136,7 +136,7 @@ export function summarizePilotAiHistory(input: {
   baselineCount?: number | null;
 }): ParsedHistory {
   const { events, digest, count } = input;
-  let baseline: { startingCount: number } | null = input.hasBaseline && typeof input.baselineCount === "number"
+  const baseline: { startingCount: number } | null = input.hasBaseline && typeof input.baselineCount === "number"
     ? { startingCount: input.baselineCount } : null;
   const reservations = new Map<number, { attemptId: string }>();
   const settlements = new Map<number, PilotAiObservation>();

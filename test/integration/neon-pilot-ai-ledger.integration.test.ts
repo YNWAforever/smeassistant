@@ -82,10 +82,10 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI budget ledger", (
     const otherId = `race-${randomUUID().slice(0, 8)}`;
     const otherKey = pilotAiBucketKey(otherId);
     const otherPolicy = { ...policy, bucketKey: otherKey, budgetDigest: pilotAiBudgetDigest(otherKey) };
-    await pool.query(`INSERT INTO rate_limit_buckets(bucket_key, window_started_at, request_count, updated_at, expires_at) VALUES($1, now(), 19, now(), 'infinity')`, [otherKey]);
+    await pool.query(`INSERT INTO rate_limit_buckets(bucket_key, window_started_at, request_count, updated_at, expires_at) VALUES($1, now(), 18, now(), 'infinity')`, [otherKey]);
     expect(await recordPilotAiBaseline(pool, { bucketKey: otherKey, expectedCount: 20, evidenceDigest: "b".repeat(64), operatorCode: "OP-01" }))
       .toEqual({ ok: false, reason: "count_mismatch" });
-    expect(await recordPilotAiBaseline(pool, { bucketKey: otherKey, expectedCount: 19, evidenceDigest: "b".repeat(64), operatorCode: "OP-01" })).toEqual({ ok: true });
+    expect(await recordPilotAiBaseline(pool, { bucketKey: otherKey, expectedCount: 18, evidenceDigest: "b".repeat(64), operatorCode: "OP-01" })).toEqual({ ok: true });
     const ledger = pilotAiLedger(pool);
     const results = await Promise.all([
       ledger.reserve({ policy: otherPolicy, scope: scope(), attemptId: attempt() }),
@@ -96,7 +96,10 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI budget ledger", (
     const winner = results.find(result => result.ok);
     if (!winner?.ok) throw new Error("expected winner");
     expect(await ledger.settle({ reservation: winner.reservation, observation: { attemptId: winner.reservation.attemptId, state: "rejected", inputTokens: 0, outputTokens: 0, reason: "deadline_before_dispatch" } })).toEqual({ ok: true });
-    expect(await ledger.reserve({ policy: otherPolicy, scope: scope(), attemptId: attempt() })).toMatchObject({ ok: true, reservation: { slot: 20 } });
+    const last = await ledger.reserve({ policy: otherPolicy, scope: scope(), attemptId: attempt() });
+    expect(last).toMatchObject({ ok: true, reservation: { slot: 20 } });
+    if (!last.ok) throw new Error("expected slot 20");
+    expect(await ledger.settle({ reservation: last.reservation, observation: { attemptId: last.reservation.attemptId, state: "rejected", inputTokens: 0, outputTokens: 0, reason: "deadline_before_dispatch" } })).toEqual({ ok: true });
     expect(await ledger.reserve({ policy: otherPolicy, scope: scope(), attemptId: attempt() })).toEqual({ ok: false, code: "ai_budget_reached" });
   });
 });
