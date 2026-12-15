@@ -65,6 +65,12 @@ export function createPilotAiStreamEvidence(headerRequestId: string | null): {
     observe(payload: unknown) {
       const record = payload && typeof payload === "object" ? payload as Record<string, unknown> : null;
       if (!record) return;
+      const choices = Array.isArray(record.choices) ? record.choices : [];
+      const first = choices[0] && typeof choices[0] === "object" ? choices[0] as Record<string, unknown> : null;
+      const delta = first?.delta && typeof first.delta === "object" ? first.delta as Record<string, unknown> : null;
+      const message = first?.message && typeof first.message === "object" ? first.message as Record<string, unknown> : null;
+      const content = typeof delta?.content === "string" ? delta.content : typeof message?.content === "string" ? message.content : "";
+      if (content && usage !== null) usageConflict = true;
       if (record.id !== undefined) {
         const id = validBodyId(record.id);
         if (!id) {

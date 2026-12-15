@@ -83,7 +83,11 @@ export async function invokeProviderAttempt(input: {
     await observe({ state: "unknown", usage: { inputTokens: null, outputTokens: null }, reason: "network_error" });
     return { ok: false, code: "network_error", retryable: false, usagePending: true };
   }
-  if (!observationAttempted && !(outcome.ok === false && outcome.usagePending)) {
+  const refusalReason = !outcome.ok && (outcome.code === "ai_paused" || outcome.code === "ai_budget_reached"
+    || outcome.code === "ai_accounting_pending" || outcome.code === "provider_unconfigured") ? outcome.code : null;
+  if (!observationAttempted && refusalReason) {
+    await observe({ state: "rejected", usage: { inputTokens: 0, outputTokens: 0 }, reason: refusalReason });
+  } else if (!observationAttempted && !(outcome.ok === false && outcome.usagePending)) {
     // Legacy injected completions still report real measured usage. The
     // native transport calls observe itself, including after logical timeout.
     const notSent = !outcome.ok && ["ai_paused", "provider_unconfigured"].includes(outcome.code);

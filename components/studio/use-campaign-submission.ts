@@ -112,13 +112,14 @@ export function useCampaignSubmission(
     if (!result.ok && [401, 403].includes(result.status)) return revoke()
     // A transport failure, unreadable success, or unclassified server error
     // can follow a committed write. Only a definite refusal unlocks Submit.
-    const rejected = !result.ok && (result.error === "offline" || result.error === "ai_paused" || result.error === "ai_accounting_pending" ||
+    const rejected = !result.ok && (result.error === "offline" || result.error === "ai_paused" ||
       result.error === "provider_unconfigured" || (result.status >= 400 && result.status < 500))
     if (rejected) {
       session.update(target, { campaignRequest: undefined })
       if (result.status === 404) setNotice("disabled")
       else refused(result)
     }
+    if (!result.ok && result.error === "ai_accounting_pending") setNotice("accountingPending")
     await ops.history(campaign.conversationId, request.afterSeq, op)
     if (current(op)) refresh()
   }

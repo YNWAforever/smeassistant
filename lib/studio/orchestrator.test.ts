@@ -521,6 +521,20 @@ describe("runStudioTurn", () => {
     });
   });
 
+  it("does not start an answer after a classifier timeout with pending usage", async () => {
+    const log: CallLog = { events: [], appends: [], order: [], renames: [] };
+    const llm = makeLlm(log);
+    let calls = 0;
+    llm.classify = async () => {
+      calls += 1;
+      return { ok: false, code: "timeout", retryable: false, usagePending: true };
+    };
+    const result = await runStudioTurn(baseInput(log, { llm, db: makeStore(log) }));
+    expect(calls).toBe(1);
+    expect(log.order).not.toContain("llm:answer");
+    expect(result).toMatchObject({ ok: false, code: "ai_unavailable", persisted: true });
+  });
+
   it.each([
     ["failure", "failure"],
     ["failure", "throw"],

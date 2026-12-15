@@ -169,4 +169,16 @@ describe("provider attempt reservation", () => {
     expect(observed?.pilotAi?.attemptId).toBe(beginId);
     expect(persistence.observeProviderAttempt).toHaveBeenCalledTimes(1);
   });
+  it("records a pilot admission refusal as a rejected zero action attempt", async () => {
+    const persistence = { beginProviderAttempt: vi.fn(async () => {}), observeProviderAttempt: vi.fn(async () => {}) };
+    const call = vi.fn(async () => ({ ok: false as const, code: "ai_accounting_pending" as const, retryable: false, usagePending: true }));
+    const outcome = await invokeProviderAttempt({
+      persistence, attribution, model: "deepseek-v4.1-flash", provider: "opencode",
+      options: { sessionId: attribution.runId }, call,
+    });
+    expect(outcome).toMatchObject({ ok: false, code: "ai_accounting_pending" });
+    expect(persistence.observeProviderAttempt).toHaveBeenCalledWith(expect.objectContaining({
+      observation: { state: "rejected", usage: { inputTokens: 0, outputTokens: 0 }, reason: "ai_accounting_pending" },
+    }));
+  });
 });

@@ -226,6 +226,6 @@ export function useCampaignConversation(options: Options) {
       onChange: (text: string) => session.update(slot, { refinement: { ...refinement, text } }),
       onSend: refine,
     } : undefined,
-    pending: !unavailable && (pending || !!submitted),
+    pending: !unavailable && (pending || !!submitted) && flow.notice !== "accountingPending",
   }
 }

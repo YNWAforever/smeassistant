@@ -255,7 +255,6 @@ export function pilotAiLedger(pool: Connector = getPool()): PilotAiLedger {
           if (!locked) return { ok: false, code: "ai_accounting_pending" } as const;
           const history = await readHistory(client, locked.digest, locked.count);
           if (history.invalid || history.hold) {
-            await appendHold(client, locked.digest, locked.count + 1, attemptId, history.hold ? "existing_hold" : "invalid_history");
             return { ok: false, code: "ai_accounting_pending" } as const;
           }
           if (!history.settledAll) return { ok: false, code: "ai_accounting_pending" } as const;

@@ -350,8 +350,9 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
       if (classifierOutcome?.ok) break;
       if (classifierOutcome && classifierOutcome.retryable === false) break;
     }
-    if (classifierOutcome && !classifierOutcome.ok && isPilotBlockCode(classifierOutcome.code)) {
-      const notice = copy.errors[classifierOutcome.code];
+    if (classifierOutcome && !classifierOutcome.ok && (isPilotBlockCode(classifierOutcome.code) || classifierOutcome.usagePending)) {
+      const code: StudioErrorCode = isPilotBlockCode(classifierOutcome.code) ? classifierOutcome.code : llmFailureCode(classifierOutcome.code);
+      const notice = copy.errors[code];
       const content = `${copy.notices.failed}\n\n${notice}`;
       return persistAndEmit(
         { input, emitter, db, conversationId, workspaceId, actorId, cost },
@@ -361,7 +362,7 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
           intent: null,
           usage: null,
         },
-        { ok: false, code: classifierOutcome.code, turn: "chat" },
+        { ok: false, code, turn: "chat" },
       );
     }
     if (classifierOutcome?.ok) classification = withStartTaskObjective(parseStudioClassification(classifierOutcome.result.text, allowlist), text);

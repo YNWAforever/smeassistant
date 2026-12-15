@@ -649,7 +649,7 @@ export async function llmCompleteDetailed(prompt: string, opts: LLMOptions = {})
     headers: {
       Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", "HTTP-Referer": REFERER,
       "User-Agent": USER_AGENT,
-      ...(usingOpenCodeBase ? { "x-opencode-session": opts.sessionId ?? crypto.randomUUID() } : {}),
+      ...(usingOpenCodeBase ? { "x-opencode-session": pilotSessionId(opts) } : {}),
     },
     body: JSON.stringify({
       model, messages: [{ role: "user", content: prompt }], max_tokens: opts.maxTokens ?? 1000,
@@ -742,8 +742,12 @@ function chatHeaders(apiKey: string, usingOpenCodeBase: boolean, opts: LLMOption
     "Content-Type": "application/json",
     "HTTP-Referer": REFERER,
     "User-Agent": USER_AGENT,
-    ...(usingOpenCodeBase ? { "x-opencode-session": opts.sessionId ?? crypto.randomUUID() } : {}),
+    ...(usingOpenCodeBase ? { "x-opencode-session": pilotSessionId(opts) } : {}),
   };
+}
+
+function pilotSessionId(opts: LLMOptions): string {
+  return opts.sessionId ?? opts.pilotAi?.providerSessionId ?? crypto.randomUUID();
 }
 
 function chatBody(model: string, messages: LLMChatMessage[], opts: LLMOptions, usingOpenCodeBase: boolean, stream: boolean) {

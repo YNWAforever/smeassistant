@@ -42,4 +42,11 @@ describe("pilot AI evidence", () => {
     stream.observe({ id: "cmp-1", usage: { prompt_tokens: 12, completion_tokens: 4 } });
     expect(stream.finish(false)).toMatchObject({ complete: false, reason: "stream_interrupted" });
   });
+
+  it("refuses a usage frame that arrives before later content", () => {
+    const stream = createPilotAiStreamEvidence(null);
+    stream.observe({ id: "cmp-1", usage: { prompt_tokens: 12, completion_tokens: 4 } });
+    stream.observe({ id: "cmp-1", choices: [{ delta: { content: "More text" } }] });
+    expect(stream.finish(true)).toMatchObject({ complete: false, reason: "conflicting_evidence" });
+  });
 });

@@ -73,6 +73,7 @@ describe("strict pilot transport accounting", () => {
       observation: expect.objectContaining({ state: "unknown", reason: "missing_provider_request_id" }),
     }));
     expect(transport).toHaveBeenCalledTimes(1);
+    expect((transport.mock.calls[0][1] as RequestInit).headers).toMatchObject({ "x-opencode-session": sessionId });
   });
 
   it("holds incomplete token counts and does not expose text as an ok result", async () => {
