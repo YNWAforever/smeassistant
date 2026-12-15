@@ -73,3 +73,16 @@ it("hides review text while the window is unfocused and returns only after acces
   )
   await waitFor(() => expect(screen.getByRole("link", { name: "Open task" })).toBeVisible())
 })
+
+it("keeps an open review concealed when returning as a different actor", async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(new Response(null, { status: 403 }));
+  vi.stubGlobal("fetch", fetcher);
+  render(sheet(authorized), { onCaughtError: () => {} });
+  expect(screen.getByRole("link", { name: "Open task" })).toBeVisible();
+  fireEvent(window, new Event("blur"));
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+  expect(screen.getByRole("status")).toHaveTextContent(/review hidden until your access is verified/i);
+  expect(screen.queryByRole("link", { name: "Open task" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Close" })).toBeVisible();
+});

@@ -79,3 +79,11 @@ it("preserves another attempt and requires the existing request ID if present", 
     status: "pending", knownInputTokens: 200, inputTokens: null, costUsd: null,
   });
 });
+
+it("allows signed session evidence to settle measured tokens whose request ID was missing", () => {
+  const held = settleProviderUsage(beginProviderUsage(null, ref), attemptId, {
+    state: "unknown", reason: "missing_provider_request_id", usage: { inputTokens: 200, outputTokens: 80 },
+  }, now.toISOString());
+  expect(() => reconcileAttempt(held, verify({ inputTokens: 201 }), now)).toThrow();
+  expect(reconcileAttempt(held, verify(), now)).toMatchObject({ status: "complete", inputTokens: 200, outputTokens: 80 });
+});

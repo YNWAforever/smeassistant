@@ -93,6 +93,21 @@ describe("provider attempt reservation", () => {
       attemptId: persistence.beginProviderAttempt.mock.calls[0][0].attemptId,
     }));
   });
+  it("holds an OpenCode campaign response with measured tokens but no request ID", async () => {
+    const persistence = { beginProviderAttempt: vi.fn(async () => {}), observeProviderAttempt: vi.fn(async () => {}) };
+    const call = vi.fn(async (options: LLMOptions) => {
+      await options.onUsageObservation!({ state: "reported", usage: measured });
+      return { ok: true as const, result: { text: "Fixture copy", usage: measured } };
+    });
+    const outcome = await invokeProviderAttempt({ persistence, attribution, provider: "opencode",
+      model: "deepseek-v4.1-flash", options: { sessionId: attribution.runId }, call });
+    expect(outcome).toMatchObject({ ok: false, code: "provider_usage_pending", retryable: false, usagePending: true });
+    expect(persistence.observeProviderAttempt).toHaveBeenCalledWith(expect.objectContaining({
+      observation: { state: "unknown", usage: measured, reason: "missing_provider_request_id" },
+    }));
+    expect(call).toHaveBeenCalledOnce();
+  });
+
   it("makes no provider call when reservation cannot be committed", async () => {
     const call = vi.fn();
     await expect(invokeProviderAttempt({

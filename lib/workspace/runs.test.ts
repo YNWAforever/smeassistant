@@ -1089,6 +1089,7 @@ describe("offer-backed promotion runs (spec §2.2)", () => {
         const beginProviderAttempt = vi.fn<ActionRunRepository["beginProviderAttempt"]>();
         const attempted = { ...persistence, prepareCampaign, beginProviderAttempt, observeProviderAttempt: vi.fn() };
         const response = ({ text, usage }: LLMResult) => Response.json({
+          ...(opencode && { id: "fixture-provider-request" }),
           choices: [{ message: { content: text } }],
           usage: { prompt_tokens: usage.inputTokens, completion_tokens: usage.outputTokens },
         });
@@ -1120,6 +1121,25 @@ describe("offer-backed promotion runs (spec §2.2)", () => {
             expect(attempt).not.toHaveProperty("sessionId");
           }
         }
+      });
+
+      it("blocks a correction and saves no version when OpenCode omits the request ID", async () => {
+        const { runAgentForAction: nativeRun } = await import("./runs");
+        const observeProviderAttempt = vi.fn<ActionRunRepository["observeProviderAttempt"]>();
+        const attempted = { ...persistence, prepareCampaign, beginProviderAttempt: vi.fn(), observeProviderAttempt };
+        const result = promo();
+        const transport = vi.fn(async () => Response.json({
+          choices: [{ message: { content: result.text } }],
+          usage: { prompt_tokens: 100, completion_tokens: 50 },
+        }));
+        vi.stubGlobal("fetch", transport);
+        expect(await submit({ campaign: { ...campaign, refinement: "At most 40 characters" },
+          llm: undefined, persistence: attempted }, nativeRun)).toMatchObject({ state: "failed" });
+        expect(transport).toHaveBeenCalledOnce();
+        expect(finish).toHaveBeenCalledWith(expect.objectContaining({ output: null, reason: "provider_usage_pending" }));
+        expect(observeProviderAttempt).toHaveBeenCalledWith(expect.objectContaining({
+          observation: expect.objectContaining({ state: "unknown", usage: { inputTokens: 100, outputTokens: 50 } }),
+        }));
       });
 
       it.each(["llm", "llmDetailed"] as const)("omits transport provenance for injected %s", async adapter => {

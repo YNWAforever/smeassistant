@@ -42,13 +42,20 @@ export async function invokeProviderAttempt(input: {
   // Must commit before any network effect. A failure cannot spend then lose
   // the existence/identity of the request.
   const sessionId = input.options.sessionId;
+  const trackOpenCode = input.provider === "opencode" && sessionId === attribution.runId;
   await recorder.beginProviderAttempt({
     ...attribution, model: input.model, startedAt: new Date(),
-    ...(input.provider === "opencode" && sessionId === attribution.runId ? { provider: input.provider, sessionId } : {}),
+    ...(trackOpenCode ? { provider: input.provider, sessionId } : {}),
   });
   let observationAttempted = false;
+  let missingRequestId = false;
   const observe = async (observation: ProviderUsageObservation) => {
     observationAttempted = true;
+    if (trackOpenCode && observation.state === "reported" && !observation.providerRequestId) {
+      missingRequestId = true;
+      // Keep the measured tokens for signed recovery while withholding attribution.
+      observation = { ...observation, state: "unknown", reason: "missing_provider_request_id" };
+    }
     await recorder.observeProviderAttempt({ ...attribution, observation, finishedAt: new Date() });
   };
   const options = optionsAtDispatch();
@@ -81,6 +88,9 @@ export async function invokeProviderAttempt(input: {
       ...(!outcome.ok ? { reason: outcome.code } : {}),
     });
     if (ambiguous) return { ...outcome, ok: false, retryable: false, usagePending: true } as LLMOutcome;
+  }
+  if (missingRequestId) {
+    return { ok: false, code: "provider_usage_pending", retryable: false, usagePending: true };
   }
   return outcome;
 }

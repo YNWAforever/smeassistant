@@ -99,10 +99,12 @@ export function completeVerifiedAttempt(previous: ProviderUsageRecord, id: strin
   state: "reported" | "rejected", inputTokens: number, outputTokens: number, finishedAt: string): ProviderUsageRecord {
   const attempt = previous.attempts[id];
   const valid = (n: number) => Number.isSafeInteger(n) && n >= 0;
+  const awaitingAttribution = state === "reported" && attempt?.state === "unknown" &&
+    attempt.provider === "opencode" && !attempt.providerRequestId && attempt.reason === "missing_provider_request_id";
   if (!attempt || !valid(inputTokens) || !valid(outputTokens) ||
       (state === "rejected") !== (inputTokens === 0 && outputTokens === 0) ||
       (attempt.state !== "unknown" && attempt.state !== "pending" && attempt.state !== state) ||
-      (attempt.usage.inputTokens !== null && attempt.usage.outputTokens !== null) ||
+      (!awaitingAttribution && attempt.usage.inputTokens !== null && attempt.usage.outputTokens !== null) ||
       (attempt.usage.inputTokens !== null && attempt.usage.inputTokens !== inputTokens) ||
       (attempt.usage.outputTokens !== null && attempt.usage.outputTokens !== outputTokens)) {
     throw new Error("provider_settlement_conflict");

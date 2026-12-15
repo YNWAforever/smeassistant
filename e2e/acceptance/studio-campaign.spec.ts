@@ -490,6 +490,8 @@ test.describe("Owner Studio guided promotion", () => {
           const confirm = panel.getByRole("button", { name: "Approve version 1", exact: true });
           await expect(confirm).toBeEnabled({ timeout: 30_000 });
           await expect(panel.locator("#draft-content")).toHaveValue(lunch.body);
+          await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: environment.app });
+          await manager.evaluate(() => navigator.clipboard.writeText("Revocation fixture sentinel"));
           const savedLink = manager.url();
           const revoke = await page.request.delete(`${members}?workspaceId=${workspaceId}&userId=${userId}`);
           expect(revoke.status()).toBe(200);
@@ -501,6 +503,7 @@ test.describe("Owner Studio guided promotion", () => {
           await expect(panel).toHaveCount(0);
           await expect(manager.getByText(lunch.body, { exact: true })).toHaveCount(0);
           await expect(manager.locator("#draft-content")).toHaveCount(0);
+          expect(await manager.evaluate(() => navigator.clipboard.readText())).toBe("Revocation fixture sentinel");
           const read = await manager.request.get(`/api/studio/conversations/${chat}?workspaceId=${workspaceId}`);
           expect(read.status()).toBe(404);
           expect(await read.text()).not.toContain(lunch.body);
