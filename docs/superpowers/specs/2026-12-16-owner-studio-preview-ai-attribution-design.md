@@ -1,6 +1,6 @@
 # Owner Studio pilot · Account for every AI request
 
-**16 December 2026 · Option A selected · Design proposed for review**
+**16 December 2026 · Option A approved for implementation planning**
 
 ## Decision for the owner pilot
 
