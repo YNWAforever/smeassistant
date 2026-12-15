@@ -29,7 +29,7 @@ type Existing = {
   latest: NonNullable<CreatePromotionsResult["actions"][number]["latestVersion"]>
 }
 type Busy = { kind: "pending"; prompt: string } | { kind: "checking" }
-type Notice = "paused" | "unconfigured" | "changedWork" | "busy" | "settling" | "offline" | "limit" | "failed" | "missing" | "disabled"
+type Notice = "paused" | "unconfigured" | "accountingPending" | "changedWork" | "busy" | "settling" | "offline" | "limit" | "failed" | "missing" | "disabled"
 
 export function useCampaignSubmission(
   ops: CampaignOperations, session: ReturnType<typeof useStudioDraft>["session"],
@@ -75,6 +75,7 @@ export function useCampaignSubmission(
       case "offer_changed": case "version_conflict": case "request_conflict": return setNotice("changedWork")
       case "conversation_busy": case "run_in_progress": return setNotice("busy")
       case "provider_usage_pending": return setNotice("settling")
+      case "ai_accounting_pending": return setNotice("accountingPending")
       case "offline": case "network": return setNotice("offline")
       default: setNotice(result.status === 429 ? "limit" : "failed")
     }
@@ -111,7 +112,7 @@ export function useCampaignSubmission(
     if (!result.ok && [401, 403].includes(result.status)) return revoke()
     // A transport failure, unreadable success, or unclassified server error
     // can follow a committed write. Only a definite refusal unlocks Submit.
-    const rejected = !result.ok && (result.error === "offline" || result.error === "ai_paused" ||
+    const rejected = !result.ok && (result.error === "offline" || result.error === "ai_paused" || result.error === "ai_accounting_pending" ||
       result.error === "provider_unconfigured" || (result.status >= 400 && result.status < 500))
     if (rejected) {
       session.update(target, { campaignRequest: undefined })

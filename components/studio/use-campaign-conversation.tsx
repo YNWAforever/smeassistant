@@ -61,7 +61,7 @@ export function useCampaignConversation(options: Options) {
   const unavailable = status.unavailable || selector.unavailable || flow.notice === "disabled"
   const inputs = unavailable ? undefined : selector.inputs
   const unresolved = status.loading || status.disconnected || pending || selector.loading || selector.disconnected
-  const locked = options.disabled || !!submitted || !!unresolved
+  const locked = options.disabled || !!submitted || !!unresolved || flow.notice === "accountingPending"
   // A failed refinement does not replace the earlier head. It still blocks
   // every generation path for the same action until status confirms settlement.
   const checkTargets = new Map<string, string>()

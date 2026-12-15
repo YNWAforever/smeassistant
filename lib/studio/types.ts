@@ -239,6 +239,7 @@ export const studioErrorCodes = [
   "ai_paused",
   "ai_budget_reached",
   "ai_unavailable",
+  "ai_accounting_pending",
   "archived",
   "conversation_busy",
   "unavailable",

@@ -24,6 +24,7 @@ export const STUDIO_ERROR_STATUS: Readonly<Record<StudioErrorCode, StudioErrorSt
   ai_paused: 503,
   ai_budget_reached: 429,
   ai_unavailable: 503,
+  ai_accounting_pending: 503,
   archived: 409,
   conversation_busy: 409,
   unavailable: 503,

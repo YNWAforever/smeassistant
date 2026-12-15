@@ -138,6 +138,7 @@ export type StudioCopy = {
     ai_paused: string
     ai_budget_reached: string
     ai_unavailable: string
+    ai_accounting_pending: string
     archived: string
     conversation_busy: string
     unavailable: string
@@ -351,6 +352,7 @@ const en: StudioCopy = {
     ai_paused: "AI drafting is paused for maintenance. Your conversation is unchanged.",
     ai_budget_reached: "The AI budget for this period is used up. Your conversation is unchanged.",
     ai_unavailable: "The AI provider is unavailable right now. Your conversation is unchanged.",
+    ai_accounting_pending: "AI drafting is paused while we check the last request. You can still open saved work.",
     archived: "This conversation is archived. Start a new one to continue.",
     conversation_busy: "An answer is already being written for this conversation.",
     unavailable: "Something went wrong. Nothing was changed.",
@@ -539,6 +541,7 @@ const zhHK: StudioCopy = {
     ai_paused: "AI 草稿功能正在維護中，對話內容沒有改變。",
     ai_budget_reached: "本期的 AI 額度已用完，對話內容沒有改變。",
     ai_unavailable: "AI 供應商暫時無法使用，對話內容沒有改變。",
+    ai_accounting_pending: "AI 草稿暫時停用，等我哋核對上一次請求。你仍然可以開啟已儲存的內容。",
     archived: "這個對話已封存，請開始新對話。",
     conversation_busy: "這個對話正在產生回答，請稍等。",
     unavailable: "出了點問題，沒有改動任何內容。",
@@ -727,6 +730,7 @@ const zhTW: StudioCopy = {
     ai_paused: "AI 草稿功能正在維護中，對話內容沒有改變。",
     ai_budget_reached: "本期的 AI 額度已用完，對話內容沒有改變。",
     ai_unavailable: "AI 供應商暫時無法使用，對話內容沒有改變。",
+    ai_accounting_pending: "AI 草稿暫時停用，我們正在核對上一次請求。您仍然可以開啟已儲存的內容。",
     archived: "這個對話已封存，請開始新對話。",
     conversation_busy: "這個對話正在產生回答，請稍等。",
     unavailable: "出了點問題，沒有改動任何內容。",
