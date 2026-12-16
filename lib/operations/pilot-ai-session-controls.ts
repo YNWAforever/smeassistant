@@ -26,7 +26,7 @@ export interface VercelSessionControlsOptions {
   binary?: string;
   cliScript?: string;
   cwd?: string;
-  env?: Record<string, string | undefined>;
+  env?: NodeJS.ProcessEnv;
   commandTimeoutMs?: number;
   probeTimeoutMs?: number;
   fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
@@ -41,7 +41,7 @@ export interface VercelSessionControlsOptions {
 
 export interface ShellFreeRunnerOptions {
   cwd?: string;
-  env?: Record<string, string | undefined>;
+  env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   platform?: NodeJS.Platform;
   processExecPath?: string;
