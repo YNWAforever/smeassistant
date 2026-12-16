@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { StudioMessageBubble } from "./message-bubble"
 import { studioText } from "@/lib/studio/copy"
-import type { StudioMessage } from "@/lib/studio/types"
+import type { StudioErrorCode, StudioMessage } from "@/lib/studio/types"
 
 const reply: StudioMessage = {
   id: "m-1",
@@ -34,5 +34,45 @@ describe("StudioMessageBubble start-task step", () => {
     link.addEventListener("click", (event) => event.preventDefault())
     fireEvent.click(link)
     expect(window.sessionStorage.getItem("kinnso:new-task-goal")).toBe(JSON.stringify({ templateKey: "social-post", objective: "Post about our mango dessert" }))
+  })
+})
+
+describe("StudioMessageBubble provider warnings", () => {
+  afterEach(cleanup)
+
+  function warningMessage(locale: "en" | "zh-HK" | "zh-TW", code: string): StudioMessage {
+    const text = studioText(locale).errors[code as StudioErrorCode]
+    return {
+      ...reply,
+      id: `warning-${code}`,
+      content: "I could not answer that turn.",
+      parts: [{ kind: "text", text: "I could not answer that turn." }, { kind: "warning", code, text }],
+    }
+  }
+
+  it.each(["en", "zh-HK", "zh-TW"] as const)("shows a localized manual retry only for a transient %s provider warning", (locale) => {
+    const onRetryWarning = vi.fn()
+    const t = studioText(locale)
+    render(<StudioMessageBubble locale={locale} workspaceSlug="shop" locationSlug="all"
+      message={warningMessage(locale, "ai_rate_limited")} canSaveVersions onRetryWarning={onRetryWarning} />)
+    expect(screen.getByText(t.errors.ai_rate_limited)).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: t.message.retry }))
+    expect(onRetryWarning).toHaveBeenCalledWith("ai_rate_limited")
+  })
+
+  it.each(["ai_allowance_exhausted", "ai_configuration", "ai_accounting_pending"])("keeps %s informational without an automatic retry", (code) => {
+    const onRetryWarning = vi.fn()
+    render(<StudioMessageBubble locale="en" workspaceSlug="shop" locationSlug="all"
+      message={warningMessage("en", code)} canSaveVersions onRetryWarning={onRetryWarning} />)
+    expect(screen.queryByRole("button", { name: studioText("en").message.retry })).not.toBeInTheDocument()
+    expect(onRetryWarning).not.toHaveBeenCalled()
+  })
+
+  it("offers a manual retry for a generic transient provider failure", () => {
+    const onRetryWarning = vi.fn()
+    render(<StudioMessageBubble locale="en" workspaceSlug="shop" locationSlug="all"
+      message={warningMessage("en", "ai_unavailable")} canSaveVersions onRetryWarning={onRetryWarning} />)
+    fireEvent.click(screen.getByRole("button", { name: studioText("en").message.retry }))
+    expect(onRetryWarning).toHaveBeenCalledWith("ai_unavailable")
   })
 })

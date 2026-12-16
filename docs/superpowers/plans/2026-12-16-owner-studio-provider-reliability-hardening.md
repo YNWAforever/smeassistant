@@ -1,6 +1,6 @@
 # Owner Studio Provider Reliability Hardening
 
-**Status:** Approved — Option A, native execution. Tasks 1–2 complete. Tasks 3–5 pending.
+**Status:** Approved — Option A, native execution. Tasks 1–3 complete. Tasks 4–5 pending.
 
 **Scope:** Local implementation and tests only. Keep hosted AI paused. No provider calls, Preview deployment, alias move, ledger edit or production change is authorized by this plan.
 
@@ -29,6 +29,12 @@ Verification: new verifier, ledger-history and CLI suites plus existing recovery
 ## Task 3 — Accurate localized owner notice
 
 Map durable failure categories to actionable localized messages for allowance, rate limit, authentication/configuration and generic provider failure. Keep account/ledger suspension distinct. Preserve saved work and retry controls without automatic retries. Add English, Hong Kong and Taiwan copy tests.
+
+**Completed locally.** Added the pure `classifyPilotAiFailure` mapping from allowlisted provider status/code/type to `allowance_exhausted`, `rate_limited`, `configuration` or `provider_unavailable`. Pilot transport outcomes carry that category without exposing provider messages. The ordinary Studio orchestrator persists category-specific warning codes and localized notices: `ai_allowance_exhausted`, `ai_rate_limited`, `ai_configuration` and the existing generic `ai_unavailable`. `ai_accounting_pending` remains the separate ledger/accounting suspension message.
+
+English, zh-HK and zh-TW notices now explain allowance, throttling, configuration and temporary provider failures. Transient generic/rate-limit warnings expose a manual localized Retry control, while allowance, configuration and accounting warnings do not. Manual retry resends the preceding ordinary prompt without automatic retries and preserves any separate unsent composer draft. Read-only conversations expose no retry action.
+
+Verification: focused Task 3 run passed **264 tests across 7 files**. Broader Studio, component and LLM regression run passed **730 tests across 46 files** with zero retries. Focused production TypeScript and ESLint passed. No provider inference, hosted database change, deployment or push occurred.
 
 ## Task 4 — Validated operator session controls
 

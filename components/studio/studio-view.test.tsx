@@ -1859,6 +1859,49 @@ describe("StudioView ??honest failures", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
 
+  it("keeps a saved provider warning actionable without losing a separate unsent draft", async () => {
+    const bodies: Array<{ text: string }> = []
+    let stored: StudioMessage[] = []
+    installFetch((url, init) => {
+      if (url.includes("/messages") && init.method === "POST") {
+        const body = JSON.parse(String(init.body)) as { text: string }
+        bodies.push(body)
+        if (bodies.length === 1) {
+          const question = userMessage(1, body.text)
+          const warning = assistantMessage(2, t.notices.failed, [{
+            kind: "warning", code: "ai_rate_limited", text: t.errors.ai_rate_limited,
+          }])
+          stored = [question, warning]
+          return sseResponse([
+            { type: "user", message: question },
+            { type: "message", message: warning, conversation: conversationA },
+          ])
+        }
+        const question = userMessage(3, body.text)
+        const answer = assistantMessage(4, "Retried answer.")
+        stored = [...stored, question, answer]
+        return sseResponse([
+          { type: "user", message: question },
+          { type: "message", message: answer, conversation: conversationA },
+          { type: "done" },
+        ])
+      }
+      if (init.method === "GET") return jsonResponse({ conversation: conversationA, messages: stored, hasMore: false })
+      return jsonResponse({ error: "unavailable" }, 500)
+    })
+    render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id })} />)
+    fireEvent.change(composer(), { target: { value: "Original question" } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    const retry = await screen.findByRole("button", { name: t.message.retry })
+    expect(screen.getAllByText(t.errors.ai_rate_limited).length).toBeGreaterThan(0)
+    fireEvent.change(composer(), { target: { value: "Keep this separate draft" } })
+    fireEvent.click(retry)
+    await screen.findByText("Retried answer.")
+    expect(bodies.map(body => body.text)).toEqual(["Original question", "Original question"])
+    expect(composer()).toHaveValue("Keep this separate draft")
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  })
+
   it("does not offer a retry button when another turn is still running", async () => {
     installFetch((url, init) => {
       if (url.includes("/messages") && init.method === "POST") return jsonResponse({ error: "conversation_busy" }, 409)

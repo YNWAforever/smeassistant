@@ -50,6 +50,7 @@ export function StudioMessageThread({
   onLoadEarlier,
   error,
   onRetry,
+  onRetryMessage,
   canSaveVersions,
   empty,
   brief,
@@ -68,6 +69,7 @@ export function StudioMessageThread({
   onLoadEarlier: () => void
   error: StudioThreadError | null
   onRetry: () => void
+  onRetryMessage?: (prompt: string, code: string) => void
   canSaveVersions: boolean
   empty?: ReactNode
   brief?: ReactNode
@@ -190,19 +192,26 @@ export function StudioMessageThread({
         )}
         {showEmpty && !brief && empty}
         <ol className="studio-messages" aria-label={t.rail.listLabel}>
-          {messages.map((message) => (
-            <li key={message.id}>
-              <StudioMessageBubble
-                locale={locale}
-                workspaceSlug={workspaceSlug}
-                locationSlug={locationSlug}
-                conversationId={conversationId}
-                message={message}
-                campaign={campaignTurn?.(message)}
-                canSaveVersions={canSaveVersions}
-              />
-            </li>
-          ))}
+          {messages.map((message, index) => {
+            const previous = messages[index - 1]
+            const onRetryWarning = message.role === "assistant" && previous?.role === "user" && onRetryMessage
+              ? (code: string) => onRetryMessage(previous.content, code)
+              : undefined
+            return (
+              <li key={message.id}>
+                <StudioMessageBubble
+                  locale={locale}
+                  workspaceSlug={workspaceSlug}
+                  locationSlug={locationSlug}
+                  conversationId={conversationId}
+                  message={message}
+                  campaign={campaignTurn?.(message)}
+                  canSaveVersions={canSaveVersions}
+                  onRetryWarning={onRetryWarning}
+                />
+              </li>
+            )
+          })}
           {optimisticUser && (
             <li>
               <StudioMessageBubble

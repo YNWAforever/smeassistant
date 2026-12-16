@@ -30,6 +30,28 @@ export interface PilotAiProviderError {
   providerType?: string;
 }
 
+export const pilotAiFailureCategories = ["allowance_exhausted", "rate_limited", "configuration", "provider_unavailable"] as const;
+export type PilotAiFailureCategory = (typeof pilotAiFailureCategories)[number];
+
+/** Reduce provider diagnostics to one owner-safe cause. Raw provider messages never enter this function. */
+export function classifyPilotAiFailure(error: PilotAiProviderError): PilotAiFailureCategory {
+  const detail = `${error.providerCode ?? ""} ${error.providerType ?? ""}`.toLowerCase();
+  const includesAny = (tokens: readonly string[]) => tokens.some(token => detail.includes(token));
+  if (includesAny(["insufficient_quota", "quota_exceeded", "usage_limit", "allowance", "billing", "credit", "payment_required", "exhausted", "plan_limit", "subscription"])) {
+    return "allowance_exhausted";
+  }
+  if (includesAny(["rate_limit", "rate_limited", "too_many_requests", "throttl", "requests_per_", "tokens_per_"])) return "rate_limited";
+  if (includesAny(["invalid_api_key", "authentication", "unauthorized", "forbidden", "invalid_model", "model_not_found", "missing_session", "invalid_request", "unsupported_parameter", "configuration", "config", "not_found"])) {
+    return "configuration";
+  }
+  if (error.httpStatus === 402) return "allowance_exhausted";
+  if (error.httpStatus === 429) return "rate_limited";
+  if (error.httpStatus === 401 || error.httpStatus === 403 || [400, 404, 405, 409, 410, 412, 413, 414, 415, 422, 423].includes(error.httpStatus)) {
+    return "configuration";
+  }
+  return "provider_unavailable";
+}
+
 export type PilotAiReconciliationSource = "provider_usage_export" | "provider_rejection_confirmation";
 export type PilotAiReconciliationDisposition = "reported" | "rejected_unbilled";
 

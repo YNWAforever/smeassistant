@@ -92,7 +92,9 @@ it.each(["direct", "budgeted", "stream"] as const)("persists only allowlisted HT
     const outcome = mode === "stream"
       ? await llm.llmChatStreamDetailed(chat, options, vi.fn())
       : await llm.llmChatDetailed(chat, options);
-    expect(outcome).toMatchObject({ ok: false, code: "ai_accounting_pending", retryable: false });
+    expect(outcome).toMatchObject({
+      ok: false, code: "ai_accounting_pending", retryable: false, providerFailure: "allowance_exhausted",
+    });
     expect(transport).toHaveBeenCalledOnce();
     expect(ledger.settle).toHaveBeenCalledOnce();
     expect(ledger.settle).toHaveBeenCalledWith({
@@ -130,7 +132,7 @@ it("drops unsafe provider detail while retaining the safe HTTP failure status", 
   vi.spyOn(console, "error").mockImplementation(() => {});
   const llm = await import("./llm");
   const outcome = await llm.llmChatDetailed(chat, { pilotAi: scope("studio_classify") });
-  expect(outcome).toMatchObject({ ok: false, code: "ai_accounting_pending" });
+  expect(outcome).toMatchObject({ ok: false, code: "ai_accounting_pending", providerFailure: "rate_limited" });
   const observation = ledger.settle.mock.calls[0][0].observation;
   expect(observation.providerError).toEqual({ httpStatus: 429 });
   expect(observation).not.toHaveProperty("providerRequestId");

@@ -138,6 +138,9 @@ export type StudioCopy = {
     ai_paused: string
     ai_budget_reached: string
     ai_unavailable: string
+    ai_allowance_exhausted: string
+    ai_rate_limited: string
+    ai_configuration: string
     ai_accounting_pending: string
     archived: string
     conversation_busy: string
@@ -351,7 +354,10 @@ const en: StudioCopy = {
     rate_limited: "You're sending messages quickly. Wait a moment and try again.",
     ai_paused: "AI drafting is paused for maintenance. Your conversation is unchanged.",
     ai_budget_reached: "The AI budget for this period is used up. Your conversation is unchanged.",
-    ai_unavailable: "The AI provider is unavailable right now. Your conversation is unchanged.",
+    ai_unavailable: "The AI provider is unavailable right now. Your conversation is unchanged. Try again shortly.",
+    ai_allowance_exhausted: "The AI service's usage allowance is exhausted. Your conversation is unchanged. Try again later or ask an administrator to review the allowance.",
+    ai_rate_limited: "The AI service is handling too many requests right now. Your conversation is unchanged. Wait a moment and try again.",
+    ai_configuration: "AI drafting is unavailable because the service configuration needs attention. Your conversation is unchanged. Ask an administrator to check it.",
     ai_accounting_pending: "AI drafting is paused while we check the last request. You can still open saved work.",
     archived: "This conversation is archived. Start a new one to continue.",
     conversation_busy: "An answer is already being written for this conversation.",
@@ -540,7 +546,10 @@ const zhHK: StudioCopy = {
     rate_limited: "你傳送得太快了，請稍後再試。",
     ai_paused: "AI 草稿功能正在維護中，對話內容沒有改變。",
     ai_budget_reached: "本期的 AI 額度已用完，對話內容沒有改變。",
-    ai_unavailable: "AI 供應商暫時無法使用，對話內容沒有改變。",
+    ai_unavailable: "AI 供應商暫時無法使用，對話內容沒有改變。請稍後再試。",
+    ai_allowance_exhausted: "AI 服務嘅用量額度已用完，對話內容沒有改變。請稍後再試，或者請管理員檢查額度。",
+    ai_rate_limited: "AI 服務而家收到太多請求，對話內容沒有改變。請稍等片刻再試。",
+    ai_configuration: "AI 服務設定需要處理，暫時未能起草，對話內容沒有改變。請管理員檢查設定。",
     ai_accounting_pending: "AI 草稿暫時停用，等我哋核對上一次請求。你仍然可以開啟已儲存的內容。",
     archived: "這個對話已封存，請開始新對話。",
     conversation_busy: "這個對話正在產生回答，請稍等。",
@@ -729,7 +738,10 @@ const zhTW: StudioCopy = {
     rate_limited: "你傳送得太快了，請稍後再試。",
     ai_paused: "AI 草稿功能正在維護中，對話內容沒有改變。",
     ai_budget_reached: "本期的 AI 額度已用完，對話內容沒有改變。",
-    ai_unavailable: "AI 供應商暫時無法使用，對話內容沒有改變。",
+    ai_unavailable: "AI 供應商暫時無法使用，對話內容沒有改變。請稍後再試。",
+    ai_allowance_exhausted: "AI 服務的使用額度已用完，對話內容沒有改變。請稍後再試，或請管理員檢查額度。",
+    ai_rate_limited: "AI 服務目前收到太多請求，對話內容沒有改變。請稍等片刻再試。",
+    ai_configuration: "AI 服務設定需要處理，暫時無法起草，對話內容沒有改變。請管理員檢查設定。",
     ai_accounting_pending: "AI 草稿暫時停用，我們正在核對上一次請求。您仍然可以開啟已儲存的內容。",
     archived: "這個對話已封存，請開始新對話。",
     conversation_busy: "這個對話正在產生回答，請稍等。",

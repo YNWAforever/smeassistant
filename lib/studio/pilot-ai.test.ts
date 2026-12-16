@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   PILOT_AI_BASE_URL,
   PILOT_AI_MODEL,
+  classifyPilotAiFailure,
   isValidPilotAiObservation,
   pilotAiBucketKey,
   pilotAiBudgetDigest,
@@ -51,6 +52,25 @@ describe("pilot AI policy", () => {
     expect(resolvePilotAiPolicy({ ...validEnv, OPENCODE_API_KEY: "" })).toEqual({ state: "blocked", reason: "pilot_provider_invalid" });
     expect(resolvePilotAiPolicy({ ...validEnv, LLM_BASE_URL: "https://example.test/v1" })).toEqual({ state: "blocked", reason: "pilot_provider_invalid" });
     expect(resolvePilotAiPolicy({ ...validEnv, LLM_MODEL: "another-model" })).toEqual({ state: "blocked", reason: "pilot_provider_invalid" });
+  });
+});
+
+describe("pilot AI owner-facing failure categories", () => {
+  it.each([
+    [{ httpStatus: 403, providerCode: "insufficient_quota", providerType: "quota_exceeded" }, "allowance_exhausted"],
+    [{ httpStatus: 402 }, "allowance_exhausted"],
+    [{ httpStatus: 429, providerCode: "usage_limit_reached" }, "allowance_exhausted"],
+    [{ httpStatus: 429, providerCode: "rate_limit_exceeded" }, "rate_limited"],
+    [{ httpStatus: 429 }, "rate_limited"],
+    [{ httpStatus: 401, providerCode: "invalid_api_key" }, "configuration"],
+    [{ httpStatus: 403 }, "configuration"],
+    [{ httpStatus: 400, providerCode: "missing_session" }, "configuration"],
+    [{ httpStatus: 404, providerCode: "model_not_found" }, "configuration"],
+    [{ httpStatus: 500, providerType: "server_error" }, "provider_unavailable"],
+    [{ httpStatus: 503 }, "provider_unavailable"],
+    [{ httpStatus: 418 }, "provider_unavailable"],
+  ] as const)("classifies %j as %s", (error, expected) => {
+    expect(classifyPilotAiFailure(error)).toBe(expected);
   });
 });
 

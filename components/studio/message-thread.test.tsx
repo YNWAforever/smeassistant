@@ -6,7 +6,14 @@ import { StudioMessageThread } from "./message-thread"
 import { studioText } from "@/lib/studio/copy"
 import type { StudioMessage } from "@/lib/studio/types"
 
-vi.mock("./message-bubble", () => ({ StudioMessageBubble: ({ message }: { message: StudioMessage }) => <p>{message.content}</p> }))
+vi.mock("./message-bubble", () => ({
+  StudioMessageBubble: ({ message, onRetryWarning }: { message: StudioMessage; onRetryWarning?: (code: string) => void }) => (
+    <div>
+      <p>{message.content}</p>
+      {onRetryWarning && <button onClick={() => onRetryWarning("ai_rate_limited")}>Manual provider retry</button>}
+    </div>
+  ),
+}))
 const t = studioText("en")
 const message = (seq: number): StudioMessage => ({ id: `m-${seq}`, conversationId: "chat", seq, role: "user", content: `Message ${seq}`, parts: [], intent: null, createdAt: "2026-11-14T00:00:00Z" })
 const base: ComponentProps<typeof StudioMessageThread> = { locale: "en", workspaceSlug: "shop", locationSlug: "all", conversationId: "chat", messages: [message(3), message(4), message(5)], optimisticUser: null, pending: null, streaming: false, hasMore: true, loadingEarlier: false, onLoadEarlier: vi.fn(), error: null, onRetry: vi.fn(), canSaveVersions: false }
@@ -178,5 +185,14 @@ describe("StudioMessageThread announcements", () => {
     render(<StudioMessageThread {...base} error={{ code: "network", message: "Disconnected", retryable: true, retryLabel: "Check saved reply" }} />)
     fireEvent.click(screen.getByRole("button", { name: "Check saved reply" }))
     expect(base.onRetry).toHaveBeenCalled()
+  })
+
+  it("passes the preceding owner prompt and warning code to the manual provider retry callback", () => {
+    const onRetryMessage = vi.fn()
+    const question = { ...message(1), content: "Original question" }
+    const answer = { ...message(2), role: "assistant" as const, content: "Provider unavailable" }
+    render(<StudioMessageThread {...base} messages={[question, answer]} onRetryMessage={onRetryMessage} />)
+    fireEvent.click(screen.getByRole("button", { name: "Manual provider retry" }))
+    expect(onRetryMessage).toHaveBeenCalledWith("Original question", "ai_rate_limited")
   })
 })

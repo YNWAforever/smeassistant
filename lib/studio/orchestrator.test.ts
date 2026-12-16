@@ -521,6 +521,41 @@ describe("runStudioTurn", () => {
     });
   });
 
+  it.each([
+    ["allowance_exhausted", "ai_allowance_exhausted"],
+    ["rate_limited", "ai_rate_limited"],
+    ["configuration", "ai_configuration"],
+    ["provider_unavailable", "ai_unavailable"],
+  ] as const)("maps a durable %s provider failure to a specific localized owner notice", async (providerFailure, expectedCode) => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const llm = makeLlm(log);
+    llm.answer = async () => ({
+      ok: false as const, code: "ai_accounting_pending" as const, retryable: false, usagePending: true, providerFailure,
+    });
+    const result = await runStudioTurn(baseInput(log, { llm }));
+    expect(result).toMatchObject({ ok: false, code: expectedCode, persisted: true });
+    const assistant = log.appends.at(-1);
+    expect(assistant?.parts.at(-1)).toEqual({
+      kind: "warning", code: expectedCode, text: studioText("en").errors[expectedCode],
+    });
+    expect(assistant?.content).toContain(studioText("en").errors[expectedCode]);
+  });
+
+  it("maps a classifier provider category without starting the answer or losing the accounting block", async () => {
+    const log: CallLog = { events: [], appends: [], order: [], renames: [] };
+    const llm = makeLlm(log);
+    llm.classify = async () => ({
+      ok: false as const, code: "ai_accounting_pending" as const, retryable: false, usagePending: true,
+      providerFailure: "allowance_exhausted" as const,
+    });
+    const result = await runStudioTurn(baseInput(log, { llm }));
+    expect(log.order).not.toContain("llm:answer");
+    expect(result).toMatchObject({ ok: false, code: "ai_allowance_exhausted", persisted: true });
+    expect(log.appends.at(-1)?.parts.at(-1)).toEqual({
+      kind: "warning", code: "ai_allowance_exhausted", text: studioText("en").errors.ai_allowance_exhausted,
+    });
+  });
+
   it("does not start an answer after a classifier timeout with pending usage", async () => {
     const log: CallLog = { events: [], appends: [], order: [], renames: [] };
     const llm = makeLlm(log);
