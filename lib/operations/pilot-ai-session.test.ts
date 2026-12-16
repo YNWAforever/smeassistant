@@ -9,6 +9,7 @@ import {
   restorePilotAiSessionFromJournal,
   runPilotAiSession,
   type PilotAiDeployment,
+  type PilotAiSessionBranchControls,
   type PilotAiSessionControls,
   type PilotAiSessionJournal,
 } from "./pilot-ai-session";
@@ -63,7 +64,9 @@ function sessionDeployment(index: number, sessionId: string): PilotAiDeployment 
 
 class FakeControls implements PilotAiSessionControls {
   supportsAtomicReservationCap = true;
-  controls = { ai: "true" as string | undefined, mail: "true" as string | undefined, scans: "true" as string | undefined };
+  controls: PilotAiSessionBranchControls = {
+    ai: "true", mail: "true", scans: "true", sessionId: undefined, sessionMaxReservations: undefined,
+  };
   deployments = new Map<string, PilotAiDeployment>([[source.id, { ...source }]]);
   aliasDeployment = source.id;
   budget: { count: number; nextSlot: number | null; blocked: boolean } = { count: 7, nextSlot: 8, blocked: false };
@@ -78,10 +81,11 @@ class FakeControls implements PilotAiSessionControls {
   waitAdvanceTo?: string;
   advanceAfterActivateAlias?: string;
   fail: Partial<Record<
-    "controls" | "unpause" | "redeploy" | "wait" | "activateAlias" | "turn" | "repause" | "rollbackAlias"
+    "controls" | "sessionConfigure" | "unpause" | "redeploy" | "wait" | "activateAlias" | "turn" | "repause" | "rollbackAlias"
     | "remove" | "journalPrepared" | "journalActive" | "list" | "retireProbe" | "budgetActivation" | "mailActivation",
     boolean
   >> = {};
+  sessionConfigured?: { sessionId: string; maxReservations: number };
 
   now() { return new Date(this.nowValue); }
   sleep() { return Promise.resolve(); }
@@ -90,6 +94,13 @@ class FakeControls implements PilotAiSessionControls {
     this.calls.push("controls");
     if (this.fail.controls) throw new Error("private_controls_error");
     return { ...this.controls };
+  }
+  async setReservationSession(sessionId: string, maxReservations: number) {
+    this.calls.push(`session-config:${sessionId}:${maxReservations}`);
+    if (this.fail.sessionConfigure) throw new Error("private_adapter_error");
+    this.sessionConfigured = { sessionId, maxReservations };
+    this.controls.sessionId = sessionId;
+    this.controls.sessionMaxReservations = String(maxReservations);
   }
   async setAiPause(paused: boolean) {
     this.calls.push(`set:${paused}`);
@@ -281,10 +292,12 @@ describe("validated pilot AI operator session", () => {
     });
     ordered(fake.calls, [
       "controls", `get:${source.id}`, "probe-protected", `alias:get:${approval.alias}`, "budget",
-      "set:false", "controls", `redeploy:${source.id}:${SESSION_ID}`, "wait:dpl_temp1", "alias:set:dpl_temp1",
+      `session-config:${SESSION_ID}:3`, "controls", "set:false", "controls",
+      `redeploy:${source.id}:${SESSION_ID}`, "wait:dpl_temp1", "alias:set:dpl_temp1",
       "probe-protected", `alias:get:${approval.alias}`, "controls", "budget", "turn", "set:true",
       `alias:set:${source.id}`, `remove:dpl_temp1`, "probe-retired:dpl_temp1",
     ]);
+    expect(fake.sessionConfigured).toEqual({ sessionId: SESSION_ID, maxReservations: 3 });
     expect(fake.controls.ai).toBe("true");
     expect(fake.aliasDeployment).toBe(source.id);
     expect(fake.deployments.has("dpl_temp1")).toBe(false);
@@ -389,7 +402,7 @@ describe("validated pilot AI operator session", () => {
     ["scans", { ai: "true", mail: "true", scans: "false" }, "precondition_controls_invalid"],
   ] as const)("refuses an invalid %s control before any write", async (_name, controls, reason) => {
     const fake = new FakeControls();
-    fake.controls = { ...controls };
+    fake.controls = { ...fake.controls, ...controls };
     const result = await runPilotAiSession(approval, fake, { apply: true, sessionId: SESSION_ID });
     expect(result).toMatchObject({ ok: false, outcome: "blocked", reason, restoreVerified: true });
     expect(fake.calls.some(call => call.startsWith("set:") || call.startsWith("redeploy:"))).toBe(false);
@@ -464,6 +477,34 @@ describe("validated pilot AI operator session", () => {
     fake.fail.journalPrepared = true;
     const result = await runPilotAiSession(approval, fake, { apply: true, sessionId: SESSION_ID });
     expect(result).toMatchObject({ ok: false, outcome: "blocked", reason: "journal_unavailable", restoreVerified: true });
+    expect(fake.calls).not.toContain("set:false");
+    expect(fake.controls.ai).toBe("true");
+  });
+
+  it("restores without unpausing when the approved session cap cannot be written", async () => {
+    const fake = new FakeControls();
+    fake.fail.sessionConfigure = true;
+    const result = await runPilotAiSession(approval, fake, { apply: true, sessionId: SESSION_ID });
+    expect(result).toMatchObject({
+      ok: false, outcome: "restored_after_failure", reason: "session_configuration_failed", restoreVerified: true,
+    });
+    expect(fake.calls).not.toContain("set:false");
+    expect(fake.journals.map(item => item.status)).toEqual(["prepared", "restored"]);
+    expect(fake.controls.ai).toBe("true");
+    expect(fake.aliasDeployment).toBe(source.id);
+  });
+
+  it("restores without unpausing when the effective session cap differs from the approval", async () => {
+    const fake = new FakeControls();
+    const configure = fake.setReservationSession.bind(fake);
+    fake.setReservationSession = async (sessionId, maxReservations) => {
+      await configure(sessionId, maxReservations);
+      fake.controls.sessionMaxReservations = "2";
+    };
+    const result = await runPilotAiSession(approval, fake, { apply: true, sessionId: SESSION_ID });
+    expect(result).toMatchObject({
+      ok: false, outcome: "restored_after_failure", reason: "session_configuration_failed", restoreVerified: true,
+    });
     expect(fake.calls).not.toContain("set:false");
     expect(fake.controls.ai).toBe("true");
   });

@@ -26,6 +26,8 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI attribution end-t
     VERCEL_ENV: process.env.VERCEL_ENV,
     VERCEL_GIT_COMMIT_REF: process.env.VERCEL_GIT_COMMIT_REF,
     STUDIO_PREVIEW_AI_BUDGET_ID: process.env.STUDIO_PREVIEW_AI_BUDGET_ID,
+    STUDIO_PREVIEW_AI_SESSION_ID: process.env.STUDIO_PREVIEW_AI_SESSION_ID,
+    STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS: process.env.STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS,
     STUDIO_CAMPAIGN_WORKSPACE_IDS: process.env.STUDIO_CAMPAIGN_WORKSPACE_IDS,
     AI_DRAFTS_PAUSED: process.env.AI_DRAFTS_PAUSED,
   };
@@ -66,6 +68,8 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI attribution end-t
     budgetId = `it-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
     bucketKey = pilotAiBucketKey(budgetId);
     process.env.STUDIO_PREVIEW_AI_BUDGET_ID = budgetId;
+    process.env.STUDIO_PREVIEW_AI_SESSION_ID = randomUUID();
+    process.env.STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS = "3";
     process.env.AI_DRAFTS_PAUSED = "";
     await pool.query(
       "INSERT INTO rate_limit_buckets(bucket_key, window_started_at, request_count, updated_at, expires_at) VALUES($1, now(), 5, now(), 'infinity')",

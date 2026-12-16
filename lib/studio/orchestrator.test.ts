@@ -487,6 +487,38 @@ describe("runStudioTurn", () => {
     expect(log.appends.at(-1)?.content).toBe("Hello owner");
   });
 
+  it("counts a classifier retry against the reservation cap and refuses the answer before provider dispatch", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const llm = makeLlm(log);
+    let remaining = 2;
+    const reserve = () => {
+      if (remaining <= 0) return false;
+      remaining -= 1;
+      return true;
+    };
+    let classifierProviderCalls = 0;
+    let answerProviderCalls = 0;
+    llm.classify = async () => {
+      if (!reserve()) return { ok: false, code: "ai_budget_reached", retryable: false };
+      classifierProviderCalls += 1;
+      if (classifierProviderCalls === 1) return { ok: false, code: "timeout", retryable: true };
+      return {
+        ok: true,
+        result: { text: jsonClassification({ intent: "answer" }), usage: { inputTokens: 20, outputTokens: 8 } },
+      };
+    };
+    llm.answer = async () => {
+      if (!reserve()) return { ok: false, code: "ai_budget_reached", retryable: false };
+      answerProviderCalls += 1;
+      return { ok: true, streamed: true, result: { text: "Should not be sent", usage: { inputTokens: 20, outputTokens: 8 } } };
+    };
+    const result = await runStudioTurn(baseInput(log, { llm }));
+    expect(classifierProviderCalls).toBe(2);
+    expect(answerProviderCalls).toBe(0);
+    expect(result).toMatchObject({ ok: false, code: "ai_budget_reached", persisted: true });
+    expect(log.appends.at(-1)?.parts.at(-1)).toMatchObject({ kind: "warning", code: "ai_budget_reached" });
+  });
+
   it("stops before title and answer when classifier accounting is pending", async () => {
     const log: CallLog = { events: [], appends: [], order: [], renames: [] };
     const llm = makeLlm(log);

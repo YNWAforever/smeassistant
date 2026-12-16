@@ -33,6 +33,14 @@ export interface PilotAiDeployment {
   projectId: string;
   sessionId?: string;
   name?: string;
+  gitSource?: PilotAiGitSource;
+}
+
+export interface PilotAiGitSource {
+  type: "github";
+  repoId: string;
+  ref: string;
+  sha: string;
 }
 
 export interface PilotAiJournalDeployment {
@@ -70,6 +78,7 @@ export type PilotAiSessionReason =
   | "budget_blocked"
   | "budget_insufficient"
   | "session_cap_unavailable"
+  | "session_configuration_failed"
   | "unpaused_state_invalid"
   | "redeploy_failed"
   | "build_not_ready"
@@ -92,9 +101,11 @@ export interface PilotAiSessionControls {
   now(): Date;
   sleep?(ms: number): Promise<void>;
   log?(event: Record<string, unknown>): void;
-  getBranchControls(): Promise<{ ai: string | undefined; mail: string | undefined; scans: string | undefined }>;
+  getBranchControls(): Promise<PilotAiSessionBranchControls>;
+  setReservationSession(sessionId: string, maxReservations: number): Promise<void>;
   setAiPause(paused: boolean): Promise<void>;
   getDeployment(reference: string): Promise<PilotAiDeployment>;
+  /** Create a fresh Preview deployment from the exact source commit so current branch controls apply. */
   redeploy(sourceDeploymentId: string, sessionId: string): Promise<PilotAiDeployment>;
   listSessionDeployments(sessionId: string): Promise<PilotAiDeployment[]>;
   waitForDeployment(id: string, deadline: Date): Promise<PilotAiDeployment>;
@@ -106,6 +117,14 @@ export interface PilotAiSessionControls {
   removeDeployment(id: string): Promise<void>;
   awaitOperatorTurn(input: { alias: string; deadline: Date }): Promise<"completed" | "deadline" | "interrupted">;
   writeJournal?(journal: PilotAiSessionJournal): Promise<void>;
+}
+
+export interface PilotAiSessionBranchControls {
+  ai: string | undefined;
+  mail: string | undefined;
+  scans: string | undefined;
+  sessionId: string | undefined;
+  sessionMaxReservations: string | undefined;
 }
 
 export interface PilotAiSessionResult {
@@ -356,14 +375,24 @@ function matchesSessionDeployment(
     && deployment.sessionId === sessionId;
 }
 
-function isPausedControls(controls: { ai: string | undefined; mail: string | undefined; scans: string | undefined }): boolean {
+function isPausedControls(controls: {
+  ai: string | undefined;
+  mail: string | undefined;
+  scans: string | undefined;
+}): boolean {
   return controls.ai === "true" && controls.mail === "true" && controls.scans === "true";
 }
 
-function isUnpausedAiWithOtherGuardsUp(
-  controls: { ai: string | undefined; mail: string | undefined; scans: string | undefined },
+function matchesApprovedSessionControls(
+  controls: PilotAiSessionBranchControls,
+  sessionId: string,
+  maxReservations: number,
 ): boolean {
-  return readPilotAiControl(controls.ai) === "off" && controls.mail === "true" && controls.scans === "true";
+  return readPilotAiControl(controls.ai) === "off"
+    && controls.mail === "true"
+    && controls.scans === "true"
+    && controls.sessionId === sessionId
+    && controls.sessionMaxReservations === String(maxReservations);
 }
 
 async function tryTwice<T>(run: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false }> {
@@ -763,10 +792,20 @@ export async function runPilotAiSession(
     await writeJournal("prepared", []);
     touched = true;
 
+    phase = "session_configuration_failed";
+    await deps.setReservationSession(sessionId, approval.maxAdditionalReservations);
+    const configured = await deps.getBranchControls();
+    if (!isPausedControls(configured) || configured.sessionId !== sessionId
+        || configured.sessionMaxReservations !== String(approval.maxAdditionalReservations)) {
+      stop("session_configuration_failed");
+    }
+
     phase = "unpaused_state_invalid";
     await deps.setAiPause(false);
     const unpaused = await deps.getBranchControls();
-    if (!isUnpausedAiWithOtherGuardsUp(unpaused)) stop("unpaused_state_invalid");
+    if (!matchesApprovedSessionControls(unpaused, sessionId, approval.maxAdditionalReservations)) {
+      stop("unpaused_state_invalid");
+    }
     if (deps.now().getTime() >= turnDeadline.getTime()) stop("window_elapsed_during_build");
 
     phase = "redeploy_failed";
@@ -795,7 +834,9 @@ export async function runPilotAiSession(
     if (deps.now().getTime() >= turnDeadline.getTime()) stop("window_elapsed_during_activation");
     phase = "activation_controls_changed";
     const activeControls = await deps.getBranchControls();
-    if (!isUnpausedAiWithOtherGuardsUp(activeControls)) stop("activation_controls_changed");
+    if (!matchesApprovedSessionControls(activeControls, sessionId, approval.maxAdditionalReservations)) {
+      stop("activation_controls_changed");
+    }
     if (deps.now().getTime() >= turnDeadline.getTime()) stop("window_elapsed_during_activation");
     phase = "activation_budget_changed";
     const activeBudget = await deps.getBudget(bucketKey);

@@ -19,6 +19,8 @@ const validEnv = {
   VERCEL_ENV: "preview",
   VERCEL_GIT_COMMIT_REF: "codex/studio-reliability-pilot",
   STUDIO_PREVIEW_AI_BUDGET_ID: "clean-pilot",
+  STUDIO_PREVIEW_AI_SESSION_ID: session,
+  STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS: "3",
   STUDIO_CAMPAIGN_WORKSPACE_IDS: `${workspaceOne},${workspaceTwo}`,
   OPENCODE_API_KEY: "test-key",
   LLM_BASE_URL: PILOT_AI_BASE_URL,
@@ -37,6 +39,8 @@ describe("pilot AI policy", () => {
       bucketKey: "studio-preview-ai:clean-pilot",
       budgetDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
       allowedWorkspaceIds: [workspaceOne, workspaceTwo],
+      sessionId: session,
+      sessionMaxReservations: 3,
     });
   });
 
@@ -52,6 +56,21 @@ describe("pilot AI policy", () => {
     expect(resolvePilotAiPolicy({ ...validEnv, OPENCODE_API_KEY: "" })).toEqual({ state: "blocked", reason: "pilot_provider_invalid" });
     expect(resolvePilotAiPolicy({ ...validEnv, LLM_BASE_URL: "https://example.test/v1" })).toEqual({ state: "blocked", reason: "pilot_provider_invalid" });
     expect(resolvePilotAiPolicy({ ...validEnv, LLM_MODEL: "another-model" })).toEqual({ state: "blocked", reason: "pilot_provider_invalid" });
+  });
+
+  it("requires an approved session UUID and a reservation cap between one and three", () => {
+    expect(resolvePilotAiPolicy({ ...validEnv, STUDIO_PREVIEW_AI_SESSION_ID: "" }))
+      .toEqual({ state: "blocked", reason: "pilot_session_invalid" });
+    expect(resolvePilotAiPolicy({ ...validEnv, STUDIO_PREVIEW_AI_SESSION_ID: "not-a-session" }))
+      .toEqual({ state: "blocked", reason: "pilot_session_invalid" });
+    for (const cap of ["", "0", "4", "2.5", "two"]) {
+      expect(resolvePilotAiPolicy({ ...validEnv, STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS: cap }))
+        .toEqual({ state: "blocked", reason: "pilot_session_invalid" });
+    }
+    expect(resolvePilotAiPolicy({ ...validEnv, STUDIO_PREVIEW_AI_SESSION_ID: session.toUpperCase() }))
+      .toMatchObject({ state: "active", sessionId: session });
+    expect(resolvePilotAiPolicy({ ...validEnv, STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS: "1" }))
+      .toMatchObject({ state: "active", sessionMaxReservations: 1 });
   });
 });
 

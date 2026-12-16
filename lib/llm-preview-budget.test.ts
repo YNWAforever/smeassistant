@@ -12,6 +12,7 @@ const actorId = "22222222-2222-4222-8222-222222222222";
 const conversationId = "33333333-3333-4333-8333-333333333333";
 const runId = "44444444-4444-4444-8444-444444444444";
 const sessionId = "55555555-5555-4555-8555-555555555555";
+const approvedSessionId = "66666666-6666-4666-8666-666666666666";
 const bucketKey = "studio-preview-ai:test-owner-pilot";
 const digest = "a".repeat(64);
 const chat = [{ role: "user" as const, content: "Private draft" }];
@@ -42,6 +43,8 @@ beforeEach(() => {
   vi.stubEnv("VERCEL_ENV", "preview");
   vi.stubEnv("VERCEL_GIT_COMMIT_REF", "codex/studio-reliability-pilot");
   vi.stubEnv("STUDIO_PREVIEW_AI_BUDGET_ID", "test-owner-pilot");
+  vi.stubEnv("STUDIO_PREVIEW_AI_SESSION_ID", approvedSessionId);
+  vi.stubEnv("STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS", "3");
   vi.stubEnv("STUDIO_CAMPAIGN_WORKSPACE_IDS", workspaceId);
 });
 afterEach(() => {
@@ -63,6 +66,19 @@ it("blocks all three transports before dispatch on reservation uncertainty", asy
   expect(transport).not.toHaveBeenCalled();
 });
 
+it("refuses all three transports before dispatch when the approved session cap is exhausted", async () => {
+  const llm = await import("./llm");
+  ledger.reserve.mockResolvedValue({ ok: false, code: "ai_budget_reached" });
+  expect(await llm.llmCompleteDetailed("Private draft", { pilotAi: scope("assistant_draft") }))
+    .toMatchObject({ ok: false, code: "ai_budget_reached", retryable: false });
+  expect(await llm.llmChatDetailed(chat, { pilotAi: scope("studio_classify") }))
+    .toMatchObject({ ok: false, code: "ai_budget_reached", retryable: false });
+  expect(await llm.llmChatStreamDetailed(chat, { pilotAi: scope("studio_answer") }, vi.fn()))
+    .toMatchObject({ ok: false, code: "ai_budget_reached", retryable: false });
+  expect(ledger.reserve).toHaveBeenCalledTimes(3);
+  expect(transport).not.toHaveBeenCalled();
+});
+
 it("reserves before a task draft, never stores content and refuses another slot", async () => {
   const llm = await import("./llm");
   expect((await llm.llmCompleteDetailed("Private draft", { maxTokens: 6000, pilotAi: scope("assistant_draft") })).ok).toBe(true);
@@ -70,11 +86,45 @@ it("reserves before a task draft, never stores content and refuses another slot"
   expect(await llm.llmCompleteDetailed("Private draft", { maxTokens: 6000, pilotAi: scope("assistant_draft") })).toMatchObject({ code: "ai_budget_reached" });
   expect(transport).toHaveBeenCalledTimes(1);
   expect(ledger.reserve.mock.invocationCallOrder[0]).toBeLessThan(transport.mock.invocationCallOrder[0]);
+  expect(ledger.reserve.mock.calls[0][0].policy).toMatchObject({
+    sessionId: approvedSessionId,
+    sessionMaxReservations: 3,
+  });
   expect(ledger.settle).toHaveBeenCalledWith(expect.objectContaining({
     reservation: expect.objectContaining({ slot: 6 }),
     observation: expect.objectContaining({ state: "reported", providerRequestId: "cmp-1", inputTokens: 10, outputTokens: 5 }),
   }));
   expect(JSON.stringify(ledger.reserve.mock.calls)).not.toContain("Private draft");
+});
+
+it("refuses a measured empty-stream fallback when the approved session has no reservation left", async () => {
+  const llm = await import("./llm");
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify({
+        id: "cmp-empty",
+        choices: [{ delta: {} }],
+        usage: { prompt_tokens: 12, completion_tokens: 0 },
+      })}\n\n`));
+      controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+      controller.close();
+    },
+  });
+  transport.mockResolvedValueOnce(new Response(stream, {
+    status: 200, headers: { "content-type": "text/event-stream" },
+  }));
+  ledger.reserve
+    .mockResolvedValueOnce({
+      ok: true as const,
+      reservation: { bucketKey, budgetDigest: digest, slot: 6, attemptId: "66666666-6666-4666-8666-666666666666" },
+    })
+    .mockResolvedValueOnce({ ok: false as const, code: "ai_budget_reached" as const });
+  const outcome = await llm.llmChatStreamDetailed(chat, { pilotAi: scope("studio_answer") }, vi.fn());
+  expect(outcome).toMatchObject({ ok: false, code: "ai_budget_reached", retryable: false, streamed: false });
+  expect(ledger.reserve).toHaveBeenCalledTimes(2);
+  expect(ledger.settle).toHaveBeenCalledTimes(1);
+  expect(transport).toHaveBeenCalledTimes(1);
 });
 
 it.each(["direct", "budgeted", "stream"] as const)("persists only allowlisted HTTP provider diagnostics on the %s pilot path", async mode => {
@@ -142,6 +192,9 @@ it("drops unsafe provider detail while retaining the safe HTTP failure status", 
 it.each([
   ["LLM_MODEL", "another-model"], ["LLM_BASE_URL", "https://example.test/v1"],
   ["OPENCODE_API_KEY", ""], ["STUDIO_PREVIEW_AI_BUDGET_ID", ""],
+  ["STUDIO_PREVIEW_AI_SESSION_ID", ""], ["STUDIO_PREVIEW_AI_SESSION_ID", "not-a-session"],
+  ["STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS", "0"],
+  ["STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS", "4"],
 ])("refuses invalid %s without reserving or sending a request", async (key, value) => {
   vi.stubEnv("LLM_API_KEY", "other-key");
   vi.stubEnv(key, value);

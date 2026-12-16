@@ -15,9 +15,6 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI budget ledger", (
   const budgetId = "clean-pilot-it";
   const bucketKey = pilotAiBucketKey(budgetId);
   const digest = pilotAiBudgetDigest(bucketKey);
-  const policy: Extract<PilotAiPolicy, { state: "active" }> = {
-    state: "active", bucketKey, budgetDigest: digest, allowedWorkspaceIds: [],
-  };
 
   beforeAll(async () => {
     fixture = await startNeonDatabaseFixture("test");
@@ -30,7 +27,6 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI budget ledger", (
     actor = user.rows[0].id;
     const chat = await pool.query<{ id: string }>("INSERT INTO studio_conversations(workspace_id, created_by, title) VALUES($1,$2,'Pilot ledger') RETURNING id", [workspace, actor]);
     conversation = chat.rows[0].id;
-    (policy.allowedWorkspaceIds as string[]).push(workspace);
     await pool.query(
       `INSERT INTO rate_limit_buckets(bucket_key, window_started_at, request_count, updated_at, expires_at)
        VALUES($1, now(), 5, now(), 'infinity')`, [bucketKey],
@@ -46,6 +42,46 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI budget ledger", (
   function scope(purpose: PilotAiScope["purpose"] = "studio_answer"): PilotAiScope {
     return { workspaceId: workspace, actorId: actor, purpose, conversationId: conversation, providerSessionId: randomUUID() };
   }
+  function policyFor(
+    key = bucketKey,
+    sessionId = randomUUID(),
+    sessionMaxReservations = 3,
+  ): Extract<PilotAiPolicy, { state: "active" }> {
+    return {
+      state: "active",
+      bucketKey: key,
+      budgetDigest: pilotAiBudgetDigest(key),
+      allowedWorkspaceIds: [workspace],
+      sessionId,
+      sessionMaxReservations,
+    };
+  }
+  async function freshBucket(prefix: string, count = 5): Promise<{ key: string; policy: Extract<PilotAiPolicy, { state: "active" }> }> {
+    const id = `${prefix}-${randomUUID().slice(0, 8)}`;
+    const key = pilotAiBucketKey(id);
+    await pool.query(
+      `INSERT INTO rate_limit_buckets(bucket_key, window_started_at, request_count, updated_at, expires_at)
+       VALUES($1, now(), $2, now(), 'infinity')`, [key, count],
+    );
+    expect(await recordPilotAiBaseline(pool, {
+      bucketKey: key, expectedCount: count, evidenceDigest: "d".repeat(64), operatorCode: "OP-01",
+    })).toEqual({ ok: true });
+    return { key, policy: policyFor(key) };
+  }
+  async function reserveAndSettle(
+    ledger: ReturnType<typeof pilotAiLedger>,
+    policy: Extract<PilotAiPolicy, { state: "active" }>,
+    purpose: PilotAiScope["purpose"],
+  ) {
+    const reserved = await ledger.reserve({ policy, scope: scope(purpose), attemptId: attempt() });
+    if (!reserved.ok) return reserved;
+    const providerRequestId = `provider-${reserved.reservation.slot}`;
+    expect(await ledger.settle({
+      reservation: reserved.reservation,
+      observation: reported(reserved.reservation.attemptId, providerRequestId),
+    })).toEqual({ ok: true });
+    return reserved;
+  }
   const attempt = () => randomUUID();
   const reported = (attemptId: string, providerRequestId: string) => ({
     attemptId, state: "reported" as const, inputTokens: 12, outputTokens: 4, providerRequestId, reason: "ok" as const,
@@ -53,6 +89,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI budget ledger", (
 
   it("reserves one slot, blocks the second request while pending and releases after settlement", async () => {
     const ledger = pilotAiLedger(pool);
+    const policy = policyFor();
     const first = await ledger.reserve({ policy, scope: scope(), attemptId: attempt() });
     expect(first).toMatchObject({ ok: true, reservation: { slot: 6 } });
     if (!first.ok) return;
@@ -69,6 +106,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI budget ledger", (
 
   it("blocks duplicate provider identities and conflicting replays with a durable hold", async () => {
     const ledger = pilotAiLedger(pool);
+    const policy = policyFor();
     const duplicate = await ledger.reserve({ policy, scope: scope(), attemptId: attempt() });
     if (!duplicate.ok) throw new Error("expected reservation");
     expect(await ledger.settle({ reservation: duplicate.reservation, observation: reported(duplicate.reservation.attemptId, "provider-6") }))
@@ -81,7 +119,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI budget ledger", (
   it("uses a fresh bucket for concurrent races, baseline refusals and local zero refusals", async () => {
     const otherId = `race-${randomUUID().slice(0, 8)}`;
     const otherKey = pilotAiBucketKey(otherId);
-    const otherPolicy = { ...policy, bucketKey: otherKey, budgetDigest: pilotAiBudgetDigest(otherKey) };
+    const otherPolicy = policyFor(otherKey);
     await pool.query(`INSERT INTO rate_limit_buckets(bucket_key, window_started_at, request_count, updated_at, expires_at) VALUES($1, now(), 18, now(), 'infinity')`, [otherKey]);
     expect(await recordPilotAiBaseline(pool, { bucketKey: otherKey, expectedCount: 20, evidenceDigest: "b".repeat(64), operatorCode: "OP-01" }))
       .toEqual({ ok: false, reason: "count_mismatch" });
@@ -101,5 +139,67 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI budget ledger", (
     if (!last.ok) throw new Error("expected slot 20");
     expect(await ledger.settle({ reservation: last.reservation, observation: { attemptId: last.reservation.attemptId, state: "rejected", inputTokens: 0, outputTokens: 0, reason: "deadline_before_dispatch" } })).toEqual({ ok: true });
     expect(await ledger.reserve({ policy: otherPolicy, scope: scope(), attemptId: attempt() })).toEqual({ ok: false, code: "ai_budget_reached" });
+  });
+
+  it("enforces the approved session cap atomically across concurrent turns below the global budget", async () => {
+    const { key, policy } = await freshBucket("session-cap");
+    const ledger = pilotAiLedger(pool);
+    for (let batch = 0; batch < 3; batch += 1) {
+      const results = await Promise.all(Array.from({ length: 8 }, (_unused, index) =>
+        ledger.reserve({
+          policy,
+          scope: scope(index % 2 === 0 ? "studio_classify" : "studio_answer"),
+          attemptId: attempt(),
+        })));
+      expect(results.filter(result => result.ok)).toHaveLength(1);
+      expect(results.filter(result => !result.ok && result.code === "ai_accounting_pending")).toHaveLength(7);
+      const winner = results.find(result => result.ok);
+      if (!winner?.ok) throw new Error("expected one settled-session winner");
+      expect(await ledger.settle({
+        reservation: winner.reservation,
+        observation: reported(winner.reservation.attemptId, `concurrent-${winner.reservation.slot}`),
+      })).toEqual({ ok: true });
+    }
+    const refused = await Promise.all(Array.from({ length: 4 }, () =>
+      ledger.reserve({ policy, scope: scope(), attemptId: attempt() })));
+    expect(refused).toEqual(Array(4).fill({ ok: false, code: "ai_budget_reached" }));
+    expect(await readPilotAiStatus(pool, key)).toMatchObject({
+      count: 8, startingCount: 5, nextSlot: 9, blocked: false,
+    });
+    const tagged = await pool.query<{ pilot_session_id: string; provider_session_id: string }>(
+      `SELECT payload->>'pilot_session_id' AS pilot_session_id,
+              payload->>'provider_session_id' AS provider_session_id
+       FROM audit_events
+       WHERE event = 'pilot.ai_reserved' AND payload->>'budget_digest' = $1
+       ORDER BY (payload->>'slot')::int`, [pilotAiBudgetDigest(key)],
+    );
+    expect(tagged.rows).toHaveLength(3);
+    expect(new Set(tagged.rows.map(row => row.pilot_session_id))).toEqual(new Set([policy.sessionId]));
+    expect(new Set(tagged.rows.map(row => row.provider_session_id)).size).toBe(3);
+
+    const another = policyFor(key, randomUUID(), 3);
+    expect(await reserveAndSettle(ledger, another, "studio_answer")).toMatchObject({
+      ok: true, reservation: { slot: 9 },
+    });
+    expect(await readPilotAiStatus(pool, key)).toMatchObject({ count: 9, blocked: false });
+  });
+
+  it("counts a classifier retry and a measured empty-stream fallback before refusing exhausted calls", async () => {
+    const retry = await freshBucket("classifier-retry");
+    const ledger = pilotAiLedger(pool);
+    expect(await reserveAndSettle(ledger, retry.policy, "studio_classify")).toMatchObject({ ok: true, reservation: { slot: 6 } });
+    expect(await reserveAndSettle(ledger, retry.policy, "studio_classify")).toMatchObject({ ok: true, reservation: { slot: 7 } });
+    expect(await reserveAndSettle(ledger, retry.policy, "studio_answer")).toMatchObject({ ok: true, reservation: { slot: 8 } });
+    expect(await ledger.reserve({ policy: retry.policy, scope: scope("studio_answer"), attemptId: attempt() }))
+      .toEqual({ ok: false, code: "ai_budget_reached" });
+    expect(await readPilotAiStatus(pool, retry.key)).toMatchObject({ count: 8, blocked: false });
+
+    const fallback = await freshBucket("empty-fallback");
+    expect(await reserveAndSettle(ledger, fallback.policy, "studio_classify")).toMatchObject({ ok: true, reservation: { slot: 6 } });
+    expect(await reserveAndSettle(ledger, fallback.policy, "studio_answer")).toMatchObject({ ok: true, reservation: { slot: 7 } });
+    expect(await reserveAndSettle(ledger, fallback.policy, "studio_answer")).toMatchObject({ ok: true, reservation: { slot: 8 } });
+    expect(await ledger.reserve({ policy: fallback.policy, scope: scope("studio_answer"), attemptId: attempt() }))
+      .toEqual({ ok: false, code: "ai_budget_reached" });
+    expect(await readPilotAiStatus(pool, fallback.key)).toMatchObject({ count: 8, blocked: false });
   });
 });

@@ -70,7 +70,10 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI audited reconcili
     };
     const ledger = pilotAiLedger(pool);
     const reserved = await ledger.reserve({
-      policy: { state: "active", bucketKey, budgetDigest: pilotAiBudgetDigest(bucketKey), allowedWorkspaceIds: [workspace] },
+      policy: {
+        state: "active", bucketKey, budgetDigest: pilotAiBudgetDigest(bucketKey), allowedWorkspaceIds: [workspace],
+        sessionId: randomUUID(), sessionMaxReservations: 3,
+      },
       scope, attemptId,
     });
     if (!reserved.ok) throw new Error("reservation_fixture_failed");
@@ -191,7 +194,10 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI audited reconcili
     const secondAttempt = randomUUID();
     const secondScope = { ...scope, providerSessionId: randomUUID() };
     const secondReservation = await pilotAiLedger(pool).reserve({
-      policy: { state: "active", bucketKey: secondBucketKey, budgetDigest: pilotAiBudgetDigest(secondBucketKey), allowedWorkspaceIds: [workspace] },
+      policy: {
+        state: "active", bucketKey: secondBucketKey, budgetDigest: pilotAiBudgetDigest(secondBucketKey), allowedWorkspaceIds: [workspace],
+        sessionId: randomUUID(), sessionMaxReservations: 3,
+      },
       scope: secondScope, attemptId: secondAttempt,
     });
     if (!secondReservation.ok) throw new Error("second_reservation_fixture_failed");

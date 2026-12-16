@@ -55,7 +55,14 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     );
     expect(await recordPilotAiBaseline(runtime, { bucketKey: key, expectedCount: 19, evidenceDigest: "c".repeat(64), operatorCode: "IT-01" })).toEqual({ ok: true });
     const ledger = pilotAiLedger(runtime);
-    const policy = { state: "active" as const, bucketKey: key, budgetDigest: pilotAiBudgetDigest(key), allowedWorkspaceIds: [workspaceId] };
+    const policy = {
+      state: "active" as const,
+      bucketKey: key,
+      budgetDigest: pilotAiBudgetDigest(key),
+      allowedWorkspaceIds: [workspaceId],
+      sessionId: randomUUID(),
+      sessionMaxReservations: 3,
+    };
     const scope = { workspaceId, actorId, purpose: "studio_answer" as const, conversationId: randomUUID(), providerSessionId: randomUUID() };
     const reserved = await ledger.reserve({ policy, scope, attemptId: randomUUID() });
     expect(reserved).toMatchObject({ ok: true, reservation: { slot: 20 } });

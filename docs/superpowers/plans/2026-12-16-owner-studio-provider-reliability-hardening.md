@@ -1,6 +1,6 @@
 # Owner Studio Provider Reliability Hardening
 
-**Status:** Approved — Option A, native execution. Tasks 1–4 complete. Task 5 pending.
+**Status:** Approved — Option A, native execution. Tasks 1–5 complete locally.
 
 **Scope:** Local implementation and tests only. Keep hosted AI paused. No provider calls, Preview deployment, alias move, ledger edit or production change is authorized by this plan.
 
@@ -42,9 +42,9 @@ Replace hand-edited pause flags and alias moves with one restricted operator wor
 
 **Completed locally.** Added the restricted `pilot-ai-session` operator command, domain lifecycle, Vercel Preview adapter, atomic private journal store and documentation. The approval and recovery journal bind the operator code, workspace, location, exact commit, branch, project, team, source deployment, alias and budget. A dry run verifies pause controls, source `READY` Preview identity, SSO protection, current alias target, ledger readiness and reservations remaining without writing.
 
-Live `--apply` now fails closed with `session_cap_unavailable` because the current reservation transaction cannot yet enforce the per-session ceiling (Task 5). The adapter declares `supportsAtomicReservationCap: false`; Task 5 must only turn that capability on after the atomic limit exists.
+Task 4 initially kept `supportsAtomicReservationCap: false` while the reservation transaction could not enforce the per-session ceiling. Task 5 below adds that atomic limit and turns the real adapter's capability on.
 
-When enabled, the workflow writes `prepared` to an exclusive private journal outside Git before unpausing, uses only `true` and the accepted empty off value, creates a tagged Preview redeploy, verifies its exact project/commit/branch/session metadata, enforces the 20-minute window with a 90-second restoration reserve, rechecks controls and ledger before the operator turn, and restores on every exit path. The adapter executes Vercel through Node with `shell: false`, preserves empty arguments, leaves stdin closed, and bounds command and SSO probe timeouts while exposing only fixed error codes.
+When enabled, the workflow writes `prepared` to an exclusive private journal outside Git before unpausing, uses only `true` and the accepted empty off value, creates a fresh tagged Preview Git deployment from the exact commit with current branch controls, verifies its exact project/commit/branch/session metadata, enforces the 20-minute window with a 90-second restoration reserve, rechecks controls and ledger before the operator turn, and restores on every exit path. The adapter executes Vercel through Node with `shell: false`, preserves empty arguments, leaves stdin closed, and bounds command and SSO probe timeouts while exposing only fixed error codes.
 
 Restoration works after expiry without invoking a turn. It retries pause and alias repair, validates source and temporary deployment identity before deletion, discovers deployments by the `pilotSessionId` metadata marker (covering a crash between creation and journal update), retries removal, probes temporary URLs for `404`/`410`, and re-lists to prove none remain. Failed recovery writes `restore_failed` with the exact deployment list for an idempotent rerun. `readPilotAiStatus` now uses a `REPEATABLE READ, READ ONLY` snapshot without row locks so the operator database role needs only `SELECT` plus two SELECT-only RLS policies. The provisioning and recovery procedure is in `docs/operations/pilot-ai-session.md`.
 
@@ -53,6 +53,12 @@ Verification: **125 tests across 10 files passed** with zero retries (Task 4 lif
 ## Task 5 — Atomic per-session reservation cap
 
 Add an application-enforced maximum for one approved turn/session inside the reservation transaction. The global 20-slot ledger remains intact. Cover concurrent turns, classifier retry, measured empty-stream fallback and exhausted-call refusal so the operator ceiling is enforced below the global budget.
+
+**Completed locally.** Strict Preview policy now requires `STUDIO_PREVIEW_AI_SESSION_ID` (UUID) and `STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS` (1–3). Each reservation stores `pilot_session_id`, and `PilotAiLedger.reserve` counts existing reservations for that approved session under the same `FOR UPDATE` budget-row lock before incrementing the global 20-slot counter. Reaching the approved cap returns `ai_budget_reached` before dispatch. Historical reservations without `pilot_session_id` remain readable and continue to count only against the global budget.
+
+The validated operator adapter now updates and reads back both Preview branch variables before unpausing, verifies them at activation, and sets `supportsAtomicReservationCap: true`. It creates a fresh Preview Git deployment for the exact source repo/commit so current branch session controls are applied instead of inheriting the original paused settings through Vercel's redeploy operation. The approval's `maxAdditionalReservations` is therefore the exact runtime ceiling for the journal session. `docs/operations/pilot-ai-session.md`, `.env.example` and `docs/integration/DEPLOY.md` document the branch variables and one-session lifecycle.
+
+Verification: focused policy, ledger, LLM, orchestrator and operator-control tests passed **172 tests across 8 files**. The broader pilot operator and command regression passed **207 tests across 12 files**, and workspace attempt/run/live-assistant regressions passed **294 tests across 3 files**. The owned disposable PostgreSQL ledger suite passed **5 tests**, including three batches of eight concurrent cross-turn reserve attempts, four refused attempts at the session ceiling with global capacity remaining, the classifier-retry ceiling (two classifier reservations plus answer), measured empty-stream fallback count, a fresh approved session still able to reserve, and unchanged global 20-slot refusal. Related disposable PostgreSQL suites (transport attribution, recovery, campaign transactions and read-only status) passed **60 tests across 4 files**. Focused ESLint and focused production TypeScript passed for all Task 5 files; repository-wide `tsc --noEmit` still reports only the pre-existing malformed `.next/dev/types/routes.d.ts` and `validator.ts` generated files. No hosted environment variable, deployment, alias, database row, provider key or inference was changed.
 
 ## Verification and next gate
 

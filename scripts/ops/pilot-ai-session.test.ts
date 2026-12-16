@@ -9,6 +9,7 @@ import {
 } from "./pilot-ai-session";
 import type {
   PilotAiDeployment,
+  PilotAiSessionBranchControls,
   PilotAiSessionControls,
   PilotAiSessionJournal,
 } from "../../lib/operations/pilot-ai-session";
@@ -75,6 +76,8 @@ class MemoryControls implements PilotAiSessionControls {
   aliasDeployment = "dpl_source";
   budget = { count: 7, nextSlot: 8, blocked: false };
   protected = true;
+  sessionId: string | undefined;
+  sessionMaxReservations: string | undefined;
   nowValue = "2026-12-17T00:01:00.000Z";
   redeployCount = 0;
   turnCalled = false;
@@ -82,7 +85,17 @@ class MemoryControls implements PilotAiSessionControls {
 
   now() { return new Date(this.nowValue); }
   async getBranchControls() {
-    return { ai: encodePilotAiControl(this.paused), mail: "true", scans: "true" };
+    return {
+      ai: encodePilotAiControl(this.paused),
+      mail: "true",
+      scans: "true",
+      sessionId: this.sessionId,
+      sessionMaxReservations: this.sessionMaxReservations,
+    } satisfies PilotAiSessionBranchControls;
+  }
+  async setReservationSession(id: string, maxReservations: number) {
+    this.sessionId = id;
+    this.sessionMaxReservations = String(maxReservations);
   }
   async setAiPause(paused: boolean) { this.paused = paused; }
   async getDeployment(reference: string) {

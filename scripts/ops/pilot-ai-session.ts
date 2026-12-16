@@ -32,7 +32,7 @@ export interface PilotAiSessionCliArgs {
 const HELP = [
   "pilot-ai-session --approval <approval.json> [--journal <private-journal.json> --apply]",
   "pilot-ai-session --restore <private-journal.json>",
-  "Default is a read-only preflight. --apply requires a new private journal outside Git and remains disabled until Task 5 provides the atomic reservation cap. --restore pauses AI, restores the verified source alias and cleans exact temporary deployments without invoking a turn.",
+  "Default is a read-only preflight. --apply requires a new private journal outside Git, configures and verifies the approved session cap before unpause and restores on every exit. --restore pauses AI, restores the verified source alias and cleans exact temporary deployments without invoking a turn.",
   "Required environment: AI_DRAFTS_PAUSED=true, PILOT_AI_SESSION_DATABASE_URL, PILOT_AI_SESSION_BUDGET_ID, PILOT_AI_SESSION_TEAM_ID, PILOT_AI_SESSION_PROJECT_ID, PILOT_AI_SESSION_ALIAS, PILOT_AI_SESSION_VERCEL_CWD. Optional: PILOT_AI_SESSION_VERCEL_CLI (absolute Vercel CLI JavaScript path).",
 ].join("\n");
 

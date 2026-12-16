@@ -13,6 +13,7 @@ const teamId = "team_TestTeam123";
 const projectId = "prj_TestProject123";
 const branch = "codex/studio-reliability-pilot";
 const sessionId = "11111111-1111-4111-8111-111111111111";
+const approvedSessionId = "66666666-6666-4666-8666-666666666666";
 const globals = ["--non-interactive", "--no-color"];
 const tempDirectories: string[] = [];
 
@@ -111,18 +112,39 @@ describe("validated Vercel Preview session adapter", () => {
       expect(args).toContain("preview");
       expect(args).toContain(branch);
       return {
-        stdout: 'Retrieving project…\n__PILOT_AI_SESSION_CONTROLS__{"ai":"true","mail":"true","scans":"true"}',
+        stdout: 'Retrieving project…\n__PILOT_AI_SESSION_CONTROLS__{"ai":"true","mail":"true","scans":"true","sessionId":"66666666-6666-4666-8666-666666666666","sessionMaxReservations":"3"}',
         stderr: "",
       };
     });
     const controls = controlsWith(run);
-    await expect(controls.getBranchControls()).resolves.toEqual({ ai: "true", mail: "true", scans: "true" });
+    await expect(controls.getBranchControls()).resolves.toEqual({
+      ai: "true", mail: "true", scans: "true", sessionId: approvedSessionId, sessionMaxReservations: "3",
+    });
     const args = (run as ReturnType<typeof vi.fn>).mock.calls[0][1] as string[];
     expect(args.slice(0, 6)).toEqual(["env", "run", "--environment", "preview", "--git-branch", branch]);
     expect(args).toContain("--scope");
     expect(args).toContain("--non-interactive");
     expect(args.indexOf("--")).toBeLessThan(args.indexOf("node"));
+    expect(args.join(" ")).toContain("STUDIO_PREVIEW_AI_SESSION_ID");
+    expect(args.join(" ")).toContain("STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS");
     expect(args.join(" ")).not.toContain("OPENCODE");
+  });
+
+  it("configures only a valid approved session ID and one-to-three reservation cap on the Preview branch", async () => {
+    const run = vi.fn<SessionCommandRunner>(async () => ({ stdout: "", stderr: "" }));
+    const controls = controlsWith(run);
+    await controls.setReservationSession(approvedSessionId.toUpperCase(), 3);
+    expect(run.mock.calls[0][1]).toEqual([
+      "env", "update", "STUDIO_PREVIEW_AI_SESSION_ID", "preview", branch,
+      "--value", approvedSessionId, "--scope", teamId, ...globals, "--yes",
+    ]);
+    expect(run.mock.calls[1][1]).toEqual([
+      "env", "update", "STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS", "preview", branch,
+      "--value", "3", "--scope", teamId, ...globals, "--yes",
+    ]);
+    await expect(controls.setReservationSession("not-a-session", 3)).rejects.toThrow("invalid_session_configuration");
+    await expect(controls.setReservationSession(approvedSessionId, 4)).rejects.toThrow("invalid_session_configuration");
+    expect(run).toHaveBeenCalledTimes(2);
   });
 
   it("fails closed on malformed branch control output", async () => {
@@ -143,7 +165,7 @@ describe("validated Vercel Preview session adapter", () => {
       commitSha: "a".repeat(40), branch, projectId, sessionId, name: "smeassistant",
     });
     expect(run.mock.calls[0][1]).toEqual([
-      "api", "/v13/deployments/dpl_candidate", "--scope", teamId, ...globals,
+      "api", "/v13/deployments/dpl_candidate?withGitRepoInfo=true", "--scope", teamId, ...globals,
     ]);
   });
 
@@ -159,19 +181,21 @@ describe("validated Vercel Preview session adapter", () => {
     const calls: string[][] = [];
     const run: SessionCommandRunner = vi.fn(async (_command, args) => {
       calls.push(args);
-      if (args[0] === "api" && args[1] === "/v13/deployments/dpl_source") {
+      if (args[0] === "api" && args[1] === "/v13/deployments/dpl_source?withGitRepoInfo=true") {
         return { stdout: JSON.stringify(deploymentPayload({
           id: "dpl_source", url: "source.vercel.app",
           meta: { githubCommitSha: "a".repeat(40), githubCommitRef: branch },
+          gitSource: { type: "github", repoId: 123456, ref: branch, sha: "a".repeat(40) },
         })), stderr: "" };
       }
       if (args[0] === "api" && args[1] === "/v13/deployments?forceNew=1") {
         return { stdout: JSON.stringify({ id: "dpl_temp", url: "temp.vercel.app", projectId }), stderr: "" };
       }
-      if (args[0] === "api" && args[1] === "/v13/deployments/dpl_temp") {
+      if (args[0] === "api" && args[1] === "/v13/deployments/dpl_temp?withGitRepoInfo=true") {
         return { stdout: JSON.stringify(deploymentPayload({
           id: "dpl_temp", url: "temp.vercel.app", readyState: "BUILDING",
           meta: { githubCommitSha: "a".repeat(40), githubCommitRef: branch, pilotSessionId: sessionId },
+          gitSource: { type: "github", repoId: 123456, ref: branch, sha: "a".repeat(40) },
         })), stderr: "" };
       }
       throw new Error("unexpected_call");
@@ -183,10 +207,26 @@ describe("validated Vercel Preview session adapter", () => {
     });
     const createCall = calls.find(args => args[1] === "/v13/deployments?forceNew=1")!;
     expect(createCall.slice(0, 4)).toEqual(["api", "/v13/deployments?forceNew=1", "-X", "POST"]);
-    expect(createCall).toContain(`deploymentId=dpl_source`);
     expect(createCall).toContain("name=smeassistant");
-    expect(createCall).toContain(`meta=${JSON.stringify({ action: "redeploy", pilotSessionId: sessionId })}`);
+    expect(createCall).toContain(`project=${projectId}`);
+    expect(createCall).toContain(`gitSource=${JSON.stringify({
+      type: "github", repoId: "123456", ref: branch, sha: "a".repeat(40),
+    })}`);
+    expect(createCall).toContain(`meta=${JSON.stringify({ pilotSessionId: sessionId })}`);
     expect(createCall).toContain("--non-interactive");
+  });
+
+  it("refuses to create a fresh deployment when the source has no exact GitHub commit identity", async () => {
+    const run: SessionCommandRunner = vi.fn(async () => ({
+      stdout: JSON.stringify(deploymentPayload({
+        id: "dpl_source", url: "source.vercel.app",
+        meta: { githubCommitSha: "a".repeat(40), githubCommitRef: branch },
+      })),
+      stderr: "",
+    }));
+    await expect(controlsWith(run).redeploy("dpl_source", sessionId))
+      .rejects.toThrow("invalid_source_deployment");
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
   it("lists only exact session-tagged deployments and fails closed on truncated or foreign results", async () => {
@@ -268,13 +308,13 @@ describe("validated Vercel Preview session adapter", () => {
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 
-  it("rejects malformed configuration and keeps the live atomic cap disabled until Task 5", async () => {
+  it("rejects malformed configuration and enables the atomic cap after Task 5", async () => {
     expect(() => createVercelSessionControls({
       teamId: "bad", projectId, run: async () => ({ stdout: "", stderr: "" }),
       readBudget: async () => ({ count: 0, nextSlot: 1, blocked: false }),
     })).toThrow("invalid_session_configuration");
     const controls = controlsWith(async () => ({ stdout: "", stderr: "" }));
-    expect(controls.supportsAtomicReservationCap).toBe(false);
+    expect(controls.supportsAtomicReservationCap).toBe(true);
   });
 
   it("converts adapter failures to fixed codes without leaking raw provider or credential material", async () => {

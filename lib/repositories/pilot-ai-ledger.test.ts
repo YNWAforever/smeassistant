@@ -19,7 +19,7 @@ const baseline = {
   event: "pilot.ai_baseline",
   payload: { version: 1, budget_digest: digest, starting_count: 5, evidence_digest: "a".repeat(64), operator_code: "OP-01" },
 };
-function reservation(slot: number, attemptId: string) {
+function reservation(slot: number, attemptId: string, pilotSessionId?: string) {
   return {
     idempotency_key: pilotAiIdempotencyKey(digest, "reserved", slot),
     event: "pilot.ai_reserved",
@@ -27,6 +27,7 @@ function reservation(slot: number, attemptId: string) {
     payload: {
       version: 1, budget_digest: digest, slot, attempt_id: attemptId, workspace_id: workspace,
       actor_id: actor, purpose: "studio_answer", conversation_id: null, run_id: null, provider_session_id: session,
+      ...(pilotSessionId ? { pilot_session_id: pilotSessionId } : {}),
     },
   };
 }
@@ -107,6 +108,32 @@ describe("pilot AI ledger history", () => {
     const history = summarizePilotAiHistory({ events: [], digest, count: 5, hasBaseline: true, baselineCount: 5 });
     expect(history).toMatchObject({ invalid: false, hold: false, settledAll: true, nextSlot: 6 });
     expect(baseline.event).toBe("pilot.ai_baseline");
+  });
+
+  it("counts reservations by approved pilot session while retaining legacy rows without that field", () => {
+    const approved = "66666666-6666-4666-8666-666666666666";
+    const otherApproved = "77777777-7777-4777-8777-777777777777";
+    const history = summarizePilotAiHistory({
+      events: [
+        reservation(6, attemptOne, approved),
+        reservation(7, attemptTwo, approved),
+        reservation(8, "88888888-8888-4888-8888-888888888888", otherApproved),
+        reservation(9, "99999999-9999-4999-8999-999999999999"),
+      ],
+      digest, count: 9, hasBaseline: true, baselineCount: 5,
+    });
+    expect(history.structuralInvalid).toBe(false);
+    expect(history.reservationsBySession.get(approved)).toBe(2);
+    expect(history.reservationsBySession.get(otherApproved)).toBe(1);
+    expect(history.reservationsBySession.size).toBe(2);
+  });
+
+  it("rejects malformed approved-session reservation metadata", () => {
+    const invalid = reservation(6, attemptOne);
+    (invalid.payload as Record<string, unknown>).pilot_session_id = "not-a-session";
+    expect(summarizePilotAiHistory({
+      events: [invalid], digest, count: 6, hasBaseline: true, baselineCount: 5,
+    }).structuralInvalid).toBe(true);
   });
 
   it("blocks on a pending or unknown prior slot and releases after a complete settlement", () => {

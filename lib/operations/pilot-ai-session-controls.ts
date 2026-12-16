@@ -5,11 +5,12 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import {
   encodePilotAiControl,
+  type PilotAiSessionBranchControls,
   type PilotAiDeployment,
   type PilotAiJournalDeployment,
   type PilotAiSessionControls,
 } from "./pilot-ai-session";
-import { PILOT_AI_BRANCH } from "@/lib/studio/pilot-ai";
+import { PILOT_AI_BRANCH, PILOT_AI_MAX_SESSION_RESERVATIONS } from "@/lib/studio/pilot-ai";
 
 export interface SessionCommandResult {
   stdout: string;
@@ -49,6 +50,10 @@ export interface ShellFreeRunnerOptions {
 const TEAM_RE = /^team_[a-zA-Z0-9_-]{3,200}$/;
 const DEPLOYMENT_RE = /^dpl_[a-zA-Z0-9_-]{3,200}$/;
 const UUID_RE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const SHA40_RE = /^[0-9a-f]{40}$/i;
+const REPO_ID_RE = /^[0-9]{1,40}$/;
+const GIT_REF_RE = /^[0-9A-Za-z._/-]{1,200}$/;
+const PROJECT_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,100}$/i;
 const DEPLOYMENT_HOST_RE = /^[a-z0-9-]+\.vercel\.app$/i;
 const CONTROL_MARKER = "__PILOT_AI_SESSION_CONTROLS__";
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
@@ -256,6 +261,21 @@ function normalizeDeploymentUrl(raw: unknown): string {
   }
 }
 
+function parseGitSource(raw: unknown, commitSha: string | null): PilotAiDeployment["gitSource"] {
+  if (raw === undefined || raw === null) return undefined;
+  const git = asObject(raw);
+  const repoId = typeof git.repoId === "string"
+    ? git.repoId
+    : typeof git.repoId === "number" && Number.isSafeInteger(git.repoId) ? String(git.repoId) : "";
+  const ref = typeof git.ref === "string" ? git.ref : "";
+  const sha = typeof git.sha === "string" && git.sha ? git.sha : commitSha ?? "";
+  if (git.type !== "github" || !REPO_ID_RE.test(repoId) || !GIT_REF_RE.test(ref)
+      || !SHA40_RE.test(sha) || !commitSha || sha.toLowerCase() !== commitSha.toLowerCase()) {
+    throw new Error("invalid_deployment_response");
+  }
+  return { type: "github", repoId, ref, sha: sha.toLowerCase() };
+}
+
 function parseDeployment(rawValue: unknown, expectedProjectId: string): PilotAiDeployment {
   const raw = asObject(rawValue);
   if (typeof raw.id !== "string" || !DEPLOYMENT_RE.test(raw.id)
@@ -272,17 +292,20 @@ function parseDeployment(rawValue: unknown, expectedProjectId: string): PilotAiD
   const state = typeof raw.readyState === "string" ? raw.readyState
     : typeof raw.state === "string" ? raw.state : "UNKNOWN";
   const sessionId = typeof meta.pilotSessionId === "string" ? meta.pilotSessionId : undefined;
-  const name = typeof raw.name === "string" && raw.name.length <= 200 ? raw.name : undefined;
+  const name = typeof raw.name === "string" && PROJECT_NAME_RE.test(raw.name) ? raw.name : undefined;
+  const commitSha = typeof meta.githubCommitSha === "string" ? meta.githubCommitSha : null;
+  const gitSource = parseGitSource(raw.gitSource, commitSha);
   return {
     id: raw.id,
     url: normalizeDeploymentUrl(raw.url),
     state,
     environment,
-    commitSha: typeof meta.githubCommitSha === "string" ? meta.githubCommitSha : null,
+    commitSha,
     branch: typeof meta.githubCommitRef === "string" ? meta.githubCommitRef : null,
     projectId: raw.projectId,
     ...(sessionId ? { sessionId } : {}),
     ...(name ? { name } : {}),
+    ...(gitSource ? { gitSource } : {}),
   };
 }
 
@@ -297,7 +320,7 @@ function parseCreatedDeployment(rawValue: unknown, expectedProjectId: string): {
   };
 }
 
-function parseBranchControls(stdout: string): { ai: string | undefined; mail: string | undefined; scans: string | undefined } {
+function parseBranchControls(stdout: string): PilotAiSessionBranchControls {
   const index = stdout.lastIndexOf(CONTROL_MARKER);
   if (index < 0) throw new Error("branch_controls_unavailable");
   const match = stdout.slice(index + CONTROL_MARKER.length).match(/^\{[^{}]*\}/);
@@ -311,7 +334,13 @@ function parseBranchControls(stdout: string): { ai: string | undefined; mail: st
     if (typeof raw !== "string") throw new Error("branch_controls_unavailable");
     return raw;
   };
-  return { ai: read("ai"), mail: read("mail"), scans: read("scans") };
+  return {
+    ai: read("ai"),
+    mail: read("mail"),
+    scans: read("scans"),
+    sessionId: read("sessionId"),
+    sessionMaxReservations: read("sessionMaxReservations"),
+  };
 }
 
 async function fetchBounded(
@@ -411,26 +440,41 @@ export function createVercelSessionControls(options: VercelSessionControlsOption
       throw new Error("invalid_deployment_reference");
     }
     const result = await run([
-      "api", `/v13/deployments/${encodeURIComponent(reference)}`,
+      "api", `/v13/deployments/${encodeURIComponent(reference)}?withGitRepoInfo=true`,
       ...scope, ...globals,
     ]);
     return parseDeployment(parseJsonOutput(result.stdout), options.projectId);
   }
 
   return {
-    supportsAtomicReservationCap: false,
+    supportsAtomicReservationCap: true,
     now,
     sleep,
     ...(options.log ? { log: options.log } : {}),
     ...(options.writeJournal ? { writeJournal: options.writeJournal } : {}),
     async getBranchControls() {
-      const script = `process.stdout.write(${JSON.stringify(CONTROL_MARKER)}+JSON.stringify({ai:process.env.AI_DRAFTS_PAUSED??null,mail:process.env.MAIL_PAUSED??null,scans:process.env.SCANS_PAUSED??null}))`;
+      const script = `process.stdout.write(${JSON.stringify(CONTROL_MARKER)}+JSON.stringify({ai:process.env.AI_DRAFTS_PAUSED??null,mail:process.env.MAIL_PAUSED??null,scans:process.env.SCANS_PAUSED??null,sessionId:process.env.STUDIO_PREVIEW_AI_SESSION_ID??null,sessionMaxReservations:process.env.STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS??null}))`;
       const result = await run([
         "env", "run", "--environment", "preview", "--git-branch", PILOT_AI_BRANCH,
         ...scope, ...globals,
         "--", "node", "-e", script,
       ]);
       return parseBranchControls(result.stdout);
+    },
+    async setReservationSession(sessionId, maxReservations) {
+      const normalized = sessionId.toLowerCase();
+      if (!UUID_RE.test(normalized) || !Number.isInteger(maxReservations)
+          || maxReservations < 1 || maxReservations > PILOT_AI_MAX_SESSION_RESERVATIONS) {
+        throw new Error("invalid_session_configuration");
+      }
+      await run([
+        "env", "update", "STUDIO_PREVIEW_AI_SESSION_ID", "preview", PILOT_AI_BRANCH,
+        "--value", normalized, ...scope, ...globals, "--yes",
+      ]);
+      await run([
+        "env", "update", "STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS", "preview", PILOT_AI_BRANCH,
+        "--value", String(maxReservations), ...scope, ...globals, "--yes",
+      ]);
     },
     async setAiPause(paused) {
       await run([
@@ -445,12 +489,22 @@ export function createVercelSessionControls(options: VercelSessionControlsOption
         throw new Error("invalid_redeploy_request");
       }
       const source = await getDeployment(sourceDeploymentId);
-      if (source.id !== sourceDeploymentId) throw new Error("invalid_source_deployment");
-      const metadata = JSON.stringify({ action: "redeploy", pilotSessionId: sessionId });
+      if (source.id !== sourceDeploymentId || !source.name || !source.commitSha || !source.gitSource
+          || source.gitSource.sha !== source.commitSha) {
+        throw new Error("invalid_source_deployment");
+      }
+      const gitSource = {
+        type: source.gitSource.type,
+        repoId: source.gitSource.repoId,
+        ref: source.gitSource.ref,
+        sha: source.commitSha,
+      };
+      const metadata = JSON.stringify({ pilotSessionId: sessionId });
       const result = await run([
         "api", "/v13/deployments?forceNew=1", "-X", "POST",
-        "-F", `deploymentId=${source.id}`,
-        ...(source.name ? ["-F", `name=${source.name}`] : []),
+        "-F", `name=${source.name}`,
+        "-F", `project=${options.projectId}`,
+        "-F", `gitSource=${JSON.stringify(gitSource)}`,
         "-F", `meta=${metadata}`,
         "--raw", ...scope, ...globals,
       ]);

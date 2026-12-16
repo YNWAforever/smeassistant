@@ -5,6 +5,7 @@ import { getPool } from "@/lib/db/client";
 import { withTransaction } from "@/lib/db/transaction";
 import {
   PILOT_AI_MAX_ATTEMPTS,
+  PILOT_AI_MAX_SESSION_RESERVATIONS,
   PILOT_AI_MODEL,
   isValidPilotAiObservation,
   isValidPilotAiReconciliation,
@@ -36,6 +37,7 @@ interface ParsedReservation {
   attemptId: string;
   workspaceId: string;
   providerSessionId: string;
+  pilotSessionId?: string;
   createdAt: string | null;
 }
 
@@ -44,6 +46,7 @@ export interface ParsedHistory {
   count: number;
   baseline: { startingCount: number } | null;
   reservations: Map<number, ParsedReservation>;
+  reservationsBySession: Map<string, number>;
   rawSettlements: Map<number, PilotAiObservation>;
   settlements: Map<number, PilotAiObservation>;
   reconciliations: Map<number, PilotAiReconciliation>;
@@ -160,6 +163,7 @@ function parseReservation(row: StoredEvent, digest: string): { slot: number; res
   if (payload.conversation_id !== undefined && payload.conversation_id !== null && !validUuid(payload.conversation_id)) return null;
   if (payload.run_id !== undefined && payload.run_id !== null && !validUuid(payload.run_id)) return null;
   if (!validUuid(payload.provider_session_id)) return null;
+  if (payload.pilot_session_id !== undefined && !validUuid(payload.pilot_session_id)) return null;
   if (row.idempotency_key !== pilotAiIdempotencyKey(digest, "reserved", slot)) return null;
   const created = row.created_at ? new Date(row.created_at) : null;
   const createdAt = created && Number.isFinite(created.getTime()) ? created.toISOString() : null;
@@ -169,6 +173,7 @@ function parseReservation(row: StoredEvent, digest: string): { slot: number; res
       attemptId: payload.attempt_id,
       workspaceId: payload.workspace_id,
       providerSessionId: payload.provider_session_id,
+      ...(payload.pilot_session_id ? { pilotSessionId: payload.pilot_session_id.toLowerCase() } : {}),
       createdAt,
     },
   };
@@ -256,6 +261,7 @@ export function summarizePilotAiHistory(input: {
   const baseline: { startingCount: number } | null = input.hasBaseline && typeof input.baselineCount === "number"
     ? { startingCount: input.baselineCount } : null;
   const reservations = new Map<number, ParsedReservation>();
+  const reservationsBySession = new Map<string, number>();
   const rawSettlements = new Map<number, PilotAiObservation>();
   const reconciliations = new Map<number, PilotAiReconciliation>();
   let hold = false;
@@ -269,6 +275,12 @@ export function summarizePilotAiHistory(input: {
       const parsed = parseReservation(row, digest);
       if (!parsed || reservations.has(parsed.slot)) { structuralInvalid = true; continue; }
       reservations.set(parsed.slot, parsed.reservation);
+      if (parsed.reservation.pilotSessionId) {
+        reservationsBySession.set(
+          parsed.reservation.pilotSessionId,
+          (reservationsBySession.get(parsed.reservation.pilotSessionId) ?? 0) + 1,
+        );
+      }
       continue;
     }
     if (row.event === "pilot.ai_settled") {
@@ -357,7 +369,7 @@ export function summarizePilotAiHistory(input: {
   const settledAll = !!baseline && !invalid && !pending;
   const nextSlot = settledAll && !hold && count < PILOT_AI_MAX_ATTEMPTS ? count + 1 : null;
   return {
-    digest, count, baseline, reservations, rawSettlements, settlements, reconciliations,
+    digest, count, baseline, reservations, reservationsBySession, rawSettlements, settlements, reconciliations,
     hold, structuralInvalid, invalid, settledAll, nextSlot,
   };
 }
@@ -463,8 +475,14 @@ async function shortTransaction<T>(pool: Connector, run: (client: PoolClient) =>
 export function pilotAiLedger(pool: Connector = getPool()): PilotAiLedger {
   return {
     async reserve({ policy, scope, attemptId }): Promise<PilotAiReserveResult> {
+      const sessionId = policy.state === "active" && typeof policy.sessionId === "string"
+        ? policy.sessionId.toLowerCase() : "";
       if (policy.state !== "active" || !validatePilotAiScope(scope) || !validUuid(attemptId)
-          || !policy.allowedWorkspaceIds.includes(scope.workspaceId.toLowerCase())) {
+          || !policy.allowedWorkspaceIds.includes(scope.workspaceId.toLowerCase())
+          || !BUCKET_RE.test(policy.bucketKey) || policy.budgetDigest !== pilotAiBudgetDigest(policy.bucketKey)
+          || !validUuid(sessionId)
+          || !Number.isInteger(policy.sessionMaxReservations)
+          || policy.sessionMaxReservations < 1 || policy.sessionMaxReservations > PILOT_AI_MAX_SESSION_RESERVATIONS) {
         return { ok: false, code: "ai_paused" };
       }
       try {
@@ -477,6 +495,10 @@ export function pilotAiLedger(pool: Connector = getPool()): PilotAiLedger {
           }
           if (!history.settledAll) return { ok: false, code: "ai_accounting_pending" } as const;
           if (locked.count >= PILOT_AI_MAX_ATTEMPTS) return { ok: false, code: "ai_budget_reached" } as const;
+          const sessionReservations = history.reservationsBySession.get(sessionId) ?? 0;
+          if (sessionReservations >= policy.sessionMaxReservations) {
+            return { ok: false, code: "ai_budget_reached" } as const;
+          }
           const slot = locked.count + 1;
           const updated = await client.query<{ request_count: number }>(
             `UPDATE rate_limit_buckets SET request_count = request_count + 1, updated_at = now()
@@ -496,6 +518,7 @@ export function pilotAiLedger(pool: Connector = getPool()): PilotAiLedger {
             conversation_id: scope.conversationId?.toLowerCase() ?? null,
             run_id: scope.runId?.toLowerCase() ?? null,
             provider_session_id: scope.providerSessionId.toLowerCase(),
+            pilot_session_id: sessionId,
           };
           await client.query(
             `INSERT INTO audit_events(idempotency_key, workspace_id, actor_type, actor_id, event, entity_type, entity_id, payload)

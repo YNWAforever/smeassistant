@@ -5,10 +5,12 @@ export const PILOT_AI_BRANCH = "codex/studio-reliability-pilot" as const;
 export const PILOT_AI_MODEL = "deepseek-v4.1-flash" as const;
 export const PILOT_AI_BASE_URL = "https://opencode.ai/inference/go/v1" as const;
 export const PILOT_AI_MAX_ATTEMPTS = 20 as const;
+export const PILOT_AI_MAX_SESSION_RESERVATIONS = 3 as const;
 export const PILOT_AI_BUCKET_PREFIX = "studio-preview-ai:" as const;
 
 export type PilotAiPurpose = "studio_classify" | "studio_answer" | "assistant_draft" | "campaign_generate";
-export type PilotAiBlockReason = "pilot_branch_mismatch" | "pilot_budget_invalid" | "pilot_cohort_invalid" | "pilot_provider_invalid";
+export type PilotAiBlockReason = "pilot_branch_mismatch" | "pilot_budget_invalid" | "pilot_cohort_invalid"
+  | "pilot_provider_invalid" | "pilot_session_invalid";
 
 export interface PilotAiScope {
   workspaceId: string;
@@ -111,7 +113,16 @@ export type PilotAiReserveResult =
 
 export type PilotAiPolicy =
   | { state: "inactive" }
-  | { state: "active"; bucketKey: string; budgetDigest: string; allowedWorkspaceIds: readonly string[] }
+  | {
+    state: "active";
+    bucketKey: string;
+    budgetDigest: string;
+    allowedWorkspaceIds: readonly string[];
+    /** Operator-approved reservation session. All turns in its window share this ID. */
+    sessionId: string;
+    /** Application-enforced ceiling for the approved session, below the global 20-slot ledger. */
+    sessionMaxReservations: number;
+  }
   | { state: "blocked"; reason: PilotAiBlockReason };
 
 const UUID_RE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -260,6 +271,21 @@ export function resolvePilotAiPolicy(env: Record<string, string | undefined> = p
   }
   const allowedWorkspaceIds = validUuidList(env.STUDIO_CAMPAIGN_WORKSPACE_IDS);
   if (!allowedWorkspaceIds) return { state: "blocked", reason: "pilot_cohort_invalid" };
+  const sessionId = (env.STUDIO_PREVIEW_AI_SESSION_ID ?? "").trim().toLowerCase();
+  const sessionMaxRaw = (env.STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS ?? "").trim();
+  const sessionMaxReservations = Number(sessionMaxRaw);
+  if (!UUID_RE.test(sessionId) || !/^[1-9]$/.test(sessionMaxRaw)
+      || !Number.isSafeInteger(sessionMaxReservations)
+      || sessionMaxReservations < 1 || sessionMaxReservations > PILOT_AI_MAX_SESSION_RESERVATIONS) {
+    return { state: "blocked", reason: "pilot_session_invalid" };
+  }
   const bucketKey = pilotAiBucketKey(budgetId);
-  return { state: "active", bucketKey, budgetDigest: pilotAiBudgetDigest(bucketKey), allowedWorkspaceIds };
+  return {
+    state: "active",
+    bucketKey,
+    budgetDigest: pilotAiBudgetDigest(bucketKey),
+    allowedWorkspaceIds,
+    sessionId,
+    sessionMaxReservations,
+  };
 }

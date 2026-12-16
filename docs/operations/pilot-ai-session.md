@@ -2,7 +2,7 @@
 
 This restricted operator workflow temporarily enables the approved Preview alias for one bounded Owner Studio rehearsal, then restores pause and removes temporary deployments. It never sends provider inference itself.
 
-**Current rollout status:** live `--apply` is deliberately refused. The reservation transaction does not yet enforce the per-session ceiling (Task 5), so `--apply` returns `session_cap_unavailable` before writing a journal or changing Vercel. Read-only preflight and `--restore` are available.
+Live `--apply` is available after the Preview branch has the two session variables below. The reservation transaction enforces the approved per-session ceiling atomically below the global 20-slot ledger. No live session or hosted environment change is part of the local Task 5 implementation.
 
 ## Fixed scope
 
@@ -14,6 +14,7 @@ The command is pinned to `codex/studio-reliability-pilot` and accepts only an al
 - The budget is readable, unblocked, fully settled and leaves at least the approved number of reservations.
 - The approval window is at most 20 minutes and starts no earlier than `approvedAt`; the one operator turn must stop at least 90 seconds before `windowEnd`.
 - The local `.vercel/project.json` matches both the pinned project and team IDs.
+- Before unpause, the branch Preview environment is set to the fresh journal session UUID and the exact approved 1–3 reservation cap, then read back with the effective controls.
 
 Temporary deployments are created with deployment metadata `pilotSessionId=<session UUID>`. This marker and the exact project, commit, branch and Preview checks are required before any temporary deployment can be removed.
 
@@ -37,6 +38,19 @@ create policy pilot_session_reader_audit
 ```
 
 The CLI opens a `REPEATABLE READ, READ ONLY` transaction and never issues `FOR UPDATE`, so this role needs no write or lock privileges. Its connection string goes only into `PILOT_AI_SESSION_DATABASE_URL`.
+
+## Provision the Preview session variables
+
+Create both variables as branch-specific Preview environment variables for `codex/studio-reliability-pilot` before the first live session. The operator updates their values through `vercel env update`, so they must already exist.
+
+| Variable | Initial placeholder | Updated before every live unpause |
+| --- | --- | --- |
+| `STUDIO_PREVIEW_AI_SESSION_ID` | `00000000-0000-4000-8000-000000000000` | Fresh UUID generated for the signed operator journal |
+| `STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS` | `1` | The approval's `maxAdditionalReservations`, from 1 to 3 |
+
+Keep both values on the isolated Preview branch only. `resolvePilotAiPolicy` treats a missing, malformed or out-of-range pair as `pilot_session_invalid` while strict Preview dispatch is unpaused. `pilotAiLedger.reserve` independently validates the active policy, tags each `pilot.ai_reserved` payload with `pilot_session_id`, and counts all reservations for that ID under the same budget-row lock that protects the global 20 slots.
+
+The cap covers every turn, classifier, classifier retry, answer, measured empty-stream fallback and action-backed draft in the approved session. Once the session count reaches its ceiling, the ledger returns `ai_budget_reached` before incrementing the global counter or dispatching the provider, even when global slots remain. A new approved session must use a fresh UUID. Existing historical reservations without `pilot_session_id` remain valid and count only against the global 20-slot ledger.
 
 ## Operator environment
 
@@ -99,7 +113,7 @@ Run the plan form first. It creates no journal and does not change a pause flag,
 pnpm ops:pilot-ai-session --approval <approval.json>
 ```
 
-The output is one JSON result. `outcome: "dry_run"` means the exact candidate, alias, controls and ledger passed. `atomicReservationCapAvailable: false` means live activation must stay blocked.
+The output is one JSON result. `outcome: "dry_run"` means the exact candidate, alias, controls and ledger passed. `atomicReservationCapAvailable: true` confirms the application enforces the per-session cap in the reservation transaction.
 
 ## Live session
 
@@ -109,17 +123,18 @@ Choose a private journal path outside Git. Use a new path for each approved sess
 pnpm ops:pilot-ai-session --approval <approval.json> --journal <private-session.json> --apply
 ```
 
-While Task 5 is pending this command exits with `session_cap_unavailable` before any mutation. Do not bypass the check by editing pause flags or moving the alias manually.
-
-Once Task 5 wires `supportsAtomicReservationCap`, the workflow is:
+The workflow is:
 
 1. Write `prepared` to the private journal with a fresh session UUID.
-2. Change only the branch Preview `AI_DRAFTS_PAUSED` value to its accepted off value (`""`) and verify the effective controls.
-3. Redeploy from the exact source with the session metadata marker, persist the temporary deployment in the journal, and wait for it to become `READY` before the turn deadline.
-4. Move the alias to the temporary deployment, recheck SSO, controls and ledger, then print the bounded interactive window.
-5. After the operator completes the single turn, presses Enter, interrupts with Ctrl+C, hits the deadline, or any step throws, pause AI first, restore the source alias, verify source readiness and SSO, and remove only exact session deployments.
+2. Set `STUDIO_PREVIEW_AI_SESSION_ID` to that UUID and `STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS` to the approval cap while AI remains paused, then verify the effective controls match exactly.
+3. Change only the branch Preview `AI_DRAFTS_PAUSED` value to its accepted off value (`""`) and verify the effective controls plus approved session ID and cap.
+4. Create a fresh Preview Git deployment from the exact source commit, project, repository, branch and SHA using current branch environment variables and the session metadata marker. Persist the temporary deployment in the journal and wait for it to become `READY` before the turn deadline.
+5. Move the alias to the temporary deployment, recheck SSO, controls, approved session ID/cap and ledger, then print the bounded interactive window.
+6. After the operator completes the single turn, presses Enter, interrupts with Ctrl+C, hits the deadline, or any step throws, pause AI first, restore the source alias, verify source readiness and SSO, and remove only exact session deployments.
 
 Control updates use only `true` or `""`; values such as `false` are treated as configuration errors and fail closed.
+
+The adapter uses the deployment API's exact-commit Git source instead of Vercel's clone-style redeploy operation. Vercel redeploy inherits the original deployment settings, which would recreate the old paused environment instead of the branch controls just written.
 
 ## Crash and expiry recovery
 
@@ -141,16 +156,17 @@ Recovery action order:
 4. Remove only matching temporary deployments, retrying bounded operations, then probe each temporary URL for `404` or `410`; re-list to prove none remain.
 5. Write `restored` or `restore_failed` back to the journal.
 
-If any identity, discovery, removal, retirement or verification check fails, the result is `restore_failed` and the journal retains the discovered deployment IDs. Keep AI paused, inspect the failure, and rerun the same `--restore` command. A normal `--apply` refuses to reuse an existing journal path.
+If any identity, discovery, removal, retirement or verification check fails, the result is `restore_failed` and the journal retains the discovered deployment IDs. Keep AI paused, inspect the failure, and rerun the same `--restore` command. A normal `--apply` refuses to reuse an existing journal path. Recovery does not need to clear the session variables because AI is paused. The stale session ID remains bound to its consumed cap until the next approved `--apply` replaces both values before unpause.
 
 ## Verified local behavior
 
-Task 4 unit tests cover:
+Task 4 and Task 5 unit tests cover:
 
 - shell-free argument preservation (including an empty value), command timeout, output cap, Windows shim rejection and fixed error codes;
 - strict approval, journal, project-link and pinned-scope validation;
 - read-only plan, fail-closed live apply, window and budget checks, invalid or missing pause values, deployment/alias/project mismatches and exact activation verification;
 - interruption, deadline, build failure, journal write failure, alias rollback failure, pause restore failure, deletion failure and resumed cleanup;
 - crash-window discovery using session metadata, SSO and temporary URL retirement probes, and refusal to delete mismatched journal entries.
+- strict approved-session policy, legacy reservation compatibility, atomic concurrent caps, classifier retries, measured empty-stream fallbacks, exhausted-call refusal before dispatch and the unchanged global 20-slot ledger.
 
-The disposable PostgreSQL integration test proves that a SELECT-only role with SELECT-only RLS policies reads the exact ledger state and fails closed on a hold without `FOR UPDATE` or write privileges.
+The disposable PostgreSQL integration tests prove the atomic per-session cap and that a SELECT-only role with SELECT-only RLS policies reads the exact ledger state and fails closed on a hold without `FOR UPDATE` or write privileges.
