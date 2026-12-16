@@ -72,4 +72,18 @@ describe("pilot AI contract", () => {
     expect(isValidPilotAiObservation({ ...base, outputTokens: -1 })).toBe(false);
     expect(isValidPilotAiObservation({ ...base, providerRequestId: "bad\nvalue" })).toBe(false);
   });
+
+  it("validates optional HTTP provider diagnostics against a strict allowlist", () => {
+    const unknown = {
+      attemptId: session, state: "unknown", inputTokens: null, outputTokens: null,
+      reason: "provider_http_error", providerError: { httpStatus: 403, providerCode: "insufficient_quota", providerType: "quota_exceeded" },
+    } as const;
+    expect(isValidPilotAiObservation(unknown)).toBe(true);
+    expect(isValidPilotAiObservation({ ...unknown, providerError: { httpStatus: 99 } })).toBe(false);
+    expect(isValidPilotAiObservation({ ...unknown, providerError: { httpStatus: "403" } })).toBe(false);
+    expect(isValidPilotAiObservation({ ...unknown, providerError: { httpStatus: 403, providerCode: "bad code" } })).toBe(false);
+    expect(isValidPilotAiObservation({ ...unknown, providerError: { httpStatus: 403, providerType: "line\nbreak" } })).toBe(false);
+    expect(isValidPilotAiObservation({ ...unknown, providerError: { httpStatus: 403, message: "PRIVATE_PROVIDER_MESSAGE" } })).toBe(false);
+    expect(isValidPilotAiObservation({ ...unknown, reason: "ok", providerError: { httpStatus: 403 } })).toBe(false);
+  });
 });

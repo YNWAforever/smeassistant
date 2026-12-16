@@ -23,12 +23,20 @@ export interface PilotAiAttemptScope extends PilotAiScope {
   attemptId: string;
 }
 
+/** Allowlisted transport metadata only. Provider messages and raw bodies are never stored. */
+export interface PilotAiProviderError {
+  httpStatus: number;
+  providerCode?: string;
+  providerType?: string;
+}
+
 export interface PilotAiObservation {
   attemptId: string;
   state: "reported" | "unknown" | "rejected";
   inputTokens: number | null;
   outputTokens: number | null;
   providerRequestId?: string;
+  providerError?: PilotAiProviderError;
   reason:
     | "ok"
     | "deadline_before_dispatch"
@@ -68,6 +76,17 @@ const REASONS: ReadonlySet<string> = new Set([
   "incomplete_usage", "settlement_record_failed", "conflicting_evidence",
 ]);
 const PROVIDER_ID_RE = /^[\w.:-]{1,200}$/;
+const PROVIDER_DETAIL_RE = /^[A-Za-z0-9_.:-]{1,80}$/;
+
+function isValidProviderError(value: unknown): value is PilotAiProviderError {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const error = value as Record<string, unknown>;
+  if (Object.keys(error).some(key => !["httpStatus", "providerCode", "providerType"].includes(key))) return false;
+  if (!Number.isInteger(error.httpStatus) || (error.httpStatus as number) < 100 || (error.httpStatus as number) > 599) return false;
+  if (error.providerCode !== undefined && (typeof error.providerCode !== "string" || !PROVIDER_DETAIL_RE.test(error.providerCode))) return false;
+  if (error.providerType !== undefined && (typeof error.providerType !== "string" || !PROVIDER_DETAIL_RE.test(error.providerType))) return false;
+  return true;
+}
 
 export function validatePilotAiScope(value: unknown): value is PilotAiScope {
   if (!value || typeof value !== "object") return false;
@@ -90,6 +109,7 @@ export function isValidPilotAiObservation(value: unknown): value is PilotAiObser
   const token = (count: unknown) => count === null || (typeof count === "number" && Number.isSafeInteger(count) && count >= 0);
   if (!token(observation.inputTokens) || !token(observation.outputTokens)) return false;
   if (observation.providerRequestId !== undefined && (typeof observation.providerRequestId !== "string" || !PROVIDER_ID_RE.test(observation.providerRequestId))) return false;
+  if (observation.providerError !== undefined && (observation.reason !== "provider_http_error" || !isValidProviderError(observation.providerError))) return false;
   return true;
 }
 

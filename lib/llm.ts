@@ -2,7 +2,7 @@ import { logPauseRefusal, pauseState } from "./budgets/pause";
 import { pilotAiPolicy, reservePilotAiAttempt, settlePilotAiAttempt } from "./budgets/preview-ai";
 import type { ProviderUsageObservation } from "./workspace/provider-usage";
 import type { ExecutionBudget } from "./jobs/execution-budget";
-import { validatePilotAiScope, type PilotAiObservation, type PilotAiReservation, type PilotAiScope } from "./studio/pilot-ai";
+import { validatePilotAiScope, type PilotAiObservation, type PilotAiProviderError, type PilotAiReservation, type PilotAiScope } from "./studio/pilot-ai";
 import { createPilotAiStreamEvidence, observationFromEvidence, parsePilotAiJsonEvidence } from "./studio/pilot-ai-evidence";
 
 // Centralized LLM gateway client.
@@ -90,22 +90,47 @@ function providerHost(baseUrl: string): string {
   try { return new URL(baseUrl).hostname; } catch { return "invalid"; }
 }
 
+const PROVIDER_DETAIL_RE = /^[A-Za-z0-9_.:-]{1,80}$/;
+const PROVIDER_ERROR_BODY_LIMIT = 2000;
+
+/** Read at most a small prefix of an error body so a faulty provider cannot make logging unbounded. */
+async function readBoundedProviderBody(resp: Response): Promise<string> {
+  const reader = resp.body?.getReader();
+  if (!reader) return typeof resp.text === "function" ? (await resp.text()).slice(0, PROVIDER_ERROR_BODY_LIMIT) : "";
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    while (text.length < PROVIDER_ERROR_BODY_LIMIT) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+      if (text.length >= PROVIDER_ERROR_BODY_LIMIT) {
+        try { await reader.cancel(); } catch { /* best-effort body cleanup */ }
+        break;
+      }
+    }
+    text += decoder.decode();
+    return text.slice(0, PROVIDER_ERROR_BODY_LIMIT);
+  } catch {
+    return "";
+  } finally {
+    try { reader.releaseLock(); } catch { /* reader may already be released after cancel */ }
+  }
+}
+
 /**
- * Allowlisted provider failure metadata for operations. The response body is
- * read only outside tests, and only `error.code` / `error.type` values matching
- * a strict safe pattern are logged — never `error.message`, which can echo the
- * prompt. This is enough to tell apart e.g. invalid_model / missing_session /
- * unsupported_parameter without weakening the redaction contract.
+ * Allowlisted provider failure metadata for operations and the durable pilot
+ * ledger. Only `error.code` and `error.type` are considered. The free-form
+ * message is never read into a result: it can echo the prompt.
  */
 async function providerErrorFields(resp: Response): Promise<{ providerCode?: string; providerType?: string }> {
-  if (process.env.NODE_ENV === "test") return {};
   try {
-    const text = (await resp.text()).slice(0, 2000);
+    const text = await readBoundedProviderBody(resp);
     const data: unknown = JSON.parse(text);
     const error = data && typeof data === "object" ? (data as { error?: unknown }).error : undefined;
     const pick = (key: "code" | "type"): string | undefined => {
       const value = error && typeof error === "object" ? (error as Record<string, unknown>)[key] : undefined;
-      return typeof value === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(value) ? value : undefined;
+      return typeof value === "string" && PROVIDER_DETAIL_RE.test(value) ? value : undefined;
     };
     const code = pick("code");
     const type = pick("type");
@@ -115,10 +140,32 @@ async function providerErrorFields(resp: Response): Promise<{ providerCode?: str
   }
 }
 
-async function logProviderError(resp: Response, model: string, baseUrl: string, signal?: AbortSignal): Promise<void> {
-  const diagnostics = process.env.NODE_ENV === "test" ? {} : { model, provider: providerHost(baseUrl), ...(await providerErrorFields(resp)) };
+function logProviderDiagnostics(resp: Response, model: string, baseUrl: string, fields: { providerCode?: string; providerType?: string }, signal?: AbortSignal): void {
   if (signal?.aborted) return;
-  console.error("[llm] API error", { status: resp.status, ...diagnostics });
+  console.error("[llm] API error", { status: resp.status, model, provider: providerHost(baseUrl), ...fields });
+}
+
+async function logProviderError(resp: Response, model: string, baseUrl: string, signal?: AbortSignal): Promise<void> {
+  if (process.env.NODE_ENV === "test") {
+    if (!signal?.aborted) console.error("[llm] API error", { status: resp.status });
+    return;
+  }
+  const fields = await providerErrorFields(resp);
+  logProviderDiagnostics(resp, model, baseUrl, fields, signal);
+}
+
+async function pilotProviderHttpError(resp: Response): Promise<PilotAiProviderError> {
+  const fields = process.env.NODE_ENV === "test" ? {} : await providerErrorFields(resp);
+  return { httpStatus: resp.status, ...fields };
+}
+
+function logPilotProviderHttpError(resp: Response, failure: PilotAiProviderError): void {
+  if (process.env.NODE_ENV === "test") return;
+  const { model, baseUrl } = resolveLLMConfig();
+  logProviderDiagnostics(resp, model, baseUrl, {
+    ...(failure.providerCode ? { providerCode: failure.providerCode } : {}),
+    ...(failure.providerType ? { providerType: failure.providerType } : {}),
+  });
 }
 
 export interface LLMOptions {
@@ -306,7 +353,9 @@ async function budgetedTrackedCompletion(request: (signal: AbortSignal) => Promi
       if (headerId && /^[\w.:-]{1,200}$/.test(headerId)) providerRequestId = headerId;
       if (!response.ok) {
         if (pilotGate) {
-          await observePilot(pilotObservation(pilotGate.reservation.attemptId, "unknown", null, null, "provider_http_error", pilotHeaderId(response)));
+          const failure = await pilotProviderHttpError(response);
+          logPilotProviderHttpError(response, failure);
+          await observePilot(pilotObservation(pilotGate.reservation.attemptId, "unknown", null, null, "provider_http_error", pilotHeaderId(response), failure));
           return pilotBlockedOutcome("ai_accounting_pending", true);
         }
         const status = response.status;
@@ -438,7 +487,9 @@ async function trackedCompletion(request: (signal: AbortSignal) => Promise<Respo
       if (headerId && /^[\w.:-]{1,200}$/.test(headerId)) providerRequestId = headerId;
       if (!response.ok) {
         if (pilotGate) {
-          await reportPilotAttempt(opts, pilotGate, pilotObservation(pilotGate.reservation.attemptId, "unknown", null, null, "provider_http_error", pilotHeaderId(response)));
+          const failure = await pilotProviderHttpError(response);
+          logPilotProviderHttpError(response, failure);
+          await reportPilotAttempt(opts, pilotGate, pilotObservation(pilotGate.reservation.attemptId, "unknown", null, null, "provider_http_error", pilotHeaderId(response), failure));
           return pilotBlockedOutcome("ai_accounting_pending", true);
         }
         const code = response.status === 401 || response.status === 403 ? "provider_auth_failed"
@@ -536,10 +587,12 @@ function pilotObservation(
   outputTokens: number | null,
   reason: PilotAiObservation["reason"],
   providerRequestId?: string | null,
+  providerError?: PilotAiProviderError,
 ): PilotAiObservation {
   return {
     attemptId, state, inputTokens, outputTokens, reason,
     ...(providerRequestId ? { providerRequestId } : {}),
+    ...(providerError ? { providerError } : {}),
   };
 }
 
@@ -935,10 +988,9 @@ async function pilotChatStreamDetailed(
       return blocked({ inputTokens: null, outputTokens: null });
     }
     if (!resp.ok) {
-      const diagnostics = logProviderError(resp, model, baseUrl, opts.executionBudget ? controller.signal : undefined);
-      if (opts.executionBudget) await controller.wait(diagnostics);
-      else await diagnostics;
-      await reportPilotAttempt(opts, gate, pilotObservation(gate.reservation.attemptId, "unknown", null, null, "provider_http_error", pilotHeaderId(resp)));
+      const failure = await pilotProviderHttpError(resp);
+      logPilotProviderHttpError(resp, failure);
+      await reportPilotAttempt(opts, gate, pilotObservation(gate.reservation.attemptId, "unknown", null, null, "provider_http_error", pilotHeaderId(resp), failure));
       return blocked({ inputTokens: null, outputTokens: null }, "");
     }
     if (!resp.body) {

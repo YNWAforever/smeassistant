@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createExecutionBudget } from "./jobs/execution-budget";
 
 const ledger = vi.hoisted(() => ({ reserve: vi.fn(), settle: vi.fn() }));
 vi.mock("@/lib/repositories/pilot-ai-ledger", () => ({
@@ -44,6 +45,7 @@ beforeEach(() => {
   vi.stubEnv("STUDIO_CAMPAIGN_WORKSPACE_IDS", workspaceId);
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.resetModules();
@@ -73,6 +75,66 @@ it("reserves before a task draft, never stores content and refuses another slot"
     observation: expect.objectContaining({ state: "reported", providerRequestId: "cmp-1", inputTokens: 10, outputTokens: 5 }),
   }));
   expect(JSON.stringify(ledger.reserve.mock.calls)).not.toContain("Private draft");
+});
+
+it.each(["direct", "budgeted", "stream"] as const)("persists only allowlisted HTTP provider diagnostics on the %s pilot path", async mode => {
+  vi.stubEnv("NODE_ENV", "production");
+  const sentinel = "PRIVATE_PROVIDER_MESSAGE_DO_NOT_PERSIST";
+  transport.mockResolvedValueOnce(Response.json({
+    error: { code: "insufficient_quota", type: "quota_exceeded", message: sentinel },
+  }, { status: 403, headers: { "x-request-id": "req-denied-403" } }));
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const budget = mode === "direct" ? undefined : createExecutionBudget({ durationMs: 5000 });
+  const llm = await import("./llm");
+  try {
+    const purpose = mode === "stream" ? "studio_answer" as const : "studio_classify" as const;
+    const options = { pilotAi: scope(purpose), ...(budget ? { executionBudget: budget } : {}) };
+    const outcome = mode === "stream"
+      ? await llm.llmChatStreamDetailed(chat, options, vi.fn())
+      : await llm.llmChatDetailed(chat, options);
+    expect(outcome).toMatchObject({ ok: false, code: "ai_accounting_pending", retryable: false });
+    expect(transport).toHaveBeenCalledOnce();
+    expect(ledger.settle).toHaveBeenCalledOnce();
+    expect(ledger.settle).toHaveBeenCalledWith({
+      reservation: expect.objectContaining({ slot: 6 }),
+      observation: {
+        attemptId: expect.any(String),
+        state: "unknown",
+        inputTokens: null,
+        outputTokens: null,
+        providerRequestId: "req-denied-403",
+        reason: "provider_http_error",
+        providerError: { httpStatus: 403, providerCode: "insufficient_quota", providerType: "quota_exceeded" },
+      },
+    });
+    expect(JSON.stringify(ledger.settle.mock.calls)).not.toContain(sentinel);
+    expect(logged).toHaveBeenCalledWith("[llm] API error", {
+      status: 403,
+      model: "deepseek-v4.1-flash",
+      provider: "opencode.ai",
+      providerCode: "insufficient_quota",
+      providerType: "quota_exceeded",
+    });
+    expect(JSON.stringify(logged.mock.calls)).not.toContain(sentinel);
+  } finally {
+    budget?.dispose();
+  }
+});
+
+it("drops unsafe provider detail while retaining the safe HTTP failure status", async () => {
+  vi.stubEnv("NODE_ENV", "production");
+  const sentinel = "PRIVATE_UNTRUSTED_DETAIL";
+  transport.mockResolvedValueOnce(Response.json({
+    error: { code: "bad code with spaces", type: `line\n${sentinel}`, message: sentinel },
+  }, { status: 429 }));
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const llm = await import("./llm");
+  const outcome = await llm.llmChatDetailed(chat, { pilotAi: scope("studio_classify") });
+  expect(outcome).toMatchObject({ ok: false, code: "ai_accounting_pending" });
+  const observation = ledger.settle.mock.calls[0][0].observation;
+  expect(observation.providerError).toEqual({ httpStatus: 429 });
+  expect(observation).not.toHaveProperty("providerRequestId");
+  expect(JSON.stringify(ledger.settle.mock.calls)).not.toContain(sentinel);
 });
 
 it.each([

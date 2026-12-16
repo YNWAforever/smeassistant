@@ -37,6 +37,13 @@ function settlement(slot: number, attemptId: string, overrides: Partial<PilotAiO
       version: 1, budget_digest: digest, slot, attempt_id: attemptId, state: observation.state,
       input_tokens: observation.inputTokens, output_tokens: observation.outputTokens,
       provider_request_id: observation.providerRequestId ?? null, reason: observation.reason,
+      ...(observation.providerError ? {
+        provider_error: {
+          http_status: observation.providerError.httpStatus,
+          ...(observation.providerError.providerCode ? { provider_code: observation.providerError.providerCode } : {}),
+          ...(observation.providerError.providerType ? { provider_type: observation.providerError.providerType } : {}),
+        },
+      } : {}),
     },
   };
 }
@@ -87,5 +94,29 @@ describe("pilot AI ledger history", () => {
     expect(normalizePilotAiObservation({ ...base, inputTokens: null })).toMatchObject({ state: "unknown", reason: "incomplete_usage" });
     expect(normalizePilotAiObservation({ ...base, state: "rejected", inputTokens: 0, outputTokens: 0, reason: "deadline_before_dispatch" }))
       .toMatchObject({ state: "rejected" });
+  });
+
+  it("retains validated HTTP diagnostics on an unknown settlement and rejects untrusted extras", () => {
+    const providerError = { httpStatus: 403, providerCode: "insufficient_quota", providerType: "quota_exceeded" } as const;
+    const unknown = settlement(6, attemptOne, {
+      state: "unknown", inputTokens: null, outputTokens: null, providerRequestId: undefined,
+      reason: "provider_http_error", providerError,
+    });
+    const history = summarizePilotAiHistory({
+      events: [reservation(6, attemptOne), unknown], digest, count: 6, hasBaseline: true, baselineCount: 5,
+    });
+    expect(history.invalid).toBe(true);
+    expect(history.settlements.get(6)?.providerError).toEqual(providerError);
+
+    const unsafe = settlement(6, attemptOne, {
+      state: "unknown", inputTokens: null, outputTokens: null, providerRequestId: undefined,
+      reason: "provider_http_error", providerError,
+    });
+    (unsafe.payload as Record<string, unknown>).provider_error = {
+      http_status: 403, provider_code: "bad code", message: "PRIVATE_PROVIDER_MESSAGE",
+    };
+    expect(summarizePilotAiHistory({
+      events: [reservation(6, attemptOne), unsafe], digest, count: 6, hasBaseline: true, baselineCount: 5,
+    }).invalid).toBe(true);
   });
 });

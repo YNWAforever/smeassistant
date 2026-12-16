@@ -11,6 +11,7 @@ import {
   validatePilotAiScope,
   type PilotAiObservation,
   type PilotAiPolicy,
+  type PilotAiProviderError,
   type PilotAiReservation,
   type PilotAiReserveResult,
   type PilotAiScope,
@@ -114,6 +115,16 @@ function parseSettlement(row: StoredEvent, digest: string): { slot: number; obse
   if (!validToken(payload.input_tokens) || !validToken(payload.output_tokens)) return null;
   const providerRequestId = payload.provider_request_id;
   if (providerRequestId !== null && providerRequestId !== undefined && !isValidProviderRequestId(providerRequestId)) return null;
+  let providerError: PilotAiProviderError | undefined;
+  if (payload.provider_error !== undefined && payload.provider_error !== null) {
+    const raw = asRecord(payload.provider_error);
+    if (!raw || Object.keys(raw).some(key => !["http_status", "provider_code", "provider_type"].includes(key))) return null;
+    providerError = {
+      httpStatus: raw.http_status as number,
+      ...(raw.provider_code !== undefined ? { providerCode: raw.provider_code as string } : {}),
+      ...(raw.provider_type !== undefined ? { providerType: raw.provider_type as string } : {}),
+    };
+  }
   if (typeof payload.reason !== "string") return null;
   if (row.idempotency_key !== pilotAiIdempotencyKey(digest, "settled", slot)) return null;
   const observation: PilotAiObservation = {
@@ -122,6 +133,7 @@ function parseSettlement(row: StoredEvent, digest: string): { slot: number; obse
     inputTokens: payload.input_tokens,
     outputTokens: payload.output_tokens,
     ...(providerRequestId ? { providerRequestId } : {}),
+    ...(providerError ? { providerError } : {}),
     reason: payload.reason as PilotAiObservation["reason"],
   };
   if (!isValidPilotAiObservation(observation)) return null;
@@ -333,6 +345,11 @@ export function pilotAiLedger(pool: Connector = getPool()): PilotAiLedger {
             input_tokens: normalized.inputTokens,
             output_tokens: normalized.outputTokens,
             provider_request_id: normalized.providerRequestId ?? null,
+            provider_error: normalized.providerError ? {
+              http_status: normalized.providerError.httpStatus,
+              ...(normalized.providerError.providerCode ? { provider_code: normalized.providerError.providerCode } : {}),
+              ...(normalized.providerError.providerType ? { provider_type: normalized.providerError.providerType } : {}),
+            } : null,
             reason: normalized.reason,
           };
           await client.query(
@@ -373,7 +390,15 @@ function sameObservation(left: PilotAiObservation, right: PilotAiObservation): b
   return left.state === right.state && left.inputTokens === right.inputTokens
     && left.outputTokens === right.outputTokens
     && (left.providerRequestId ?? null) === (right.providerRequestId ?? null)
+    && sameProviderError(left.providerError, right.providerError)
     && left.reason === right.reason;
+}
+
+function sameProviderError(left: PilotAiProviderError | undefined, right: PilotAiProviderError | undefined): boolean {
+  if (!left || !right) return left === right;
+  return left.httpStatus === right.httpStatus
+    && (left.providerCode ?? null) === (right.providerCode ?? null)
+    && (left.providerType ?? null) === (right.providerType ?? null);
 }
 
 export async function recordPilotAiBaseline(
