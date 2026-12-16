@@ -1,6 +1,6 @@
 # Owner Studio Provider Reliability Hardening
 
-**Status:** Approved — Option A, native execution. Tasks 1–3 complete. Tasks 4–5 pending.
+**Status:** Approved — Option A, native execution. Tasks 1–4 complete. Task 5 pending.
 
 **Scope:** Local implementation and tests only. Keep hosted AI paused. No provider calls, Preview deployment, alias move, ledger edit or production change is authorized by this plan.
 
@@ -39,6 +39,16 @@ Verification: focused Task 3 run passed **264 tests across 7 files**. Broader St
 ## Task 4 — Validated operator session controls
 
 Replace hand-edited pause flags and alias moves with one restricted operator workflow. Treat the deployed candidate's accepted values accurately, fail closed on invalid configuration, verify the exact deployment/environment and remaining budget, enforce the approved active window, restore the pause and remove temporary deployments. Cover restoration when a provider or deployment step fails.
+
+**Completed locally.** Added the restricted `pilot-ai-session` operator command, domain lifecycle, Vercel Preview adapter, atomic private journal store and documentation. The approval and recovery journal bind the operator code, workspace, location, exact commit, branch, project, team, source deployment, alias and budget. A dry run verifies pause controls, source `READY` Preview identity, SSO protection, current alias target, ledger readiness and reservations remaining without writing.
+
+Live `--apply` now fails closed with `session_cap_unavailable` because the current reservation transaction cannot yet enforce the per-session ceiling (Task 5). The adapter declares `supportsAtomicReservationCap: false`; Task 5 must only turn that capability on after the atomic limit exists.
+
+When enabled, the workflow writes `prepared` to an exclusive private journal outside Git before unpausing, uses only `true` and the accepted empty off value, creates a tagged Preview redeploy, verifies its exact project/commit/branch/session metadata, enforces the 20-minute window with a 90-second restoration reserve, rechecks controls and ledger before the operator turn, and restores on every exit path. The adapter executes Vercel through Node with `shell: false`, preserves empty arguments, leaves stdin closed, and bounds command and SSO probe timeouts while exposing only fixed error codes.
+
+Restoration works after expiry without invoking a turn. It retries pause and alias repair, validates source and temporary deployment identity before deletion, discovers deployments by the `pilotSessionId` metadata marker (covering a crash between creation and journal update), retries removal, probes temporary URLs for `404`/`410`, and re-lists to prove none remain. Failed recovery writes `restore_failed` with the exact deployment list for an idempotent rerun. `readPilotAiStatus` now uses a `REPEATABLE READ, READ ONLY` snapshot without row locks so the operator database role needs only `SELECT` plus two SELECT-only RLS policies. The provisioning and recovery procedure is in `docs/operations/pilot-ai-session.md`.
+
+Verification: **125 tests across 10 files passed** with zero retries (Task 4 lifecycle/adapter/store/CLI files plus the existing ledger, recovery, attribution, budget and command suites). Focused ESLint passed on all changed TypeScript files. Focused production TypeScript passed for all Task 4 files; root `tsc --noEmit` remains blocked only by the pre-existing malformed `.next/dev/types/routes.d.ts` and `validator.ts` before this work. `git diff --check` passed. The new disposable PostgreSQL integration file passed **2 assertions** using a SELECT-only RLS role (clean snapshot, missing budget, and held-ledger fail-closed); its host Vitest process exited after the assertions because the pre-existing Docker harness's 30-second `docker rm -f` teardown timed out on this Windows host, and the recent fixture containers were confirmed removed from `docker ps -a`. No hosted mutation, deployment, alias move, database change, provider request or inference occurred.
 
 ## Task 5 — Atomic per-session reservation cap
 

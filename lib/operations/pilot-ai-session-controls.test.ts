@@ -1,0 +1,292 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createShellFreeCommandRunner,
+  createVercelSessionControls,
+  resolveVercelInvocation,
+  type SessionCommandRunner,
+} from "./pilot-ai-session-controls";
+
+const teamId = "team_TestTeam123";
+const projectId = "prj_TestProject123";
+const branch = "codex/studio-reliability-pilot";
+const sessionId = "11111111-1111-4111-8111-111111111111";
+const globals = ["--non-interactive", "--no-color"];
+const tempDirectories: string[] = [];
+
+afterEach(() => {
+  for (const directory of tempDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+function deploymentPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "dpl_candidate",
+    url: "candidate.vercel.app",
+    readyState: "READY",
+    target: null,
+    projectId,
+    name: "smeassistant",
+    meta: { githubCommitSha: "a".repeat(40), githubCommitRef: branch },
+    ...overrides,
+  };
+}
+
+function controlsWith(run: SessionCommandRunner, overrides: Record<string, unknown> = {}) {
+  return createVercelSessionControls({
+    teamId,
+    projectId,
+    run,
+    now: () => new Date("2026-12-17T00:00:00.000Z"),
+    readBudget: async () => ({ count: 7, nextSlot: 8, blocked: false }),
+    awaitOperatorTurn: async () => "completed",
+    ...overrides,
+  });
+}
+
+describe("shell-free Vercel command execution", () => {
+  it("preserves an empty argument, quotes and inherited characters without a shell", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "pilot-session-runner-"));
+    tempDirectories.push(directory);
+    const fixture = path.join(directory, "argv-fixture.cjs");
+    writeFileSync(fixture, [
+      "let input = '';",
+      "process.stdin.on('data', chunk => { input += chunk; });",
+      "process.stdin.on('end', () => process.stdout.write(JSON.stringify({ args: process.argv.slice(2), input })));",
+    ].join("\n"));
+    const run = createShellFreeCommandRunner({ cwd: directory, timeoutMs: 5_000 });
+    const args = ["--value", "", "a\"b c", "%PATH%", "&|<>"];
+    const result = await run(process.execPath, [fixture, ...args]);
+    expect(JSON.parse(result.stdout)).toEqual({ args, input: "" });
+    expect(result.stderr).toBe("");
+  });
+
+  it("bounds a hanging command and never exposes child output in the error", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "pilot-session-runner-"));
+    tempDirectories.push(directory);
+    const fixture = path.join(directory, "hang.cjs");
+    writeFileSync(fixture, "console.error('private_child_material'); setTimeout(() => {}, 10000);");
+    const run = createShellFreeCommandRunner({ cwd: directory, timeoutMs: 100 });
+    const started = Date.now();
+    await expect(run(process.execPath, [fixture])).rejects.toThrow("vercel_command_timeout");
+    expect(Date.now() - started).toBeLessThan(3_000);
+    await expect(run(process.execPath, [fixture])).rejects.not.toThrow("private_child_material");
+  });
+
+  it("maps Windows batch shims to the Node CLI and refuses an unmapped shell wrapper", () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "pilot-session-runner-"));
+    tempDirectories.push(directory);
+    const shim = path.join(directory, "vercel.cmd");
+    writeFileSync(shim, "@echo off");
+    expect(() => resolveVercelInvocation({ binary: shim, platform: "win32" }))
+      .toThrow("shell_free_vercel_cli_required");
+    mkdirSync(path.join(directory, "node_modules", "vercel", "dist"), { recursive: true });
+    const cli = path.join(directory, "node_modules", "vercel", "dist", "vc.js");
+    writeFileSync(cli, "");
+    expect(resolveVercelInvocation({ binary: shim, platform: "win32", processExecPath: process.execPath }))
+      .toEqual({ command: process.execPath, prefixArgs: [cli] });
+  });
+});
+
+describe("validated Vercel Preview session adapter", () => {
+  it("writes only true or the approved fail-closed empty off value through branch Preview settings", async () => {
+    const run = vi.fn<SessionCommandRunner>(async () => ({ stdout: "", stderr: "" }));
+    const controls = controlsWith(run);
+    await controls.setAiPause(false);
+    await controls.setAiPause(true);
+    expect(run.mock.calls[0][1]).toEqual([
+      "env", "update", "AI_DRAFTS_PAUSED", "preview", branch, "--value", "",
+      "--scope", teamId, ...globals, "--yes",
+    ]);
+    expect(run.mock.calls[1][1]).toEqual([
+      "env", "update", "AI_DRAFTS_PAUSED", "preview", branch, "--value", "true",
+      "--scope", teamId, ...globals, "--yes",
+    ]);
+  });
+
+  it("reads effective branch controls from the Vercel environment wrapper without exposing other secrets", async () => {
+    const run: SessionCommandRunner = vi.fn(async (command, args) => {
+      expect(command).toBe("vercel");
+      expect(args).toContain("preview");
+      expect(args).toContain(branch);
+      return {
+        stdout: 'Retrieving project…\n__PILOT_AI_SESSION_CONTROLS__{"ai":"true","mail":"true","scans":"true"}',
+        stderr: "",
+      };
+    });
+    const controls = controlsWith(run);
+    await expect(controls.getBranchControls()).resolves.toEqual({ ai: "true", mail: "true", scans: "true" });
+    const args = (run as ReturnType<typeof vi.fn>).mock.calls[0][1] as string[];
+    expect(args.slice(0, 6)).toEqual(["env", "run", "--environment", "preview", "--git-branch", branch]);
+    expect(args).toContain("--scope");
+    expect(args).toContain("--non-interactive");
+    expect(args.indexOf("--")).toBeLessThan(args.indexOf("node"));
+    expect(args.join(" ")).not.toContain("OPENCODE");
+  });
+
+  it("fails closed on malformed branch control output", async () => {
+    const controls = controlsWith(async () => ({ stdout: "no marker", stderr: "" }));
+    await expect(controls.getBranchControls()).rejects.toThrow("branch_controls_unavailable");
+  });
+
+  it("maps a Preview deployment response only for the pinned project and exact candidate metadata", async () => {
+    const run = vi.fn<SessionCommandRunner>(async () => ({
+      stdout: JSON.stringify(deploymentPayload({
+        meta: { githubCommitSha: "a".repeat(40), githubCommitRef: branch, pilotSessionId: sessionId },
+      })),
+      stderr: "",
+    }));
+    const controls = controlsWith(run);
+    await expect(controls.getDeployment("dpl_candidate")).resolves.toEqual({
+      id: "dpl_candidate", url: "https://candidate.vercel.app", state: "READY", environment: "preview",
+      commitSha: "a".repeat(40), branch, projectId, sessionId, name: "smeassistant",
+    });
+    expect(run.mock.calls[0][1]).toEqual([
+      "api", "/v13/deployments/dpl_candidate", "--scope", teamId, ...globals,
+    ]);
+  });
+
+  it("rejects deployment responses from a different Vercel project", async () => {
+    const controls = controlsWith(async () => ({
+      stdout: JSON.stringify(deploymentPayload({ projectId: "prj_elsewhere" })),
+      stderr: "",
+    }));
+    await expect(controls.getDeployment("dpl_candidate")).rejects.toThrow("invalid_deployment_response");
+  });
+
+  it("creates a tagged temporary redeploy and confirms its exact project, commit and session", async () => {
+    const calls: string[][] = [];
+    const run: SessionCommandRunner = vi.fn(async (_command, args) => {
+      calls.push(args);
+      if (args[0] === "api" && args[1] === "/v13/deployments/dpl_source") {
+        return { stdout: JSON.stringify(deploymentPayload({
+          id: "dpl_source", url: "source.vercel.app",
+          meta: { githubCommitSha: "a".repeat(40), githubCommitRef: branch },
+        })), stderr: "" };
+      }
+      if (args[0] === "api" && args[1] === "/v13/deployments?forceNew=1") {
+        return { stdout: JSON.stringify({ id: "dpl_temp", url: "temp.vercel.app", projectId }), stderr: "" };
+      }
+      if (args[0] === "api" && args[1] === "/v13/deployments/dpl_temp") {
+        return { stdout: JSON.stringify(deploymentPayload({
+          id: "dpl_temp", url: "temp.vercel.app", readyState: "BUILDING",
+          meta: { githubCommitSha: "a".repeat(40), githubCommitRef: branch, pilotSessionId: sessionId },
+        })), stderr: "" };
+      }
+      throw new Error("unexpected_call");
+    });
+    const result = await controlsWith(run).redeploy("dpl_source", sessionId);
+    expect(result).toMatchObject({
+      id: "dpl_temp", url: "https://temp.vercel.app", state: "BUILDING", projectId, sessionId,
+      branch, commitSha: "a".repeat(40),
+    });
+    const createCall = calls.find(args => args[1] === "/v13/deployments?forceNew=1")!;
+    expect(createCall.slice(0, 4)).toEqual(["api", "/v13/deployments?forceNew=1", "-X", "POST"]);
+    expect(createCall).toContain(`deploymentId=dpl_source`);
+    expect(createCall).toContain("name=smeassistant");
+    expect(createCall).toContain(`meta=${JSON.stringify({ action: "redeploy", pilotSessionId: sessionId })}`);
+    expect(createCall).toContain("--non-interactive");
+  });
+
+  it("lists only exact session-tagged deployments and fails closed on truncated or foreign results", async () => {
+    const run = vi.fn<SessionCommandRunner>(async () => ({
+      stdout: JSON.stringify({
+        deployments: [deploymentPayload({
+          id: "dpl_temp", url: "temp.vercel.app",
+          meta: { githubCommitSha: "a".repeat(40), githubCommitRef: branch, pilotSessionId: sessionId },
+        })],
+        pagination: { next: null },
+      }),
+      stderr: "",
+    }));
+    const controls = controlsWith(run);
+    await expect(controls.listSessionDeployments(sessionId)).resolves.toHaveLength(1);
+    const endpoint = (run as ReturnType<typeof vi.fn>).mock.calls[0][1][1] as string;
+    expect(endpoint).toContain("projectId=prj_TestProject123");
+    expect(endpoint).toContain("meta-pilotSessionId=11111111-1111-4111-8111-111111111111");
+
+    const truncated = controlsWith(async () => ({
+      stdout: JSON.stringify({ deployments: [], pagination: { next: 123 } }), stderr: "",
+    }));
+    await expect(truncated.listSessionDeployments(sessionId)).rejects.toThrow("deployment_list_truncated");
+
+    const foreign = controlsWith(async () => ({
+      stdout: JSON.stringify({
+        deployments: [deploymentPayload({
+          meta: { githubCommitSha: "a".repeat(40), githubCommitRef: branch, pilotSessionId: "33333333-3333-4333-8333-333333333333" },
+        })],
+      }),
+      stderr: "",
+    }));
+    await expect(foreign.listSessionDeployments(sessionId)).rejects.toThrow("invalid_session_deployment");
+  });
+
+  it("formats JSON alias inspection, alias moves and confirmed removal with the pinned scope", async () => {
+    const calls: string[][] = [];
+    const run: SessionCommandRunner = vi.fn(async (_command, args) => {
+      calls.push(args);
+      if (args[0] === "inspect") return { stdout: JSON.stringify(deploymentPayload()), stderr: "" };
+      return { stdout: "", stderr: "" };
+    });
+    const controls = controlsWith(run);
+    await expect(controls.getAlias("alias.vercel.app")).resolves.toEqual({ deploymentId: "dpl_candidate" });
+    await controls.setAlias("alias.vercel.app", "dpl_candidate");
+    await controls.removeDeployment("dpl_candidate");
+    expect(calls).toEqual([
+      ["inspect", "alias.vercel.app", "--format=json", "--scope", teamId, ...globals],
+      ["alias", "set", "dpl_candidate", "alias.vercel.app", "--scope", teamId, ...globals],
+      ["remove", "dpl_candidate", "--yes", "--scope", teamId, ...globals],
+    ]);
+  });
+
+  it("verifies SSO protection and temporary URL retirement with bounded probes", async () => {
+    const redirect = new Response(null, {
+      status: 302, headers: { location: "https://vercel.com/sso-api?url=https%3A%2F%2Falias.vercel.app" },
+    });
+    const fetchImpl = vi.fn(async () => redirect);
+    const controls = controlsWith(async () => ({ stdout: "", stderr: "" }), { fetchImpl, probeTimeoutMs: 100 });
+    await expect(controls.probeProtected("alias.vercel.app")).resolves.toBe(true);
+    await expect(controls.probeTemporaryRetired({ id: "dpl_temp", url: "https://temp.vercel.app" })).resolves.toBe(false);
+
+    const retired = controlsWith(async () => ({ stdout: "", stderr: "" }), {
+      fetchImpl: async () => new Response(null, { status: 404 }),
+    });
+    await expect(retired.probeTemporaryRetired({ id: "dpl_temp", url: "https://temp.vercel.app" })).resolves.toBe(true);
+
+    const wrongRedirect = controlsWith(async () => ({ stdout: "", stderr: "" }), {
+      fetchImpl: async () => new Response(null, { status: 302, headers: { location: "https://example.test/sso-api" } }),
+    });
+    await expect(wrongRedirect.probeProtected("alias.vercel.app")).resolves.toBe(false);
+
+    const hanging = controlsWith(async () => ({ stdout: "", stderr: "" }), {
+      fetchImpl: () => new Promise<Response>(() => {}),
+      probeTimeoutMs: 100,
+    });
+    const started = Date.now();
+    await expect(hanging.probeProtected("alias.vercel.app")).resolves.toBe(false);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it("rejects malformed configuration and keeps the live atomic cap disabled until Task 5", async () => {
+    expect(() => createVercelSessionControls({
+      teamId: "bad", projectId, run: async () => ({ stdout: "", stderr: "" }),
+      readBudget: async () => ({ count: 0, nextSlot: 1, blocked: false }),
+    })).toThrow("invalid_session_configuration");
+    const controls = controlsWith(async () => ({ stdout: "", stderr: "" }));
+    expect(controls.supportsAtomicReservationCap).toBe(false);
+  });
+
+  it("converts adapter failures to fixed codes without leaking raw provider or credential material", async () => {
+    const controls = controlsWith(async () => {
+      throw new Error("OPENCODE_API_KEY=sentinel-provider-value");
+    });
+    await expect(controls.getDeployment("dpl_candidate")).rejects.toThrow("vercel_command_failed");
+    try {
+      await controls.getDeployment("dpl_candidate");
+    } catch (error) {
+      expect(String(error)).not.toContain("sentinel-provider-value");
+      expect(String(error)).not.toContain("OPENCODE_API_KEY");
+    }
+  });
+});

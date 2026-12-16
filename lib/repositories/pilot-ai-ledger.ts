@@ -662,20 +662,42 @@ export function pilotAiLedger(pool: Connector = getPool()): PilotAiLedger {
     },
 
     async status(bucketKey) {
+      let client: PoolClient | undefined;
+      let discard = false;
       try {
-        return await shortTransaction(pool, async client => {
-          const locked = await lockAndLoad(client, bucketKey);
-          if (!locked) return { count: 0, startingCount: null, nextSlot: null, blocked: true };
-          const history = await readHistory(client, locked.digest, locked.count);
-          return {
-            count: locked.count,
-            startingCount: history.baseline?.startingCount ?? null,
-            nextSlot: history.nextSlot,
-            blocked: history.invalid || history.hold || !history.settledAll || locked.count >= PILOT_AI_MAX_ATTEMPTS,
-          };
-        });
+        client = await pool.connect();
+        // Operator preflights use a SELECT-only role. Read in a consistent
+        // read-only snapshot without taking row locks or requiring UPDATE.
+        await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+        await client.query("SET LOCAL statement_timeout = '5000ms'");
+        const bucket = await client.query<{ request_count: number }>(
+          "SELECT request_count FROM rate_limit_buckets WHERE bucket_key = $1", [bucketKey],
+        );
+        if (bucket.rows.length !== 1) {
+          await client.query("ROLLBACK");
+          return { count: 0, startingCount: null, nextSlot: null, blocked: true };
+        }
+        const count = Number(bucket.rows[0].request_count);
+        if (!Number.isSafeInteger(count) || count < 0) {
+          await client.query("ROLLBACK");
+          return { count: 0, startingCount: null, nextSlot: null, blocked: true };
+        }
+        const digest = pilotAiBudgetDigest(bucketKey);
+        const history = await readHistory(client, digest, count);
+        await client.query("COMMIT");
+        return {
+          count,
+          startingCount: history.baseline?.startingCount ?? null,
+          nextSlot: history.nextSlot,
+          blocked: history.invalid || history.hold || !history.settledAll || count >= PILOT_AI_MAX_ATTEMPTS,
+        };
       } catch {
+        if (client) {
+          try { await client.query("ROLLBACK"); } catch { discard = true; }
+        }
         return { count: 0, startingCount: null, nextSlot: null, blocked: true };
+      } finally {
+        client?.release(discard);
       }
     },
   };
