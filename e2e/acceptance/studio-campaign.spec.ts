@@ -91,16 +91,38 @@ async function fillLunchBrief(page: Page, merchant: MerchantSeed, market: keyof 
   return { goal, prepare, brief };
 }
 
-async function openHongKongBrief(page: Page, env: AcceptanceEnvironment, branch: Branch = "primary") {
+async function openHongKongBrief(page: Page, env: AcceptanceEnvironment, branch: Branch = "primary",
+  beforeFill?: (merchant: MerchantSeed) => Promise<void>) {
   const merchant = await seedMerchant(env, "hk", "campaign");
   await signIn(page, env, merchant);
   const lunch = await confirmLunch(page, merchant, "hk", branch);
+  if (beforeFill) await beforeFill(merchant);
   const fields = await fillLunchBrief(page, merchant, "hk", branch);
   return { merchant, lunch, ...fields };
 }
 
 const waitForRun = (page: Page) => page.waitForResponse(r => r.request().method() === "POST" &&
   /\/api\/actions\/[^/]+\/run$/.test(new URL(r.url()).pathname), { timeout: 60_000 });
+
+async function warmRoutes(page: Page, paths: string[]): Promise<void> {
+  if (!paths.length) return;
+  const warm = await page.context().newPage();
+  try {
+    for (const path of paths) {
+      await warm.goto(path, { waitUntil: "domcontentloaded", timeout: 90_000 });
+      await waitForHydration(warm);
+    }
+  } finally {
+    await warm.close();
+  }
+}
+
+async function warmApiRoutes(page: Page, headers: Record<string, string>, paths: string[]): Promise<void> {
+  for (const path of paths) {
+    const response = await page.request.get(path, { headers, failOnStatusCode: false, timeout: 90_000 });
+    if (response.status() >= 500) throw new Error(`Acceptance warmup failed: ${response.status()} ${path}`);
+  }
+}
 
 async function firstDraft(page: Page, env: AcceptanceEnvironment, branch: Branch = "primary") {
   const { merchant, lunch, prepare } = await openHongKongBrief(page, env, branch);
@@ -561,12 +583,18 @@ test.describe("Owner Studio guided promotion", () => {
   }
 
   test("HK · Primary · owner reconfirms the offer in a second tab during generation", async ({ page, environment }) => {
-    const { merchant, lunch, prepare } = await openHongKongBrief(page, environment);
-    const second = await page.context().newPage();
-    try {
+    let second: Page | null = null;
+    const { merchant, lunch, prepare } = await openHongKongBrief(page, environment, "primary", async merchant => {
+      second = await page.context().newPage();
       await second.goto(`/en/owner/${merchant.slug}/actions/new?mode=offer&location=primary`);
       await expect(second.getByText("Weekday lunch", { exact: true })).toBeVisible();
-      const result = await holdDuringRun(page, environment, lunch.body, prepare, () => changeOffer(second, lunch));
+      await page.bringToFront();
+    });
+    if (!second) throw new Error("Expected the second offer tab");
+    const secondTab: Page = second;
+    try {
+      await expect(prepare).toBeEnabled();
+      const result = await holdDuringRun(page, environment, lunch.body, prepare, () => changeOffer(secondTab, lunch));
       expect(result).toMatchObject({ state: "failed", error: "offer_changed" });
       await expect(page.getByText(studioCampaignCopy.en.changedWork)).toBeVisible();
       await page.reload();
@@ -578,7 +606,7 @@ test.describe("Owner Studio guided promotion", () => {
         WHERE workspace_id='${merchant.workspaceId}'`)).toBe("failed|offer_changed|t|t");
       expectNoDelivery(environment, merchant);
     } finally {
-      await second.close();
+      await secondTab.close();
     }
   });
 
@@ -1040,6 +1068,26 @@ test.describe("Owner Studio guided promotion", () => {
       expect(mutations).toEqual([]);
     });
   }
+
+  test("HK · Primary · accounting-pending notice keeps the saved brief and offers no retry", async ({ page, environment }) => {
+    const { merchant, lunch, goal, prepare, brief } = await openHongKongBrief(page, environment);
+    const t = studioCampaignCopy.en;
+    const before = (await modelRequests(environment.llm)).length;
+    let calls = 0;
+    await page.route(`**/api/offers/${lunch.offerId}/promotions`, route => {
+      calls += 1;
+      return route.fulfill({ status: 503, json: { error: "ai_accounting_pending" } });
+    });
+    await prepare.click();
+    await expect(brief).toContainText(t.accountingPending);
+    await expect(brief.getByRole("button", { name: t.prepare })).toBeDisabled();
+    await expect(brief.getByLabel(t.goal)).toHaveValue(goal);
+    await expect(brief.getByLabel(t.bookingInstruction)).toHaveValue(booking);
+    await expect(page.getByRole("button", { name: t.retry, exact: true })).toHaveCount(0);
+    expect(calls).toBe(1);
+    expect((await modelRequests(environment.llm)).length).toBe(before);
+    expectNoDraft(environment, merchant);
+  });
 });
 
 const rollbackTest = test.extend<object, { environment: AcceptanceEnvironment }>({
@@ -1104,10 +1152,23 @@ rollbackTest.describe("Owner Studio campaign rollback", () => {
     // the same authenticated browser context and commands across the restart.
     await page.goto("about:blank");
     await environment.restartWithCampaignDisabled();
+    const headers = { "x-sme-expected-actor": actor };
+    const taskUrl = `${base}${taskPath}?location=primary`;
+    await warmRoutes(page, [
+      `${base}?location=primary`,
+      `${base}/actions?location=primary`,
+      `${base}/conversation?new=1&ask=promote_offer&location=primary`,
+      taskUrl,
+    ]);
+    await warmApiRoutes(page, headers, [
+      `/api/workspaces/${merchant.workspaceId}/offers`,
+      `/api/offers/${lunch.offerId}/promotions`,
+      new URL(runRequest.url()).pathname,
+      new URL(reminder.url()).pathname,
+    ]);
 
     // Use the same browser session with fresh commands from the enabled flow.
     // The first request targets an unused channel and the second has a new request ID.
-    const headers = { "x-sme-expected-actor": actor };
     const promotion = await page.request.post(`/api/offers/${lunch.offerId}/promotions`, {
       headers, data: { channels: ["instagram"], conversationId: chat, expectedOfferRevision: lunch.revision },
     });
@@ -1139,7 +1200,7 @@ rollbackTest.describe("Owner Studio campaign rollback", () => {
     const task = page.locator(`a[href="${base}${taskPath}?location=primary"]`);
     await expect(task).toBeVisible();
     await task.click();
-    await expect(page.locator("#draft-content")).toHaveValue(lunch.body);
+    await expect(page.locator("#draft-content")).toHaveValue(lunch.body, { timeout: 60_000 });
     await page.locator(".owner-workflow-disclosure > summary").click();
     const repeatFile = page.waitForEvent("download");
     const exportResponse = page.waitForResponse(r =>
