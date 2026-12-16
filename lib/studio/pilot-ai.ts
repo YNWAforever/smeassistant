@@ -30,6 +30,30 @@ export interface PilotAiProviderError {
   providerType?: string;
 }
 
+export type PilotAiReconciliationSource = "provider_usage_export" | "provider_rejection_confirmation";
+export type PilotAiReconciliationDisposition = "reported" | "rejected_unbilled";
+
+/** Verified, signed operator evidence for a previously pending or unknown slot. */
+export interface PilotAiReconciliation {
+  version: 1;
+  budgetDigest: string;
+  slot: number;
+  attemptId: string;
+  workspaceId: string;
+  providerSessionId: string;
+  operatorId: string;
+  provider: "opencode";
+  model: typeof PILOT_AI_MODEL;
+  issuedAt: string;
+  evidenceSha256: string;
+  statementSha256: string;
+  evidenceSource: PilotAiReconciliationSource;
+  disposition: PilotAiReconciliationDisposition;
+  providerRequestId?: string;
+  inputTokens: number;
+  outputTokens: number;
+}
+
 export interface PilotAiObservation {
   attemptId: string;
   state: "reported" | "unknown" | "rejected";
@@ -48,7 +72,8 @@ export interface PilotAiObservation {
     | "missing_provider_request_id"
     | "incomplete_usage"
     | "settlement_record_failed"
-    | "conflicting_evidence";
+    | "conflicting_evidence"
+    | "provider_rejected_unbilled";
 }
 
 export interface PilotAiReservation {
@@ -73,10 +98,12 @@ const PURPOSES: ReadonlySet<string> = new Set(["studio_classify", "studio_answer
 const REASONS: ReadonlySet<string> = new Set([
   "ok", "deadline_before_dispatch", "provider_http_error", "network_error", "timeout",
   "stream_interrupted", "invalid_provider_response", "missing_provider_request_id",
-  "incomplete_usage", "settlement_record_failed", "conflicting_evidence",
+  "incomplete_usage", "settlement_record_failed", "conflicting_evidence", "provider_rejected_unbilled",
 ]);
 const PROVIDER_ID_RE = /^[\w.:-]{1,200}$/;
 const PROVIDER_DETAIL_RE = /^[A-Za-z0-9_.:-]{1,80}$/;
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const MAX_PROVIDER_TOKENS = 2_147_483_647;
 
 function isValidProviderError(value: unknown): value is PilotAiProviderError {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -117,6 +144,59 @@ export function isValidProviderRequestId(value: unknown): value is string {
   return typeof value === "string" && PROVIDER_ID_RE.test(value);
 }
 
+export function isValidPilotAiReconciliation(value: unknown): value is PilotAiReconciliation {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  const required = [
+    "version", "budgetDigest", "slot", "attemptId", "workspaceId", "providerSessionId", "operatorId",
+    "provider", "model", "issuedAt", "evidenceSha256", "statementSha256", "evidenceSource", "disposition",
+    "inputTokens", "outputTokens",
+  ];
+  if (required.some(key => !(key in record)) || Object.keys(record).some(key => !required.includes(key) && key !== "providerRequestId")) return false;
+  if (record.version !== 1 || typeof record.budgetDigest !== "string" || !SHA256_RE.test(record.budgetDigest)) return false;
+  if (!Number.isSafeInteger(record.slot) || (record.slot as number) < 1 || (record.slot as number) > PILOT_AI_MAX_ATTEMPTS) return false;
+  for (const key of ["attemptId", "workspaceId", "providerSessionId", "operatorId"]) {
+    if (typeof record[key] !== "string" || !UUID_RE.test(record[key] as string)) return false;
+  }
+  if (record.provider !== "opencode" || record.model !== PILOT_AI_MODEL) return false;
+  if (typeof record.issuedAt !== "string" || !Number.isFinite(Date.parse(record.issuedAt))
+      || new Date(record.issuedAt).toISOString() !== record.issuedAt) return false;
+  if (typeof record.evidenceSha256 !== "string" || !SHA256_RE.test(record.evidenceSha256)
+      || typeof record.statementSha256 !== "string" || !SHA256_RE.test(record.statementSha256)) return false;
+  if (!["provider_usage_export", "provider_rejection_confirmation"].includes(String(record.evidenceSource))) return false;
+  if (!["reported", "rejected_unbilled"].includes(String(record.disposition))) return false;
+  if (record.providerRequestId !== undefined && !isValidProviderRequestId(record.providerRequestId)) return false;
+  const token = (count: unknown) => typeof count === "number" && Number.isSafeInteger(count) && count >= 0 && count <= MAX_PROVIDER_TOKENS;
+  if (!token(record.inputTokens) || !token(record.outputTokens)) return false;
+  if (record.disposition === "reported") {
+    return record.evidenceSource === "provider_usage_export" && isValidProviderRequestId(record.providerRequestId)
+      && (record.inputTokens !== 0 || record.outputTokens !== 0);
+  }
+  return record.evidenceSource === "provider_rejection_confirmation" && record.inputTokens === 0 && record.outputTokens === 0;
+}
+
+/** The effective observation produced by an audited reconciliation. Raw usage is retained separately. */
+export function reconciledPilotObservation(record: PilotAiReconciliation): PilotAiObservation {
+  if (record.disposition === "reported") {
+    return {
+      attemptId: record.attemptId,
+      state: "reported",
+      inputTokens: record.inputTokens,
+      outputTokens: record.outputTokens,
+      providerRequestId: record.providerRequestId!,
+      reason: "ok",
+    };
+  }
+  return {
+    attemptId: record.attemptId,
+    state: "rejected",
+    inputTokens: 0,
+    outputTokens: 0,
+    ...(record.providerRequestId ? { providerRequestId: record.providerRequestId } : {}),
+    reason: "provider_rejected_unbilled",
+  };
+}
+
 export function pilotAiBucketKey(budgetId: string): string {
   return `${PILOT_AI_BUCKET_PREFIX}${budgetId}`;
 }
@@ -127,10 +207,10 @@ export function pilotAiBudgetDigest(bucketKey: string): string {
 
 export function pilotAiIdempotencyKey(
   digest: string,
-  kind: "baseline" | "reserved" | "settled" | "hold",
+  kind: "baseline" | "reserved" | "settled" | "hold" | "reconciled",
   slot?: number,
 ): string {
-  if (kind === "reserved" || kind === "settled") {
+  if (kind === "reserved" || kind === "settled" || kind === "reconciled") {
     if (!Number.isSafeInteger(slot) || (slot ?? 0) < 1) throw new Error("invalid_pilot_ai_slot");
     return `pilot-ai:v1:${digest}:slot:${slot}:${kind}`;
   }

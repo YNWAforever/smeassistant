@@ -1,17 +1,22 @@
 import "server-only";
 import type { Pool, PoolClient } from "pg";
+import { isAllowedOperatorEmail } from "@/lib/auth/operator-allowlist";
 import { getPool } from "@/lib/db/client";
 import { withTransaction } from "@/lib/db/transaction";
 import {
   PILOT_AI_MAX_ATTEMPTS,
+  PILOT_AI_MODEL,
   isValidPilotAiObservation,
+  isValidPilotAiReconciliation,
   isValidProviderRequestId,
   pilotAiBudgetDigest,
   pilotAiIdempotencyKey,
+  reconciledPilotObservation,
   validatePilotAiScope,
   type PilotAiObservation,
   type PilotAiPolicy,
   type PilotAiProviderError,
+  type PilotAiReconciliation,
   type PilotAiReservation,
   type PilotAiReserveResult,
   type PilotAiScope,
@@ -24,21 +29,75 @@ interface StoredEvent {
   idempotency_key: string;
   event: string;
   payload: unknown;
+  created_at?: Date | string | null;
 }
 
-interface ParsedHistory {
+interface ParsedReservation {
+  attemptId: string;
+  workspaceId: string;
+  providerSessionId: string;
+  createdAt: string | null;
+}
+
+export interface ParsedHistory {
+  digest: string;
+  count: number;
   baseline: { startingCount: number } | null;
-  reservations: Map<number, { attemptId: string }>;
+  reservations: Map<number, ParsedReservation>;
+  rawSettlements: Map<number, PilotAiObservation>;
   settlements: Map<number, PilotAiObservation>;
+  reconciliations: Map<number, PilotAiReconciliation>;
   hold: boolean;
+  structuralInvalid: boolean;
   invalid: boolean;
   settledAll: boolean;
   nextSlot: number | null;
 }
 
+export type PilotAiReconcileError =
+  | "invalid_reconciliation"
+  | "operator_not_allowed"
+  | "missing_bucket"
+  | "invalid_history"
+  | "hold_present"
+  | "conflicting_reconciliation"
+  | "evidence_reused"
+  | "reservation_missing"
+  | "reservation_mismatch"
+  | "settlement_not_unknown"
+  | "usage_mismatch"
+  | "statement_before_reservation"
+  | "statement_from_future"
+  | "statement_expired"
+  | "database_error";
+
+export type PilotAiReconciliationAssessment =
+  | { ok: true; status: "eligible" | "already_reconciled"; nextSlot: number | null }
+  | { ok: false; reason: PilotAiReconcileError };
+
+export type PilotAiReconcileResult =
+  | {
+    ok: true;
+    outcome: "dry_run" | "applied" | "already_reconciled";
+    slot: number;
+    disposition: PilotAiReconciliation["disposition"];
+    inputTokens: number;
+    outputTokens: number;
+    providerRequestIdPresent: boolean;
+    nextSlot: number | null;
+  }
+  | { ok: false; reason: PilotAiReconcileError };
+
 export interface PilotAiLedger {
   reserve(input: { policy: Extract<PilotAiPolicy, { state: "active" }>; scope: PilotAiScope; attemptId: string }): Promise<PilotAiReserveResult>;
   settle(input: { reservation: PilotAiReservation; observation: PilotAiObservation }): Promise<{ ok: true } | { ok: false; code: "ai_accounting_pending" }>;
+  reconcile(input: {
+    record: PilotAiReconciliation;
+    bucketKey: string;
+    operatorAllowlist: string | undefined;
+    apply: boolean;
+    now?: Date;
+  }): Promise<PilotAiReconcileResult>;
   status(bucketKey: string): Promise<{ count: number; startingCount: number | null; nextSlot: number | null; blocked: boolean }>;
 }
 
@@ -69,7 +128,7 @@ function isCompleteSettlement(observation: PilotAiObservation): boolean {
   return observation.state === "rejected"
     && observation.inputTokens === 0
     && observation.outputTokens === 0
-    && observation.reason === "deadline_before_dispatch";
+    && (observation.reason === "deadline_before_dispatch" || observation.reason === "provider_rejected_unbilled");
 }
 
 export function normalizePilotAiObservation(observation: PilotAiObservation): PilotAiObservation {
@@ -91,7 +150,7 @@ export function normalizePilotAiObservation(observation: PilotAiObservation): Pi
   return observation;
 }
 
-function parseReservation(row: StoredEvent, digest: string): { slot: number; attemptId: string } | null {
+function parseReservation(row: StoredEvent, digest: string): { slot: number; reservation: ParsedReservation } | null {
   const payload = asRecord(row.payload);
   if (!payload || payload.version !== 1 || payload.budget_digest !== digest) return null;
   const slot = payload.slot;
@@ -102,7 +161,17 @@ function parseReservation(row: StoredEvent, digest: string): { slot: number; att
   if (payload.run_id !== undefined && payload.run_id !== null && !validUuid(payload.run_id)) return null;
   if (!validUuid(payload.provider_session_id)) return null;
   if (row.idempotency_key !== pilotAiIdempotencyKey(digest, "reserved", slot)) return null;
-  return { slot, attemptId: payload.attempt_id };
+  const created = row.created_at ? new Date(row.created_at) : null;
+  const createdAt = created && Number.isFinite(created.getTime()) ? created.toISOString() : null;
+  return {
+    slot,
+    reservation: {
+      attemptId: payload.attempt_id,
+      workspaceId: payload.workspace_id,
+      providerSessionId: payload.provider_session_id,
+      createdAt,
+    },
+  };
 }
 
 function parseSettlement(row: StoredEvent, digest: string): { slot: number; observation: PilotAiObservation } | null {
@@ -140,6 +209,42 @@ function parseSettlement(row: StoredEvent, digest: string): { slot: number; obse
   return { slot, observation };
 }
 
+function parseReconciliation(row: StoredEvent, digest: string): { slot: number; record: PilotAiReconciliation } | null {
+  const payload = asRecord(row.payload);
+  if (!payload) return null;
+  const allowed = new Set([
+    "version", "budget_digest", "slot", "attempt_id", "workspace_id", "provider_session_id", "operator_id",
+    "provider", "model", "issued_at", "evidence_sha256", "statement_sha256", "evidence_source", "disposition",
+    "provider_request_id", "input_tokens", "output_tokens",
+  ]);
+  if (Object.keys(payload).some(key => !allowed.has(key))) return null;
+  if (typeof payload.slot !== "number" || !Number.isSafeInteger(payload.slot)) return null;
+  const slot = payload.slot;
+  if (row.idempotency_key !== pilotAiIdempotencyKey(digest, "reconciled", slot)) return null;
+  const record: PilotAiReconciliation = {
+    version: payload.version as 1,
+    budgetDigest: payload.budget_digest as string,
+    slot,
+    attemptId: payload.attempt_id as string,
+    workspaceId: payload.workspace_id as string,
+    providerSessionId: payload.provider_session_id as string,
+    operatorId: payload.operator_id as string,
+    provider: payload.provider as "opencode",
+    model: payload.model as typeof PILOT_AI_MODEL,
+    issuedAt: payload.issued_at as string,
+    evidenceSha256: payload.evidence_sha256 as string,
+    statementSha256: payload.statement_sha256 as string,
+    evidenceSource: payload.evidence_source as PilotAiReconciliation["evidenceSource"],
+    disposition: payload.disposition as PilotAiReconciliation["disposition"],
+    ...(payload.provider_request_id !== undefined && payload.provider_request_id !== null
+      ? { providerRequestId: payload.provider_request_id as string } : {}),
+    inputTokens: payload.input_tokens as number,
+    outputTokens: payload.output_tokens as number,
+  };
+  if (record.budgetDigest !== digest || !isValidPilotAiReconciliation(record)) return null;
+  return { slot, record };
+}
+
 export function summarizePilotAiHistory(input: {
   events: StoredEvent[];
   digest: string;
@@ -150,10 +255,11 @@ export function summarizePilotAiHistory(input: {
   const { events, digest, count } = input;
   const baseline: { startingCount: number } | null = input.hasBaseline && typeof input.baselineCount === "number"
     ? { startingCount: input.baselineCount } : null;
-  const reservations = new Map<number, { attemptId: string }>();
-  const settlements = new Map<number, PilotAiObservation>();
+  const reservations = new Map<number, ParsedReservation>();
+  const rawSettlements = new Map<number, PilotAiObservation>();
+  const reconciliations = new Map<number, PilotAiReconciliation>();
   let hold = false;
-  let invalid = !baseline || count < 0 || count > PILOT_AI_MAX_ATTEMPTS || (baseline !== null && count < baseline.startingCount);
+  let structuralInvalid = !baseline || count < 0 || count > PILOT_AI_MAX_ATTEMPTS || (baseline !== null && count < baseline.startingCount);
   for (const row of events) {
     if (row.event === "pilot.ai_hold") {
       hold = true;
@@ -161,45 +267,145 @@ export function summarizePilotAiHistory(input: {
     }
     if (row.event === "pilot.ai_reserved") {
       const parsed = parseReservation(row, digest);
-      if (!parsed || reservations.has(parsed.slot)) { invalid = true; continue; }
-      reservations.set(parsed.slot, { attemptId: parsed.attemptId });
+      if (!parsed || reservations.has(parsed.slot)) { structuralInvalid = true; continue; }
+      reservations.set(parsed.slot, parsed.reservation);
       continue;
     }
     if (row.event === "pilot.ai_settled") {
       const parsed = parseSettlement(row, digest);
-      if (!parsed || settlements.has(parsed.slot)) { invalid = true; continue; }
-      settlements.set(parsed.slot, parsed.observation);
+      if (!parsed || rawSettlements.has(parsed.slot)) { structuralInvalid = true; continue; }
+      rawSettlements.set(parsed.slot, parsed.observation);
+      continue;
+    }
+    if (row.event === "pilot.ai_reconciled") {
+      const parsed = parseReconciliation(row, digest);
+      if (!parsed || reconciliations.has(parsed.slot)) { structuralInvalid = true; continue; }
+      reconciliations.set(parsed.slot, parsed.record);
       continue;
     }
     if (row.event === "pilot.ai_baseline") continue;
-    invalid = true;
+    structuralInvalid = true;
   }
-  if (!baseline) invalid = true;
+  if (!baseline) structuralInvalid = true;
   const starting = baseline?.startingCount ?? 0;
-  for (const [slot] of reservations) if (slot <= starting || slot > count) invalid = true;
-  for (const [slot, observation] of settlements) {
+  for (const [slot] of reservations) if (slot <= starting || slot > count) structuralInvalid = true;
+  for (const [slot, observation] of rawSettlements) {
     const reservation = reservations.get(slot);
-    if (!reservation || reservation.attemptId !== observation.attemptId || !isCompleteSettlement(observation)) {
-      invalid = true;
+    const rawComplete = isCompleteSettlement(observation)
+      && !(observation.state === "rejected" && observation.reason === "provider_rejected_unbilled");
+    if (!reservation || reservation.attemptId !== observation.attemptId
+        || (observation.state !== "unknown" && !rawComplete)) {
+      structuralInvalid = true;
     }
   }
+
+  const validReconciliations = new Set<number>();
+  const evidenceSlots = new Map<string, number>();
+  for (const [slot, record] of reconciliations) {
+    if (evidenceSlots.has(record.evidenceSha256)) {
+      structuralInvalid = true;
+      hold = true;
+    } else {
+      evidenceSlots.set(record.evidenceSha256, slot);
+    }
+    if (slot > count) { structuralInvalid = true; continue; }
+    const reservation = reservations.get(slot);
+    const raw = rawSettlements.get(slot);
+    if (!reservation || record.attemptId !== reservation.attemptId
+        || record.workspaceId !== reservation.workspaceId || record.providerSessionId !== reservation.providerSessionId) {
+      structuralInvalid = true;
+      continue;
+    }
+    if (raw) {
+      if (raw.state !== "unknown"
+          || (raw.providerRequestId !== undefined && raw.providerRequestId !== record.providerRequestId)
+          || (raw.inputTokens !== null && raw.inputTokens !== record.inputTokens)
+          || (raw.outputTokens !== null && raw.outputTokens !== record.outputTokens)) {
+        structuralInvalid = true;
+        continue;
+      }
+    }
+    validReconciliations.add(slot);
+  }
+
+  const settlements = new Map(rawSettlements);
+  for (const slot of validReconciliations) {
+    const record = reconciliations.get(slot)!;
+    settlements.set(slot, reconciledPilotObservation(record));
+  }
+
   let pending = false;
+  let unresolvedInvalid = false;
   const providerIds = new Set<string>();
   if (baseline) {
     for (let slot = starting + 1; slot <= count; slot += 1) {
       const reservation = reservations.get(slot);
       const settlement = settlements.get(slot);
-      if (!reservation) { invalid = true; continue; }
+      if (!reservation) { structuralInvalid = true; continue; }
       if (!settlement) { pending = true; continue; }
-      if (isCompleteSettlement(settlement) && settlement.providerRequestId) {
-        if (providerIds.has(settlement.providerRequestId)) { invalid = true; hold = true; }
+      if (!isCompleteSettlement(settlement)) {
+        unresolvedInvalid = true;
+        continue;
+      }
+      if (settlement.providerRequestId) {
+        if (providerIds.has(settlement.providerRequestId)) { unresolvedInvalid = true; hold = true; }
         providerIds.add(settlement.providerRequestId);
       }
     }
   }
+  const invalid = structuralInvalid || unresolvedInvalid;
   const settledAll = !!baseline && !invalid && !pending;
   const nextSlot = settledAll && !hold && count < PILOT_AI_MAX_ATTEMPTS ? count + 1 : null;
-  return { baseline, reservations, settlements, hold, invalid, settledAll, nextSlot };
+  return {
+    digest, count, baseline, reservations, rawSettlements, settlements, reconciliations,
+    hold, structuralInvalid, invalid, settledAll, nextSlot,
+  };
+}
+
+/** Pure eligibility check over locked ledger history. Database writes happen only after this returns eligible. */
+export function assessPilotAiReconciliation(
+  history: ParsedHistory,
+  record: PilotAiReconciliation,
+  now: Date,
+): PilotAiReconciliationAssessment {
+  if (!isValidPilotAiReconciliation(record) || record.budgetDigest !== history.digest
+      || !Number.isFinite(now.getTime())) return { ok: false, reason: "invalid_reconciliation" };
+  if (history.structuralInvalid) return { ok: false, reason: "invalid_history" };
+  if (history.hold) return { ok: false, reason: "hold_present" };
+
+  const existing = history.reconciliations.get(record.slot);
+  if (existing) {
+    return sameReconciliation(existing, record)
+      ? { ok: true, status: "already_reconciled", nextSlot: history.nextSlot }
+      : { ok: false, reason: "conflicting_reconciliation" };
+  }
+  for (const [slot, other] of history.reconciliations) {
+    if (slot !== record.slot && other.evidenceSha256 === record.evidenceSha256) return { ok: false, reason: "evidence_reused" };
+  }
+  if (record.slot !== history.count) return { ok: false, reason: "reservation_missing" };
+  const reservation = history.reservations.get(record.slot);
+  if (!reservation) return { ok: false, reason: "reservation_missing" };
+  if (record.attemptId !== reservation.attemptId || record.workspaceId !== reservation.workspaceId
+      || record.providerSessionId !== reservation.providerSessionId) {
+    return { ok: false, reason: "reservation_mismatch" };
+  }
+  const issued = Date.parse(record.issuedAt);
+  if (issued > now.getTime()) return { ok: false, reason: "statement_from_future" };
+  if (now.getTime() - issued > 86_400_000) return { ok: false, reason: "statement_expired" };
+  if (!reservation.createdAt || !Number.isFinite(Date.parse(reservation.createdAt))) return { ok: false, reason: "invalid_history" };
+  if (issued < Date.parse(reservation.createdAt)) return { ok: false, reason: "statement_before_reservation" };
+
+  const raw = history.rawSettlements.get(record.slot);
+  if (raw) {
+    if (raw.state !== "unknown") return { ok: false, reason: "settlement_not_unknown" };
+    if ((raw.providerRequestId !== undefined && raw.providerRequestId !== record.providerRequestId)
+        || (raw.inputTokens !== null && raw.inputTokens !== record.inputTokens)
+        || (raw.outputTokens !== null && raw.outputTokens !== record.outputTokens)) {
+      return { ok: false, reason: "usage_mismatch" };
+    }
+  }
+  const nextSlot = record.slot < PILOT_AI_MAX_ATTEMPTS ? record.slot + 1 : null;
+  return { ok: true, status: "eligible", nextSlot };
 }
 
 async function lockAndLoad(client: Queryable, bucketKey: string): Promise<{ count: number; digest: string } | null> {
@@ -214,7 +420,7 @@ async function lockAndLoad(client: Queryable, bucketKey: string): Promise<{ coun
 
 async function readHistory(client: Queryable, budgetDigest: string, count: number): Promise<ParsedHistory> {
   const result = await client.query<StoredEvent>(
-    `SELECT idempotency_key, event, payload FROM audit_events
+    `SELECT idempotency_key, event, payload, created_at FROM audit_events
      WHERE idempotency_key LIKE $1 ORDER BY id`,
     [`pilot-ai:v1:${budgetDigest}:%`],
   );
@@ -366,6 +572,95 @@ export function pilotAiLedger(pool: Connector = getPool()): PilotAiLedger {
       }
     },
 
+    async reconcile({ record, bucketKey, operatorAllowlist, apply, now = new Date() }): Promise<PilotAiReconcileResult> {
+      if (!isValidPilotAiReconciliation(record) || !BUCKET_RE.test(bucketKey)
+          || pilotAiBudgetDigest(bucketKey) !== record.budgetDigest || !Number.isFinite(now.getTime())) {
+        return { ok: false, reason: "invalid_reconciliation" };
+      }
+      try {
+        return await shortTransaction(pool, async client => {
+          const operator = await client.query<{ id: string; email: string }>(
+            `SELECT id, email FROM app_users
+             WHERE lower(btrim(email)) = (SELECT lower(btrim(email)) FROM app_users WHERE id = $1)
+             LIMIT 2`, [record.operatorId],
+          );
+          if (operator.rows.length !== 1 || operator.rows[0].id !== record.operatorId
+              || !isAllowedOperatorEmail(operator.rows[0].email, operatorAllowlist)) {
+            return { ok: false, reason: "operator_not_allowed" } as const;
+          }
+          const locked = await lockAndLoad(client, bucketKey);
+          if (!locked) return { ok: false, reason: "missing_bucket" } as const;
+          if (locked.digest !== record.budgetDigest) return { ok: false, reason: "invalid_reconciliation" } as const;
+          const history = await readHistory(client, locked.digest, locked.count);
+          const assessed = assessPilotAiReconciliation(history, record, now);
+          if (!assessed.ok) {
+            if (apply && (assessed.reason === "conflicting_reconciliation" || assessed.reason === "evidence_reused")) {
+              await appendHold(client, locked.digest, record.slot, record.attemptId, assessed.reason);
+            }
+            return assessed;
+          }
+          const result = {
+            ok: true,
+            slot: record.slot,
+            disposition: record.disposition,
+            inputTokens: record.inputTokens,
+            outputTokens: record.outputTokens,
+            providerRequestIdPresent: Boolean(record.providerRequestId),
+          } as const;
+          if (assessed.status === "already_reconciled") {
+            return { ...result, outcome: "already_reconciled", nextSlot: history.nextSlot } as const;
+          }
+          const reused = await client.query(
+            "SELECT id FROM audit_events WHERE event = 'pilot.ai_reconciled' AND payload->>'evidence_sha256' = $1 AND idempotency_key <> $2 LIMIT 2",
+            [record.evidenceSha256, pilotAiIdempotencyKey(locked.digest, "reconciled", record.slot)],
+          );
+          if (reused.rows.length > 0) {
+            if (apply) await appendHold(client, locked.digest, record.slot, record.attemptId, "evidence_reused");
+            return { ok: false, reason: "evidence_reused" } as const;
+          }
+          if (!apply) return { ...result, outcome: "dry_run", nextSlot: assessed.nextSlot } as const;
+
+          const inserted = await client.query(
+            `INSERT INTO audit_events(idempotency_key, workspace_id, actor_type, actor_id, event, entity_type, entity_id, payload)
+             VALUES($1,$2,'user',$3,'pilot.ai_reconciled','pilot_ai_attempt',$4,$5::jsonb)`,
+            [
+              pilotAiIdempotencyKey(locked.digest, "reconciled", record.slot),
+              record.workspaceId,
+              record.operatorId,
+              record.attemptId,
+              JSON.stringify({
+                version: 1,
+                budget_digest: record.budgetDigest,
+                slot: record.slot,
+                attempt_id: record.attemptId,
+                workspace_id: record.workspaceId,
+                provider_session_id: record.providerSessionId,
+                operator_id: record.operatorId,
+                provider: record.provider,
+                model: record.model,
+                issued_at: record.issuedAt,
+                evidence_sha256: record.evidenceSha256,
+                statement_sha256: record.statementSha256,
+                evidence_source: record.evidenceSource,
+                disposition: record.disposition,
+                provider_request_id: record.providerRequestId ?? null,
+                input_tokens: record.inputTokens,
+                output_tokens: record.outputTokens,
+              }),
+            ],
+          );
+          if (inserted.rowCount !== 1) throw new Error("reconciliation_insert_failed");
+          const updated = await readHistory(client, locked.digest, locked.count);
+          if (updated.hold || updated.invalid || updated.structuralInvalid || updated.nextSlot !== assessed.nextSlot) {
+            throw new Error("reconciliation_readback_failed");
+          }
+          return { ...result, outcome: "applied", nextSlot: updated.nextSlot } as const;
+        });
+      } catch {
+        return { ok: false, reason: "database_error" };
+      }
+    },
+
     async status(bucketKey) {
       try {
         return await shortTransaction(pool, async client => {
@@ -384,6 +679,17 @@ export function pilotAiLedger(pool: Connector = getPool()): PilotAiLedger {
       }
     },
   };
+}
+
+function sameReconciliation(left: PilotAiReconciliation, right: PilotAiReconciliation): boolean {
+  return left.version === right.version && left.budgetDigest === right.budgetDigest && left.slot === right.slot
+    && left.attemptId === right.attemptId && left.workspaceId === right.workspaceId
+    && left.providerSessionId === right.providerSessionId && left.operatorId === right.operatorId
+    && left.provider === right.provider && left.model === right.model && left.issuedAt === right.issuedAt
+    && left.evidenceSha256 === right.evidenceSha256 && left.statementSha256 === right.statementSha256
+    && left.evidenceSource === right.evidenceSource && left.disposition === right.disposition
+    && (left.providerRequestId ?? null) === (right.providerRequestId ?? null)
+    && left.inputTokens === right.inputTokens && left.outputTokens === right.outputTokens;
 }
 
 function sameObservation(left: PilotAiObservation, right: PilotAiObservation): boolean {

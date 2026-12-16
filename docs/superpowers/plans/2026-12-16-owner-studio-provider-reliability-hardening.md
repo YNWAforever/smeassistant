@@ -1,6 +1,6 @@
 # Owner Studio Provider Reliability Hardening
 
-**Status:** Approved — Option A, native execution. Task 1 complete. Tasks 2–5 pending.
+**Status:** Approved — Option A, native execution. Tasks 1–2 complete. Tasks 3–5 pending.
 
 **Scope:** Local implementation and tests only. Keep hosted AI paused. No provider calls, Preview deployment, alias move, ledger edit or production change is authorized by this plan.
 
@@ -21,6 +21,10 @@ Verification: 12 focused LLM/pilot files, 120 tests passed with zero retries. ES
 ## Task 2 — Audited reconciliation workflow
 
 Design and implement a restricted operator path for unresolved pilot slots. Match an attempt ID, workspace, slot, provider identity and supported evidence. Append an audited resolution without changing reservation history or raw usage. Reject mismatches and duplicate conflicts. Cover zero-usage rejection only when provider evidence proves the request was refused before use.
+
+**Completed locally.** Added the pinned-operator Ed25519 evidence verifier, a read-only-by-default `ops:pilot-ai-reconcile` command, and the transactional `PilotAiLedger.reconcile` append. Reconciliation accepts only provider usage exports or explicit provider rejection confirmations with exact reservation, workspace, OpenCode session, budget, model, request identity and known token matches. It appends `pilot.ai_reconciled`, preserves the original `pilot.ai_settled` row, marks exact replays as `already_reconciled`, and records a hold for conflicting or reused signed evidence.
+
+Verification: new verifier, ledger-history and CLI suites plus existing recovery, baseline and pilot-attribution regression files passed **76 tests across 8 files**. A dedicated PostgreSQL integration file passed **3 tests** against its owned disposable container, covering dry run, apply, raw preservation, replay, pending rejection, unauthorized operator, mismatched attempt and cross-budget evidence reuse. Focused ESLint and focused TypeScript passed. The operator instructions are in `docs/operations/pilot-ai-reconciliation.md`.
 
 ## Task 3 — Accurate localized owner notice
 
