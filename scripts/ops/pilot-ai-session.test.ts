@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -152,6 +152,11 @@ function writeApproval(files: ReturnType<typeof fixtureFiles>, value: unknown = 
   const file = path.join(files.privateDirectory, "approval.json");
   writeFileSync(file, JSON.stringify(value));
   return file;
+}
+
+function writePrivateJournal(file: string, value: unknown): void {
+  writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
+  if (process.platform !== "win32") chmodSync(file, 0o600);
 }
 
 describe("pilot AI session operator arguments and configuration", () => {
@@ -326,13 +331,13 @@ describe("pilot AI session operator command", () => {
       commitSha, branch, projectId, sessionId,
     });
     controls.aliasDeployment = "dpl_temp1";
-    writeFileSync(journalPath, JSON.stringify({
+    writePrivateJournal(journalPath, {
       version: 1, sessionId, operatorCode: approval.operatorCode, workspaceId: approval.workspaceId,
       locationSlug: approval.locationSlug, commitSha, branch, projectId, teamId, alias,
       sourceDeploymentId: "dpl_source", budgetId: approval.budgetId,
       temporaryDeployments: [{ id: "dpl_temp1", url: "https://temp1.vercel.app" }],
       status: "active", createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:01:00.000Z",
-    }));
+    });
     const lines: string[] = [];
     const code = await runPilotAiSessionCli(["--restore", journalPath], {
       env: envFor(files), log: line => lines.push(line), repositoryRoot: files.repository,
@@ -361,12 +366,12 @@ describe("pilot AI session operator command", () => {
       commitSha, branch, projectId, sessionId,
     });
     controls.aliasDeployment = "dpl_temp1";
-    writeFileSync(journalPath, JSON.stringify({
+    writePrivateJournal(journalPath, {
       version: 1, sessionId, operatorCode: approval.operatorCode, workspaceId: approval.workspaceId,
       locationSlug: approval.locationSlug, commitSha, branch, projectId, teamId, alias,
       sourceDeploymentId: "dpl_source", budgetId: approval.budgetId, temporaryDeployments: [],
       status: "active", createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:01:00.000Z",
-    }));
+    });
     const lines: string[] = [];
     const code = await runPilotAiSessionCli(["--restore", journalPath], {
       env: envFor(files), log: line => lines.push(line), repositoryRoot: files.repository,

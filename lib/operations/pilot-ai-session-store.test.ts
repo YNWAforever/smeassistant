@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -33,6 +33,11 @@ function tempDirectory(prefix: string): string {
   const directory = mkdtempSync(path.join(os.tmpdir(), prefix));
   directories.push(directory);
   return directory;
+}
+
+function writePrivateFixture(filePath: string, content: string): void {
+  writeFileSync(filePath, content, { mode: 0o600 });
+  if (process.platform !== "win32") chmodSync(filePath, 0o600);
 }
 
 afterEach(() => {
@@ -108,17 +113,17 @@ describe("private operator journal store", () => {
     const outside = tempDirectory("pilot-journal-private-");
     const filePath = path.join(outside, "session.json");
     const create = createPrivateJournalStore({ filePath, repositoryRoot: repository, mode: "create" });
-    writeFileSync(filePath, "{}");
+    writePrivateFixture(filePath, "{}");
     await expect(create.write(journal)).rejects.toThrow("journal_already_exists");
     expect(() => createPrivateJournalStore({ filePath, repositoryRoot: repository, mode: "create" }))
       .toThrow("journal_already_exists");
 
     const invalidPath = path.join(outside, "invalid.json");
-    writeFileSync(invalidPath, "{}");
+    writePrivateFixture(invalidPath, "{}");
     expect(() => createPrivateJournalStore({
       filePath: invalidPath, repositoryRoot: repository, mode: "existing",
     })).toThrow("journal_invalid");
-    writeFileSync(invalidPath, JSON.stringify(journal));
+    writePrivateFixture(invalidPath, JSON.stringify(journal));
     const existing = createPrivateJournalStore({ filePath: invalidPath, repositoryRoot: repository, mode: "existing" });
     expect(existing.read()).toEqual(journal);
   });
@@ -127,7 +132,7 @@ describe("private operator journal store", () => {
     const repository = tempDirectory("pilot-journal-repo-");
     const outside = tempDirectory("pilot-journal-private-");
     const filePath = path.join(outside, "session.json");
-    writeFileSync(filePath, JSON.stringify(journal));
+    writePrivateFixture(filePath, JSON.stringify(journal));
     const update = createPrivateJournalStore({
       filePath,
       repositoryRoot: repository,
@@ -139,7 +144,7 @@ describe("private operator journal store", () => {
         createdAt: journal.createdAt,
       },
     });
-    writeFileSync(filePath, JSON.stringify({ ...journal, sourceDeploymentId: "dpl_other" }));
+    writePrivateFixture(filePath, JSON.stringify({ ...journal, sourceDeploymentId: "dpl_other" }));
     await expect(update.write({ ...journal, status: "restored" })).rejects.toThrow("journal_changed");
   });
 });
