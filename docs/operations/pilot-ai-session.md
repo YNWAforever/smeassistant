@@ -64,6 +64,11 @@ Keep both values on the isolated Preview branch only. `resolvePilotAiPolicy` tre
 
 The cap covers every turn, classifier, classifier retry, answer, measured empty-stream fallback and action-backed draft in the approved session. Once the session count reaches its ceiling, the ledger returns `ai_budget_reached` before incrementing the global counter or dispatching the provider, even when global slots remain. A new approved session must use a fresh UUID. Existing historical reservations without `pilot_session_id` remain valid and count only against the global 20-slot ledger.
 
+## Optional OpenCode Go standby
+
+Store the standby API key as a sensitive `STUDIO_PREVIEW_OPENCODE_STANDBY_API_KEY` on Preview for `codex/studio-reliability-pilot` only. Use an authorized OpenCode Go API key for the pinned model. Confirm available allowance from the provider account without sending inference, then record the service identity and key slot in the private rehearsal approval.
+
+Leave `STUDIO_PREVIEW_OPENCODE_KEY_SLOT` unset or `primary` by default. Select `standby` on that same branch while AI is paused, before creating the deployment for a separately approved session. Switch back to `primary` while paused when finished with the standby. The saved deployment's configuration determines which API key it uses. An absent standby secret or invalid selection blocks dispatch. Each attempt uses one key, including after a provider error. The same ledger, unresolved-usage block and session cap apply to either selection.
 ## Operator environment
 
 Use the already authenticated Vercel CLI in the linked project directory. No Vercel token or provider key is passed on the command line or printed.

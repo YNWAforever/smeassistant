@@ -257,6 +257,18 @@ function validUuidList(raw: string | undefined): readonly string[] | null {
   return [...new Set(values)];
 }
 
+/** Choose the active OpenCode credential before dispatch. An incomplete standby setup fails closed. */
+export function resolvePilotOpenCodeCredential(env: Record<string, string | undefined> = process.env) {
+  switch (env.STUDIO_PREVIEW_OPENCODE_KEY_SLOT?.trim() || "primary") {
+    case "primary":
+      return { slot: "primary" as const, apiKey: env.OPENCODE_API_KEY?.trim() ?? "" };
+    case "standby":
+      return { slot: "standby" as const, apiKey: env.STUDIO_PREVIEW_OPENCODE_STANDBY_API_KEY?.trim() ?? "" };
+    default:
+      return { slot: "invalid" as const, apiKey: "" };
+  }
+}
+
 export function resolvePilotAiPolicy(env: Record<string, string | undefined> = process.env): PilotAiPolicy {
   if (env.VERCEL_ENV !== "preview") return { state: "inactive" };
   const branch = (env.VERCEL_GIT_COMMIT_REF ?? "").trim();
@@ -266,7 +278,7 @@ export function resolvePilotAiPolicy(env: Record<string, string | undefined> = p
   if (typeof budgetId !== "string" || !BUDGET_ID_RE.test(budgetId)) return { state: "blocked", reason: "pilot_budget_invalid" };
   const baseUrl = (env.LLM_BASE_URL ?? "").trim().replace(/\/$/, "");
   const model = (env.LLM_MODEL ?? "").trim();
-  if (!env.OPENCODE_API_KEY?.trim() || (baseUrl && baseUrl !== PILOT_AI_BASE_URL) || (model && model !== PILOT_AI_MODEL)) {
+  if (!resolvePilotOpenCodeCredential(env).apiKey || (baseUrl && baseUrl !== PILOT_AI_BASE_URL) || (model && model !== PILOT_AI_MODEL)) {
     return { state: "blocked", reason: "pilot_provider_invalid" };
   }
   const allowedWorkspaceIds = validUuidList(env.STUDIO_CAMPAIGN_WORKSPACE_IDS);

@@ -36,6 +36,8 @@ beforeEach(() => {
     usage: { prompt_tokens: 10, completion_tokens: 5 },
   }));
   vi.stubGlobal("fetch", transport);
+  vi.stubEnv("STUDIO_PREVIEW_OPENCODE_KEY_SLOT", undefined);
+  vi.stubEnv("STUDIO_PREVIEW_OPENCODE_STANDBY_API_KEY", undefined);
   vi.stubEnv("OPENCODE_API_KEY", "fixture-credential");
   vi.stubEnv("LLM_BASE_URL", "https://opencode.ai/inference/go/v1");
   vi.stubEnv("LLM_MODEL", "deepseek-v4.1-flash");
@@ -55,6 +57,8 @@ afterEach(() => {
 });
 
 it("blocks all three transports before dispatch on reservation uncertainty", async () => {
+  vi.stubEnv("STUDIO_PREVIEW_OPENCODE_KEY_SLOT", "standby");
+  vi.stubEnv("STUDIO_PREVIEW_OPENCODE_STANDBY_API_KEY", "standby-fixture");
   const llm = await import("./llm");
   ledger.reserve.mockResolvedValueOnce({ ok: false, code: "ai_accounting_pending" });
   ledger.reserve.mockResolvedValueOnce({ ok: false, code: "ai_accounting_pending" });
@@ -63,6 +67,47 @@ it("blocks all three transports before dispatch on reservation uncertainty", asy
   expect(await llm.llmChatDetailed(chat, { pilotAi: scope("studio_classify") })).toMatchObject({ ok: false, code: "ai_accounting_pending", retryable: false });
   expect(await llm.llmChatStreamDetailed(chat, { pilotAi: scope("studio_answer") }, vi.fn())).toMatchObject({ ok: false, code: "ai_accounting_pending", retryable: false });
   expect(ledger.reserve).toHaveBeenCalledTimes(3);
+  expect(transport).not.toHaveBeenCalled();
+});
+
+it("uses the selected standby on the pinned endpoint with a reservation", async () => {
+  vi.stubEnv("STUDIO_PREVIEW_OPENCODE_KEY_SLOT", "standby");
+  vi.stubEnv("STUDIO_PREVIEW_OPENCODE_STANDBY_API_KEY", " standby-fixture ");
+  vi.stubEnv("OPENCODE_API_KEY", "");
+  vi.stubEnv("LLM_BASE_URL", "");
+  vi.stubEnv("OPENROUTER_KEY", "other-provider-fixture");
+  const llm = await import("./llm");
+
+  expect((await llm.llmChatDetailed(chat, { pilotAi: scope("studio_classify") })).ok).toBe(true);
+  expect(transport).toHaveBeenCalledExactlyOnceWith(
+    "https://opencode.ai/inference/go/v1/chat/completions",
+    expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer standby-fixture" }) }),
+  );
+  expect(ledger.reserve).toHaveBeenCalledOnce();
+  expect(ledger.reserve.mock.invocationCallOrder[0]).toBeLessThan(transport.mock.invocationCallOrder[0]);
+  expect(ledger.settle).toHaveBeenCalledOnce();
+  expect(JSON.stringify(ledger.reserve.mock.calls)).not.toContain("standby-fixture");
+});
+
+it("blocks a selected standby with no secret before reserving", async () => {
+  vi.stubEnv("STUDIO_PREVIEW_OPENCODE_KEY_SLOT", "standby");
+  const llm = await import("./llm");
+
+  expect(await llm.llmChatDetailed(chat, { pilotAi: scope("studio_classify") }))
+    .toMatchObject({ ok: false, retryable: false });
+  expect(ledger.reserve).not.toHaveBeenCalled();
+  expect(transport).not.toHaveBeenCalled();
+});
+
+it("honors AI pause when the standby is ready", async () => {
+  vi.stubEnv("AI_DRAFTS_PAUSED", "true");
+  vi.stubEnv("STUDIO_PREVIEW_OPENCODE_KEY_SLOT", "standby");
+  vi.stubEnv("STUDIO_PREVIEW_OPENCODE_STANDBY_API_KEY", "standby-fixture");
+  const llm = await import("./llm");
+
+  expect(await llm.llmChatDetailed(chat, { pilotAi: scope("studio_classify") }))
+    .toMatchObject({ ok: false, code: "ai_paused", retryable: false });
+  expect(ledger.reserve).not.toHaveBeenCalled();
   expect(transport).not.toHaveBeenCalled();
 });
 
@@ -129,6 +174,7 @@ it("refuses a measured empty-stream fallback when the approved session has no re
 
 it.each(["direct", "budgeted", "stream"] as const)("persists only allowlisted HTTP provider diagnostics on the %s pilot path", async mode => {
   vi.stubEnv("NODE_ENV", "production");
+  vi.stubEnv("STUDIO_PREVIEW_OPENCODE_STANDBY_API_KEY", "standby-fixture");
   const sentinel = "PRIVATE_PROVIDER_MESSAGE_DO_NOT_PERSIST";
   transport.mockResolvedValueOnce(Response.json({
     error: { code: "insufficient_quota", type: "quota_exceeded", message: sentinel },
@@ -146,6 +192,7 @@ it.each(["direct", "budgeted", "stream"] as const)("persists only allowlisted HT
       ok: false, code: "ai_accounting_pending", retryable: false, providerFailure: "allowance_exhausted",
     });
     expect(transport).toHaveBeenCalledOnce();
+    expect(transport.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${process.env.OPENCODE_API_KEY}`);
     expect(ledger.settle).toHaveBeenCalledOnce();
     expect(ledger.settle).toHaveBeenCalledWith({
       reservation: expect.objectContaining({ slot: 6 }),
@@ -192,6 +239,7 @@ it("drops unsafe provider detail while retaining the safe HTTP failure status", 
 it.each([
   ["LLM_MODEL", "another-model"], ["LLM_BASE_URL", "https://example.test/v1"],
   ["OPENCODE_API_KEY", ""], ["STUDIO_PREVIEW_AI_BUDGET_ID", ""],
+  ["STUDIO_PREVIEW_OPENCODE_KEY_SLOT", "unsupported"],
   ["STUDIO_PREVIEW_AI_SESSION_ID", ""], ["STUDIO_PREVIEW_AI_SESSION_ID", "not-a-session"],
   ["STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS", "0"],
   ["STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS", "4"],
@@ -216,12 +264,15 @@ it("refuses missing scopes and oversized pilot requests before reserving", async
 
 it.each(["production", "development", "preview"])("leaves ordinary %s deployments alone", async environment => {
   vi.stubEnv("VERCEL_ENV", environment);
+  vi.stubEnv("STUDIO_PREVIEW_OPENCODE_KEY_SLOT", "standby");
+  vi.stubEnv("STUDIO_PREVIEW_OPENCODE_STANDBY_API_KEY", "standby-fixture");
   if (environment === "preview") {
     vi.stubEnv("VERCEL_GIT_COMMIT_REF", undefined);
     vi.stubEnv("STUDIO_PREVIEW_AI_BUDGET_ID", undefined);
   }
   const llm = await import("./llm");
   expect((await llm.llmCompleteDetailed("Draft")).ok).toBe(true);
+  expect(transport.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${process.env.OPENCODE_API_KEY}`);
   expect(transport).toHaveBeenCalledOnce();
   expect(ledger.reserve).not.toHaveBeenCalled();
 });

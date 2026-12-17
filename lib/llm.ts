@@ -3,7 +3,8 @@ import { pilotAiPolicy, reservePilotAiAttempt, settlePilotAiAttempt } from "./bu
 import type { ProviderUsageObservation } from "./workspace/provider-usage";
 import type { ExecutionBudget } from "./jobs/execution-budget";
 import {
-  classifyPilotAiFailure, validatePilotAiScope,
+  PILOT_AI_BASE_URL, PILOT_AI_BRANCH, PILOT_AI_MODEL,
+  classifyPilotAiFailure, resolvePilotOpenCodeCredential, validatePilotAiScope,
   type PilotAiFailureCategory, type PilotAiObservation, type PilotAiProviderError, type PilotAiReservation, type PilotAiScope,
 } from "./studio/pilot-ai";
 import { createPilotAiStreamEvidence, observationFromEvidence, parsePilotAiJsonEvidence } from "./studio/pilot-ai-evidence";
@@ -53,6 +54,13 @@ function httpsOrigin(baseUrl: string): string | null {
 }
 
 function resolveLLMConfig() {
+  if (process.env.VERCEL_ENV === "preview" && process.env.VERCEL_GIT_COMMIT_REF?.trim() === PILOT_AI_BRANCH) {
+    const { slot, apiKey } = resolvePilotOpenCodeCredential();
+    if (slot === "standby") {
+      return { apiKey, baseUrl: PILOT_AI_BASE_URL, model: PILOT_AI_MODEL, configured: Boolean(apiKey), usingOpenCodeBase: true };
+    }
+  }
+
   const hasOpenCodeKey = OPENCODE_API_KEY.length > 0 || LLM_API_KEY.length > 0;
   const hasOpenRouterKey = OPENROUTER_KEY.length > 0;
   const baseUrl = BASE_URL || (hasOpenCodeKey ? OPENCODE_BASE_URL : hasOpenRouterKey ? OPENROUTER_BASE_URL : OPENCODE_BASE_URL);
