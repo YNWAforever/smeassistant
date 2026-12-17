@@ -430,9 +430,28 @@ async function lockAndLoad(client: Queryable, bucketKey: string): Promise<{ coun
   return { count, digest: pilotAiBudgetDigest(bucketKey) };
 }
 
-async function readHistory(client: Queryable, budgetDigest: string, count: number): Promise<ParsedHistory> {
+interface PilotAiLedgerSources {
+  buckets: "rate_limit_buckets" | "pilot_ops.pilot_ai_budget";
+  events: "audit_events" | "pilot_ops.pilot_ai_ledger_events";
+}
+
+const APPLICATION_LEDGER_SOURCES: PilotAiLedgerSources = {
+  buckets: "rate_limit_buckets",
+  events: "audit_events",
+};
+const OPERATOR_VIEW_SOURCES: PilotAiLedgerSources = {
+  buckets: "pilot_ops.pilot_ai_budget",
+  events: "pilot_ops.pilot_ai_ledger_events",
+};
+
+async function readHistory(
+  client: Queryable,
+  budgetDigest: string,
+  count: number,
+  sources: PilotAiLedgerSources = APPLICATION_LEDGER_SOURCES,
+): Promise<ParsedHistory> {
   const result = await client.query<StoredEvent>(
-    `SELECT idempotency_key, event, payload, created_at FROM audit_events
+    `SELECT idempotency_key, event, payload, created_at FROM ${sources.events}
      WHERE idempotency_key LIKE $1 ORDER BY id`,
     [`pilot-ai:v1:${budgetDigest}:%`],
   );
@@ -470,6 +489,50 @@ async function shortTransaction<T>(pool: Connector, run: (client: PoolClient) =>
     await client.query("SET LOCAL statement_timeout = '5000ms'");
     return run(client);
   }, pool as Pool);
+}
+
+async function readPilotAiStatusFrom(
+  pool: Connector,
+  bucketKey: string,
+  sources: PilotAiLedgerSources,
+): Promise<{ count: number; startingCount: number | null; nextSlot: number | null; blocked: boolean }> {
+  let client: PoolClient | undefined;
+  let discard = false;
+  try {
+    client = await pool.connect();
+    // Operator preflights use a SELECT-only role. Read in a consistent
+    // read-only snapshot without taking row locks or requiring UPDATE.
+    await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+    await client.query("SET LOCAL statement_timeout = '5000ms'");
+    const bucket = await client.query<{ request_count: number }>(
+      `SELECT request_count FROM ${sources.buckets} WHERE bucket_key = $1`, [bucketKey],
+    );
+    if (bucket.rows.length !== 1) {
+      await client.query("ROLLBACK");
+      return { count: 0, startingCount: null, nextSlot: null, blocked: true };
+    }
+    const count = Number(bucket.rows[0].request_count);
+    if (!Number.isSafeInteger(count) || count < 0) {
+      await client.query("ROLLBACK");
+      return { count: 0, startingCount: null, nextSlot: null, blocked: true };
+    }
+    const digest = pilotAiBudgetDigest(bucketKey);
+    const history = await readHistory(client, digest, count, sources);
+    await client.query("COMMIT");
+    return {
+      count,
+      startingCount: history.baseline?.startingCount ?? null,
+      nextSlot: history.nextSlot,
+      blocked: history.invalid || history.hold || !history.settledAll || count >= PILOT_AI_MAX_ATTEMPTS,
+    };
+  } catch {
+    if (client) {
+      try { await client.query("ROLLBACK"); } catch { discard = true; }
+    }
+    return { count: 0, startingCount: null, nextSlot: null, blocked: true };
+  } finally {
+    client?.release(discard);
+  }
 }
 
 export function pilotAiLedger(pool: Connector = getPool()): PilotAiLedger {
@@ -685,43 +748,7 @@ export function pilotAiLedger(pool: Connector = getPool()): PilotAiLedger {
     },
 
     async status(bucketKey) {
-      let client: PoolClient | undefined;
-      let discard = false;
-      try {
-        client = await pool.connect();
-        // Operator preflights use a SELECT-only role. Read in a consistent
-        // read-only snapshot without taking row locks or requiring UPDATE.
-        await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
-        await client.query("SET LOCAL statement_timeout = '5000ms'");
-        const bucket = await client.query<{ request_count: number }>(
-          "SELECT request_count FROM rate_limit_buckets WHERE bucket_key = $1", [bucketKey],
-        );
-        if (bucket.rows.length !== 1) {
-          await client.query("ROLLBACK");
-          return { count: 0, startingCount: null, nextSlot: null, blocked: true };
-        }
-        const count = Number(bucket.rows[0].request_count);
-        if (!Number.isSafeInteger(count) || count < 0) {
-          await client.query("ROLLBACK");
-          return { count: 0, startingCount: null, nextSlot: null, blocked: true };
-        }
-        const digest = pilotAiBudgetDigest(bucketKey);
-        const history = await readHistory(client, digest, count);
-        await client.query("COMMIT");
-        return {
-          count,
-          startingCount: history.baseline?.startingCount ?? null,
-          nextSlot: history.nextSlot,
-          blocked: history.invalid || history.hold || !history.settledAll || count >= PILOT_AI_MAX_ATTEMPTS,
-        };
-      } catch {
-        if (client) {
-          try { await client.query("ROLLBACK"); } catch { discard = true; }
-        }
-        return { count: 0, startingCount: null, nextSlot: null, blocked: true };
-      } finally {
-        client?.release(discard);
-      }
+      return readPilotAiStatusFrom(pool, bucketKey, APPLICATION_LEDGER_SOURCES);
     },
   };
 }
@@ -790,4 +817,12 @@ export async function readPilotAiStatus(
   bucketKey: string,
 ): Promise<{ count: number; startingCount: number | null; nextSlot: number | null; blocked: boolean }> {
   return pilotAiLedger(pool).status(bucketKey);
+}
+
+/** Restricted operator status reader. Requires SELECT on the narrow pilot_ops views only. */
+export async function readPilotAiStatusFromOperatorViews(
+  pool: Connector,
+  bucketKey: string,
+): Promise<{ count: number; startingCount: number | null; nextSlot: number | null; blocked: boolean }> {
+  return readPilotAiStatusFrom(pool, bucketKey, OPERATOR_VIEW_SOURCES);
 }

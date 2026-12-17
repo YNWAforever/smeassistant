@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
-  readPilotAiStatus,
+  readPilotAiStatusFromOperatorViews,
   recordPilotAiBaseline,
 } from "../../lib/repositories/pilot-ai-ledger";
 import { pilotAiBudgetDigest, pilotAiBucketKey, pilotAiIdempotencyKey } from "../../lib/studio/pilot-ai";
@@ -19,14 +20,9 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI operator read-onl
     fixture = await startNeonDatabaseFixture("test");
     owner = new Pool({ connectionString: fixture.databaseUrl });
     await owner.query("CREATE ROLE sme_app_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS");
-    await applyMigrations(owner);
     await owner.query("CREATE ROLE pilot_session_reader LOGIN password 'fixture_reader' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS");
-    await owner.query("GRANT USAGE ON SCHEMA public TO pilot_session_reader");
-    await owner.query("GRANT SELECT ON rate_limit_buckets, audit_events TO pilot_session_reader");
-    await owner.query(`CREATE POLICY pilot_session_reader_buckets ON rate_limit_buckets
-      FOR SELECT TO pilot_session_reader USING (true)`);
-    await owner.query(`CREATE POLICY pilot_session_reader_audit ON audit_events
-      FOR SELECT TO pilot_session_reader USING (true)`);
+    await applyMigrations(owner);
+    await owner.query(readFileSync(new URL("../../scripts/ops/pilot-ai-operator-views.sql", import.meta.url), "utf8"));
     const readerUrl = new URL(fixture.databaseUrl);
     readerUrl.username = "pilot_session_reader";
     readerUrl.password = "fixture_reader";
@@ -50,22 +46,38 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI operator read-onl
     })).toEqual({ ok: true });
   });
 
-  it("reads the exact ledger state through a SELECT-only role without row-lock or UPDATE privileges", async () => {
+  it("reads only pilot rows through narrow views without base-table or write privileges", async () => {
+    const unrelatedBucket = `unrelated-${randomUUID()}`;
+    const unrelatedEvent = `unrelated-event-${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO rate_limit_buckets(bucket_key, window_started_at, request_count, updated_at, expires_at)
+       VALUES($1, now(), 9, now(), 'infinity')`, [unrelatedBucket],
+    );
+    await owner.query(
+      `INSERT INTO audit_events(idempotency_key, workspace_id, actor_type, actor_id, event, entity_type, entity_id, payload)
+       VALUES($1,NULL,'system',NULL,'unrelated.event','workspace',NULL,'{"private":"not pilot"}')`,
+      [unrelatedEvent],
+    );
     const diagnostic = await reader.connect();
     try {
-      await diagnostic.query("SELECT 1");
+      await expect(diagnostic.query("SELECT request_count FROM rate_limit_buckets"))
+        .rejects.toMatchObject({ code: "42501" });
+      await expect(diagnostic.query("SELECT event FROM audit_events"))
+        .rejects.toMatchObject({ code: "42501" });
       await diagnostic.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
       await diagnostic.query("SET LOCAL statement_timeout = '5000ms'");
-      const bucket = await diagnostic.query<{ request_count: number }>(
-        "SELECT request_count FROM rate_limit_buckets WHERE bucket_key = $1", [bucketKey],
+      const buckets = await diagnostic.query<{ bucket_key: string; request_count: number }>(
+        "SELECT bucket_key, request_count FROM pilot_ops.pilot_ai_budget ORDER BY bucket_key",
       );
-      expect(Number(bucket.rows[0]?.request_count)).toBe(7);
+      expect(buckets.rows).toEqual([{ bucket_key: bucketKey, request_count: 7 }]);
       const digest = pilotAiBudgetDigest(bucketKey);
       const events = await diagnostic.query(
-        "SELECT idempotency_key FROM audit_events WHERE idempotency_key LIKE $1",
+        "SELECT idempotency_key FROM pilot_ops.pilot_ai_ledger_events WHERE idempotency_key LIKE $1",
         [`pilot-ai:v1:${digest}:%`],
       );
-      expect(events.rows.length).toBeGreaterThan(0);
+      expect(events.rows).toHaveLength(1);
+      await expect(diagnostic.query("DELETE FROM pilot_ops.pilot_ai_budget"))
+        .rejects.toMatchObject({ code: "42501" });
       await diagnostic.query("ROLLBACK");
     } finally {
       diagnostic.release();
@@ -76,23 +88,29 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI operator read-onl
       can_update: boolean;
       can_delete: boolean;
     }>(
-      `SELECT has_table_privilege('pilot_session_reader','rate_limit_buckets','SELECT') AS can_select,
-              has_table_privilege('pilot_session_reader','rate_limit_buckets','INSERT') AS can_insert,
-              has_table_privilege('pilot_session_reader','rate_limit_buckets','UPDATE') AS can_update,
-              has_table_privilege('pilot_session_reader','rate_limit_buckets','DELETE') AS can_delete`,
+      `SELECT has_table_privilege('pilot_session_reader','rate_limit_buckets','SELECT') AS base_select,
+              has_table_privilege('pilot_session_reader','audit_events','SELECT') AS audit_select,
+              has_table_privilege('pilot_session_reader','pilot_ops.pilot_ai_budget','SELECT') AS budget_view,
+              has_table_privilege('pilot_session_reader','pilot_ops.pilot_ai_ledger_events','SELECT') AS ledger_view,
+              has_table_privilege('pilot_session_reader','pilot_ops.pilot_ai_budget','INSERT') AS can_insert,
+              has_table_privilege('pilot_session_reader','pilot_ops.pilot_ai_budget','UPDATE') AS can_update,
+              has_table_privilege('pilot_session_reader','pilot_ops.pilot_ai_budget','DELETE') AS can_delete,
+              has_schema_privilege('pilot_session_reader','pilot_ops','USAGE') AS schema_usage`,
     );
     expect(privileges.rows[0]).toEqual({
-      can_select: true, can_insert: false, can_update: false, can_delete: false,
+      base_select: false, audit_select: false, budget_view: true, ledger_view: true,
+      can_insert: false, can_update: false, can_delete: false, schema_usage: true,
     });
-    expect(await readPilotAiStatus(reader, bucketKey)).toEqual({
+    const role = await owner.query<{ rolcanlogin: boolean; rolsuper: boolean; rolbypassrls: boolean }>(
+      "SELECT rolcanlogin, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'pilot_session_reader'",
+    );
+    expect(role.rows[0]).toEqual({ rolcanlogin: true, rolsuper: false, rolbypassrls: false });
+    expect(await readPilotAiStatusFromOperatorViews(reader, bucketKey)).toEqual({
       count: 7, startingCount: 7, nextSlot: 8, blocked: false,
     });
-    expect(await readPilotAiStatus(reader, pilotAiBucketKey("missing-budget"))).toEqual({
+    expect(await readPilotAiStatusFromOperatorViews(reader, pilotAiBucketKey("missing-budget"))).toEqual({
       count: 0, startingCount: null, nextSlot: null, blocked: true,
     });
-  });
-
-  it("fails closed on a hold using the same read-only snapshot", async () => {
     await owner.query(
       `INSERT INTO audit_events(idempotency_key, workspace_id, actor_type, actor_id, event, entity_type, entity_id, payload)
        VALUES($1,NULL,'system',NULL,'pilot.ai_hold','pilot_ai_budget',NULL,$2::jsonb)`,
@@ -107,7 +125,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI operator read-onl
         }),
       ],
     );
-    expect(await readPilotAiStatus(reader, bucketKey)).toMatchObject({
+    expect(await readPilotAiStatusFromOperatorViews(reader, bucketKey)).toMatchObject({
       count: 7, startingCount: 7, nextSlot: null, blocked: true,
     });
   });

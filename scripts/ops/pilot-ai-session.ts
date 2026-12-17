@@ -2,7 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Pool } from "pg";
-import { readPilotAiStatus } from "../../lib/repositories/pilot-ai-ledger";
+import { readPilotAiStatusFromOperatorViews } from "../../lib/repositories/pilot-ai-ledger";
 import {
   parsePilotAiSessionApproval,
   restorePilotAiSessionFromJournal,
@@ -330,7 +330,7 @@ export async function runPilotAiSessionCli(
         ...(config.commandTimeoutMs ? { commandTimeoutMs: config.commandTimeoutMs } : {}),
         ...(config.probeTimeoutMs ? { probeTimeoutMs: config.probeTimeoutMs } : {}),
         ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-        readBudget: async bucketKey => readPilotAiStatus(activePool, bucketKey),
+        readBudget: async bucketKey => readPilotAiStatusFromOperatorViews(activePool, bucketKey),
       });
     }
 

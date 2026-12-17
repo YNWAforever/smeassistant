@@ -18,26 +18,38 @@ The command is pinned to `codex/studio-reliability-pilot` and accepts only an al
 
 Temporary deployments are created with deployment metadata `pilotSessionId=<session UUID>`. This marker and the exact project, commit, branch and Preview checks are required before any temporary deployment can be removed.
 
-## Provision the read-only ledger role
+## Provision the narrow read-only operator views
 
-Use a dedicated database login that can only read the two pilot ledger tables. Do not use the application runtime role, a role with table write grants, or a role that is a member of `sme_app_runtime`.
+The reviewed isolated-branch provisioner `scripts/ops/pilot-ai-operator-views.sql` creates a separate `pilot_ops` schema with two security-barrier views. It is intentionally outside the shared migration chain because it belongs only to the protected Preview operator setup. The application runtime receives no access to this schema.
 
-The pilot tables have row-level security enabled. On the isolated Preview branch, provision a SELECT-only role and two SELECT policies. The exact login password stays in the operator secret store.
+| View | Exposed columns | Row boundary |
+| --- | --- | --- |
+| `pilot_ops.pilot_ai_budget` | `bucket_key`, `request_count` | Keys beginning `studio-preview-ai:` |
+| `pilot_ops.pilot_ai_ledger_events` | `id`, `idempotency_key`, `event`, `payload`, `created_at` | Keys beginning `pilot-ai:v1:` |
+
+Create the dedicated `pilot_session_reader` login directly with the isolated project owner connection before running the provisioner. In this Neon environment the CLI `roles create` path assigned the new login to `neon_superuser`, which bypassed the intended boundary. Do not use that default for this operator role. Generate a long random database password in memory, pass it as a SQL parameter through `format(... %L ...)`, and store only the encrypted reader connection in the restricted operator secret store.
 
 ```sql
--- Illustrative names. Run on the isolated Preview branch only.
--- Keep the password out of source control and shell history.
-create role pilot_session_reader login nosuperuser nocreatedb nocreaterole noinherit nobypassrls;
-grant usage on schema public to pilot_session_reader;
-grant select on rate_limit_buckets, audit_events to pilot_session_reader;
-
-create policy pilot_session_reader_buckets
-  on rate_limit_buckets for select to pilot_session_reader using (true);
-create policy pilot_session_reader_audit
-  on audit_events for select to pilot_session_reader using (true);
+create role pilot_session_reader login password :reader_password
+  nosuperuser nocreatedb nocreaterole noinherit noreplication nobypassrls connection limit 4;
 ```
 
-The CLI opens a `REPEATABLE READ, READ ONLY` transaction and never issues `FOR UPDATE`, so this role needs no write or lock privileges. Its connection string goes only into `PILOT_AI_SESSION_DATABASE_URL`.
+Verify through `pg_roles` and `pg_auth_members` that the login has all those restrictions and no role memberships, including no `neon_superuser` or `sme_app_runtime`. Never place its database password in Vercel application variables, source control or logs. If a control-plane-created attempt has excess privileges, drop only the pilot_ops objects and that newly created role, then recreate it with the explicit attributes.
+
+The provisioner grants only schema usage and `SELECT` on the two views when that login exists. It removes `PUBLIC` and runtime access. The reader receives no privilege on `rate_limit_buckets`, `audit_events` or any other application table. The views execute with their migration-owner privileges, and their fixed predicates limit visibility to pilot records before caller predicates are applied.
+
+The operator CLI uses `readPilotAiStatusFromOperatorViews`, which reads only these views in a `REPEATABLE READ, READ ONLY` transaction with no `FOR UPDATE`. The normal application `readPilotAiStatus` path keeps reading the application tables with its existing connection. Reconciliation uses its separate restricted runner and signed workflow.
+
+Verify provisioning through the reader login itself. It must see only pilot rows, succeed through the views, and receive `42501` for direct base-table reads or any write. Check the role attributes and effective grants through the migration owner. A missing view grant reports `blocked: true` rather than falling back to base tables.
+
+```sql
+select bucket_key, request_count from pilot_ops.pilot_ai_budget;
+select idempotency_key, event, payload, created_at
+from pilot_ops.pilot_ai_ledger_events
+order by id;
+```
+
+Do not run those queries through an owner or runtime connection for preflight evidence. Use the dedicated reader connection. The views are read-only by privilege. A failed or absent read must remain blocked.
 
 ## Provision the Preview session variables
 
@@ -81,7 +93,7 @@ The operator's own `AI_DRAFTS_PAUSED=true` variable is a local guard. The remote
 
 ## Approval file
 
-Keep the approval JSON in the restricted operator folder. No credential belongs in it.
+Keep the approval JSON in the restricted operator folder. No password belongs in it.
 
 ```json
 {
@@ -138,7 +150,7 @@ The adapter uses the deployment API's exact-commit Git source instead of Vercel'
 
 ## Crash and expiry recovery
 
-The journal contains no credentials, but it contains deployment and workspace identifiers. Keep it private.
+The journal contains no passwords, but it contains deployment and workspace identifiers. Keep it private.
 
 The `prepared` journal is written before the pause is changed, and temporary deployments carry the session UUID in Vercel metadata. If the process dies after Vercel creates a deployment but before the active journal update, recovery discovers that exact deployment by project plus `meta-pilotSessionId`.
 
