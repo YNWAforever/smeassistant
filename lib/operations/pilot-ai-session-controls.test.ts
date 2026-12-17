@@ -57,9 +57,10 @@ describe("shell-free Vercel command execution", () => {
       STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS: "1",
       VERCEL_TOKEN: "operator-auth",
       PATH: "test-path",
+      NODE_ENV: "test",
     };
     const child = createVercelOperatorEnvironment(input);
-    expect(child).toEqual({ VERCEL_TOKEN: "operator-auth", PATH: "test-path" });
+    expect(child).toEqual({ VERCEL_TOKEN: "operator-auth", PATH: "test-path", NODE_ENV: "test" });
     expect(input.AI_DRAFTS_PAUSED).toBe("true");
   });
 
