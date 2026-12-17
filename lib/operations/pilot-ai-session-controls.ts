@@ -556,8 +556,9 @@ export function createVercelSessionControls(options: VercelSessionControlsOption
     },
     async getAlias(alias) {
       const result = await run(["inspect", alias, "--format=json", ...scope, ...globals]);
-      const deployment = parseDeployment(parseJsonOutput(result.stdout), options.projectId);
-      return { deploymentId: deployment.id };
+      const raw = asObject(parseJsonOutput(result.stdout));
+      if (typeof raw.id !== "string" || !DEPLOYMENT_RE.test(raw.id)) throw new Error("invalid_alias_response");
+      return { deploymentId: raw.id };
     },
     async setAlias(alias, deploymentId) {
       if (!DEPLOYMENT_RE.test(deploymentId)) throw new Error("invalid_alias_target");
