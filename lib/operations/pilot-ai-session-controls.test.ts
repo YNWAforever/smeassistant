@@ -1,9 +1,10 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createShellFreeCommandRunner,
+  createVercelOperatorEnvironment,
   createVercelSessionControls,
   resolveVercelInvocation,
   type SessionCommandRunner,
@@ -47,6 +48,21 @@ function controlsWith(run: SessionCommandRunner, overrides: Record<string, unkno
 }
 
 describe("shell-free Vercel command execution", () => {
+  it("does not pass local operator guard values to the Vercel CLI environment", () => {
+    const input = {
+      AI_DRAFTS_PAUSED: "true",
+      MAIL_PAUSED: "true",
+      SCANS_PAUSED: "true",
+      STUDIO_PREVIEW_AI_SESSION_ID: "local-session",
+      STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS: "1",
+      VERCEL_TOKEN: "operator-auth",
+      PATH: "test-path",
+    };
+    const child = createVercelOperatorEnvironment(input);
+    expect(child).toEqual({ VERCEL_TOKEN: "operator-auth", PATH: "test-path" });
+    expect(input.AI_DRAFTS_PAUSED).toBe("true");
+  });
+
   it("preserves an empty argument, quotes and inherited characters without a shell", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "pilot-session-runner-"));
     tempDirectories.push(directory);
@@ -91,19 +107,51 @@ describe("shell-free Vercel command execution", () => {
 });
 
 describe("validated Vercel Preview session adapter", () => {
-  it("writes only true or the approved fail-closed empty off value through branch Preview settings", async () => {
-    const run = vi.fn<SessionCommandRunner>(async () => ({ stdout: "", stderr: "" }));
+  const envFixtures = [
+    { id: "env_ai", key: "AI_DRAFTS_PAUSED", target: ["preview"], gitBranch: branch },
+    { id: "env_session", key: "STUDIO_PREVIEW_AI_SESSION_ID", target: ["preview"], gitBranch: branch },
+    { id: "env_cap", key: "STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS", target: ["preview"], gitBranch: branch },
+  ];
+  const environmentRunner = () => {
+    const writes: string[] = [];
+    const run = vi.fn<SessionCommandRunner>(async (_command, args) => {
+      if (args[1]?.startsWith("/v9/projects/") && args[1].includes("/env?")) {
+        return { stdout: JSON.stringify({ envs: envFixtures }), stderr: "" };
+      }
+      const match = args[1]?.match(/\/env\/(env_[a-z]+)\?/);
+      const entry = envFixtures.find(item => item.id === match?.[1]);
+      if (!entry) throw new Error("unexpected_api_call");
+      const inputIndex = args.indexOf("--input");
+      if (inputIndex < 0) throw new Error("missing_json_input");
+      const payload = JSON.parse(readFileSync(args[inputIndex + 1], "utf8")) as { value: string };
+      writes.push(payload.value);
+      return {
+        stdout: JSON.stringify({
+          id: entry.id, key: entry.key, target: ["preview"], gitBranch: branch, value: payload.value,
+        }),
+        stderr: "",
+      };
+    });
+    return Object.assign(run, { writes });
+  };
+
+  it("writes only true or the approved fail-closed empty off value through the existing environment ID", async () => {
+    const run = environmentRunner();
     const controls = controlsWith(run);
     await controls.setAiPause(false);
     await controls.setAiPause(true);
     expect(run.mock.calls[0][1]).toEqual([
-      "env", "update", "AI_DRAFTS_PAUSED", "preview", branch, "--value", "",
-      "--scope", teamId, ...globals, "--yes",
+      "api", `/v9/projects/${projectId}/env?teamId=${teamId}`, "--raw", ...globals,
     ]);
-    expect(run.mock.calls[1][1]).toEqual([
-      "env", "update", "AI_DRAFTS_PAUSED", "preview", branch, "--value", "true",
-      "--scope", teamId, ...globals, "--yes",
+    expect(run.mock.calls[1][1].slice(0, 5)).toEqual([
+      "api", `/v9/projects/${projectId}/env/env_ai?teamId=${teamId}`, "-X", "PATCH", "--input",
     ]);
+    expect(run.mock.calls[1][1].slice(6)).toEqual(["--raw", ...globals]);
+    expect(run.mock.calls[2][1].slice(0, 5)).toEqual([
+      "api", `/v9/projects/${projectId}/env/env_ai?teamId=${teamId}`, "-X", "PATCH", "--input",
+    ]);
+    expect(run.writes).toEqual(["", "true"]);
+    expect(run.mock.calls.flatMap(call => call[1])).not.toContain("env");
   });
 
   it("reads effective branch controls from the Vercel environment wrapper without exposing other secrets", async () => {
@@ -131,20 +179,37 @@ describe("validated Vercel Preview session adapter", () => {
   });
 
   it("configures only a valid approved session ID and one-to-three reservation cap on the Preview branch", async () => {
-    const run = vi.fn<SessionCommandRunner>(async () => ({ stdout: "", stderr: "" }));
+    const run = environmentRunner();
     const controls = controlsWith(run);
     await controls.setReservationSession(approvedSessionId.toUpperCase(), 3);
     expect(run.mock.calls[0][1]).toEqual([
-      "env", "update", "STUDIO_PREVIEW_AI_SESSION_ID", "preview", branch,
-      "--value", approvedSessionId, "--scope", teamId, ...globals, "--yes",
+      "api", `/v9/projects/${projectId}/env?teamId=${teamId}`, "--raw", ...globals,
     ]);
-    expect(run.mock.calls[1][1]).toEqual([
-      "env", "update", "STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS", "preview", branch,
-      "--value", "3", "--scope", teamId, ...globals, "--yes",
+    expect(run.mock.calls[1][1].slice(0, 5)).toEqual([
+      "api", `/v9/projects/${projectId}/env/env_session?teamId=${teamId}`, "-X", "PATCH", "--input",
     ]);
+    expect(run.mock.calls[2][1]).toEqual([
+      "api", `/v9/projects/${projectId}/env?teamId=${teamId}`, "--raw", ...globals,
+    ]);
+    expect(run.mock.calls[3][1].slice(0, 5)).toEqual([
+      "api", `/v9/projects/${projectId}/env/env_cap?teamId=${teamId}`, "-X", "PATCH", "--input",
+    ]);
+    expect(run.writes).toEqual([approvedSessionId, "3"]);
     await expect(controls.setReservationSession("not-a-session", 3)).rejects.toThrow("invalid_session_configuration");
     await expect(controls.setReservationSession(approvedSessionId, 4)).rejects.toThrow("invalid_session_configuration");
-    expect(run).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledTimes(4);
+  });
+
+  it("refuses to update a control unless exactly one branch Preview binding matches", async () => {
+    const run = vi.fn<SessionCommandRunner>(async () => ({
+      stdout: JSON.stringify({ envs: [
+        ...envFixtures,
+        { id: "env_ai_duplicate", key: "AI_DRAFTS_PAUSED", target: ["preview"], gitBranch: branch },
+      ] }),
+      stderr: "",
+    }));
+    await expect(controlsWith(run).setAiPause(false)).rejects.toThrow("invalid_environment_binding");
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
   it("fails closed on malformed branch control output", async () => {

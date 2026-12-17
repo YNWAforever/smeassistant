@@ -802,7 +802,13 @@ export async function runPilotAiSession(
 
     phase = "unpaused_state_invalid";
     await deps.setAiPause(false);
-    const unpaused = await deps.getBranchControls();
+    let unpaused = await deps.getBranchControls();
+    for (let attempt = 0; attempt < 15
+      && !matchesApprovedSessionControls(unpaused, sessionId, approval.maxAdditionalReservations); attempt += 1) {
+      await deps.sleep?.(1000);
+      if (deps.now().getTime() >= turnDeadline.getTime()) break;
+      unpaused = await deps.getBranchControls();
+    }
     if (!matchesApprovedSessionControls(unpaused, sessionId, approval.maxAdditionalReservations)) {
       stop("unpaused_state_invalid");
     }

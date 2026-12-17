@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
-import { statSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import {
@@ -210,15 +211,31 @@ export function createShellFreeCommandRunner(options: ShellFreeRunnerOptions = {
   });
 }
 
+const OPERATOR_CONTROL_NAMES = [
+  "AI_DRAFTS_PAUSED",
+  "MAIL_PAUSED",
+  "SCANS_PAUSED",
+  "STUDIO_PREVIEW_AI_SESSION_ID",
+  "STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS",
+] as const;
+
+/** Do not let the operator's local guard masks override `vercel env run` read-back. */
+export function createVercelOperatorEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const childEnv = { ...env };
+  for (const name of OPERATOR_CONTROL_NAMES) delete childEnv[name];
+  return childEnv;
+}
+
 function createDefaultVercelRunner(options: VercelSessionControlsOptions): SessionCommandRunner {
+  const childEnv = createVercelOperatorEnvironment(options.env);
   const invocation = resolveVercelInvocation({
     binary: options.binary,
     cliScript: options.cliScript,
-    env: options.env,
+    env: childEnv,
   });
   const execute = createShellFreeCommandRunner({
     cwd: options.cwd,
-    env: options.env,
+    env: childEnv,
     timeoutMs: options.commandTimeoutMs,
   });
   return (_command, args) => execute(invocation.command, [...invocation.prefixArgs, ...args]);
@@ -435,6 +452,53 @@ export function createVercelSessionControls(options: VercelSessionControlsOption
     }
   }
 
+  const environmentIds = new Map<string, string>();
+
+  /**
+   * Update the existing branch Preview entry by ID with an explicit JSON
+   * request body. The CLI `env update` and `-f value=` forms silently leave
+   * an empty value unchanged, which would make pause restoration a no-op.
+   */
+  async function updateBranchPreviewValue(key: string, value: string): Promise<void> {
+    let id = environmentIds.get(key);
+    if (!id) {
+      const listed = await run([
+        "api", `/v9/projects/${options.projectId}/env?teamId=${options.teamId}`,
+        "--raw", ...globals,
+      ]);
+      const payload = asObject(parseJsonOutput(listed.stdout));
+      const entries = Array.isArray(payload.envs) ? payload.envs : [];
+      const matched = entries
+        .map(asObject)
+        .filter(entry => entry.key === key
+          && typeof entry.gitBranch === "string" && entry.gitBranch === PILOT_AI_BRANCH
+          && Array.isArray(entry.target) && entry.target.length === 1 && entry.target[0] === "preview");
+      if (matched.length !== 1 || typeof matched[0].id !== "string"
+          || !/^[\w-]{1,200}$/.test(matched[0].id)) {
+        throw new Error("invalid_environment_binding");
+      }
+      id = matched[0].id;
+      environmentIds.set(key, id);
+    }
+    const directory = mkdtempSync(path.join(tmpdir(), "sme-vercel-env-"));
+    let updated: SessionCommandResult;
+    try {
+      const input = path.join(directory, "payload.json");
+      writeFileSync(input, JSON.stringify({ value }), { encoding: "utf8", mode: 0o600 });
+      updated = await run([
+        "api", `/v9/projects/${options.projectId}/env/${id}?teamId=${options.teamId}`,
+        "-X", "PATCH", "--input", input, "--raw", ...globals,
+      ]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+    const record = asObject(parseJsonOutput(updated.stdout));
+    if (record.key !== key || typeof record.gitBranch !== "string" || record.gitBranch !== PILOT_AI_BRANCH
+        || !Array.isArray(record.target) || record.target.length !== 1 || record.target[0] !== "preview") {
+      throw new Error("invalid_environment_update_response");
+    }
+  }
+
   async function getDeployment(reference: string): Promise<PilotAiDeployment> {
     if (!reference || reference.length > 300 || /[\/?#\s]/.test(reference)) {
       throw new Error("invalid_deployment_reference");
@@ -467,21 +531,11 @@ export function createVercelSessionControls(options: VercelSessionControlsOption
           || maxReservations < 1 || maxReservations > PILOT_AI_MAX_SESSION_RESERVATIONS) {
         throw new Error("invalid_session_configuration");
       }
-      await run([
-        "env", "update", "STUDIO_PREVIEW_AI_SESSION_ID", "preview", PILOT_AI_BRANCH,
-        "--value", normalized, ...scope, ...globals, "--yes",
-      ]);
-      await run([
-        "env", "update", "STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS", "preview", PILOT_AI_BRANCH,
-        "--value", String(maxReservations), ...scope, ...globals, "--yes",
-      ]);
+      await updateBranchPreviewValue("STUDIO_PREVIEW_AI_SESSION_ID", normalized);
+      await updateBranchPreviewValue("STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS", String(maxReservations));
     },
     async setAiPause(paused) {
-      await run([
-        "env", "update", "AI_DRAFTS_PAUSED", "preview", PILOT_AI_BRANCH,
-        "--value", encodePilotAiControl(paused),
-        ...scope, ...globals, "--yes",
-      ]);
+      await updateBranchPreviewValue("AI_DRAFTS_PAUSED", encodePilotAiControl(paused));
     },
     getDeployment,
     async redeploy(sourceDeploymentId, sessionId) {
