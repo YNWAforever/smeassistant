@@ -49,7 +49,7 @@ function controlsWith(run: SessionCommandRunner, overrides: Record<string, unkno
 
 describe("shell-free Vercel command execution", () => {
   it("does not pass local operator guard values to the Vercel CLI environment", () => {
-    const input = {
+    const input: NodeJS.ProcessEnv = {
       AI_DRAFTS_PAUSED: "true",
       MAIL_PAUSED: "true",
       SCANS_PAUSED: "true",
