@@ -184,6 +184,32 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI budget ledger", (
     expect(await readPilotAiStatus(pool, key)).toMatchObject({ count: 9, blocked: false });
   });
 
+  it.each([1, 2, 3])(
+    "enforces an approved session ceiling of %i and leaves global capacity for a fresh session",
+    async sessionMaxReservations => {
+      const { key } = await freshBucket(`session-ceiling-${sessionMaxReservations}`);
+      const ledger = pilotAiLedger(pool);
+      const policy = policyFor(key, randomUUID(), sessionMaxReservations);
+      for (let turn = 1; turn <= sessionMaxReservations; turn += 1) {
+        expect(await reserveAndSettle(ledger, policy, "studio_answer")).toMatchObject({
+          ok: true, reservation: { slot: 5 + turn },
+        });
+      }
+      expect(await ledger.reserve({ policy, scope: scope(), attemptId: attempt() }))
+        .toEqual({ ok: false, code: "ai_budget_reached" });
+      expect(await readPilotAiStatus(pool, key)).toMatchObject({
+        count: 5 + sessionMaxReservations,
+        startingCount: 5,
+        nextSlot: 6 + sessionMaxReservations,
+        blocked: false,
+      });
+      const freshSession = policyFor(key, randomUUID(), 1);
+      expect(await reserveAndSettle(ledger, freshSession, "studio_answer")).toMatchObject({
+        ok: true, reservation: { slot: 6 + sessionMaxReservations },
+      });
+    },
+  );
+
   it("counts a classifier retry and a measured empty-stream fallback before refusing exhausted calls", async () => {
     const retry = await freshBucket("classifier-retry");
     const ledger = pilotAiLedger(pool);
