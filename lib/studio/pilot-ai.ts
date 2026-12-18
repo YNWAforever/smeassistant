@@ -10,7 +10,7 @@ export const PILOT_AI_BUCKET_PREFIX = "studio-preview-ai:" as const;
 
 export type PilotAiPurpose = "studio_classify" | "studio_answer" | "assistant_draft" | "campaign_generate";
 export type PilotAiBlockReason = "pilot_branch_mismatch" | "pilot_budget_invalid" | "pilot_cohort_invalid"
-  | "pilot_provider_invalid" | "pilot_session_invalid";
+  | "pilot_provider_invalid" | "pilot_session_invalid" | "pilot_owner_allowance_invalid";
 
 export interface PilotAiScope {
   workspaceId: string;
@@ -122,6 +122,8 @@ export type PilotAiPolicy =
     sessionId: string;
     /** Application-enforced ceiling for the approved session, below the global 20-slot ledger. */
     sessionMaxReservations: number;
+    /** Maximum reservations one owner workspace may consume during this budget. */
+    ownerMaxReservations: number;
   }
   | { state: "blocked"; reason: PilotAiBlockReason };
 
@@ -283,6 +285,12 @@ export function resolvePilotAiPolicy(env: Record<string, string | undefined> = p
   }
   const allowedWorkspaceIds = validUuidList(env.STUDIO_CAMPAIGN_WORKSPACE_IDS);
   if (!allowedWorkspaceIds) return { state: "blocked", reason: "pilot_cohort_invalid" };
+  const ownerMaxRaw = (env.STUDIO_PREVIEW_AI_OWNER_MAX_RESERVATIONS ?? "").trim();
+  const ownerMaxReservations = Number(ownerMaxRaw);
+  if (!/^[1-9]\d?$/.test(ownerMaxRaw) || !Number.isSafeInteger(ownerMaxReservations)
+      || ownerMaxReservations < 1 || ownerMaxReservations > PILOT_AI_MAX_ATTEMPTS) {
+    return { state: "blocked", reason: "pilot_owner_allowance_invalid" };
+  }
   const sessionId = (env.STUDIO_PREVIEW_AI_SESSION_ID ?? "").trim().toLowerCase();
   const sessionMaxRaw = (env.STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS ?? "").trim();
   const sessionMaxReservations = Number(sessionMaxRaw);
@@ -297,6 +305,7 @@ export function resolvePilotAiPolicy(env: Record<string, string | undefined> = p
     bucketKey,
     budgetDigest: pilotAiBudgetDigest(bucketKey),
     allowedWorkspaceIds,
+    ownerMaxReservations,
     sessionId,
     sessionMaxReservations,
   };

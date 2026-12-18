@@ -52,6 +52,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI budget ledger", (
       bucketKey: key,
       budgetDigest: pilotAiBudgetDigest(key),
       allowedWorkspaceIds: [workspace],
+      ownerMaxReservations: 20,
       sessionId,
       sessionMaxReservations,
     };
@@ -227,5 +228,17 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI budget ledger", (
     expect(await ledger.reserve({ policy: fallback.policy, scope: scope("studio_answer"), attemptId: attempt() }))
       .toEqual({ ok: false, code: "ai_budget_reached" });
     expect(await readPilotAiStatus(pool, fallback.key)).toMatchObject({ count: 8, blocked: false });
+  });
+
+  it("enforces the per-owner pilot allowance inside the same reservation transaction without charging refused calls", async () => {
+    const { key } = await freshBucket("owner-allowance");
+    const ledger = pilotAiLedger(pool);
+    const policy = { ...policyFor(key, randomUUID(), 3), ownerMaxReservations: 2 };
+    expect(await reserveAndSettle(ledger, policy, "studio_classify")).toMatchObject({ ok: true, reservation: { slot: 6 } });
+    expect(await reserveAndSettle(ledger, policy, "studio_answer")).toMatchObject({ ok: true, reservation: { slot: 7 } });
+    expect(await readPilotAiStatus(pool, key)).toMatchObject({ count: 7, blocked: false });
+    expect(await ledger.reserve({ policy, scope: scope(), attemptId: attempt() }))
+      .toEqual({ ok: false, code: "ai_budget_reached" });
+    expect(await readPilotAiStatus(pool, key)).toMatchObject({ count: 7, blocked: false });
   });
 });

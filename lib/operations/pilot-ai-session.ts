@@ -125,6 +125,15 @@ export interface PilotAiSessionBranchControls {
   scans: string | undefined;
   sessionId: string | undefined;
   sessionMaxReservations: string | undefined;
+  /** Non-secret operator read-back. Absent when talking to an older adapter. */
+  budgetId?: string;
+  model?: string;
+  baseUrl?: string;
+  keySlot?: string;
+  primaryKeyPresent?: boolean;
+  standbyKeyPresent?: boolean;
+  ownerMaxReservations?: string;
+  workspaceIds?: string;
 }
 
 export interface PilotAiSessionResult {

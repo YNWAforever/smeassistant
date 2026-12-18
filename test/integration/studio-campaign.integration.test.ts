@@ -60,6 +60,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
       bucketKey: key,
       budgetDigest: pilotAiBudgetDigest(key),
       allowedWorkspaceIds: [workspaceId],
+      ownerMaxReservations: 20,
       sessionId: randomUUID(),
       sessionMaxReservations: 3,
     };

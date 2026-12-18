@@ -21,6 +21,7 @@ const validEnv = {
   STUDIO_PREVIEW_AI_BUDGET_ID: "clean-pilot",
   STUDIO_PREVIEW_AI_SESSION_ID: session,
   STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS: "3",
+  STUDIO_PREVIEW_AI_OWNER_MAX_RESERVATIONS: "6",
   STUDIO_CAMPAIGN_WORKSPACE_IDS: `${workspaceOne},${workspaceTwo}`,
   OPENCODE_API_KEY: "test-key",
   LLM_BASE_URL: PILOT_AI_BASE_URL,
@@ -39,6 +40,7 @@ describe("pilot AI policy", () => {
       bucketKey: "studio-preview-ai:clean-pilot",
       budgetDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
       allowedWorkspaceIds: [workspaceOne, workspaceTwo],
+      ownerMaxReservations: 6,
       sessionId: session,
       sessionMaxReservations: 3,
     });
@@ -71,6 +73,19 @@ describe("pilot AI policy", () => {
       .toMatchObject({ state: "active", sessionId: session });
     expect(resolvePilotAiPolicy({ ...validEnv, STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS: "1" }))
       .toMatchObject({ state: "active", sessionMaxReservations: 1 });
+  });
+
+  it("requires an explicit per-owner pilot allowance between one and the global cap", () => {
+    const { STUDIO_PREVIEW_AI_OWNER_MAX_RESERVATIONS: _allowance, ...missing } = validEnv;
+    expect(resolvePilotAiPolicy(missing)).toEqual({ state: "blocked", reason: "pilot_owner_allowance_invalid" });
+    for (const allowance of ["", "0", "21", "2.5", "all"]) {
+      expect(resolvePilotAiPolicy({ ...validEnv, STUDIO_PREVIEW_AI_OWNER_MAX_RESERVATIONS: allowance }))
+        .toEqual({ state: "blocked", reason: "pilot_owner_allowance_invalid" });
+    }
+    expect(resolvePilotAiPolicy({ ...validEnv, STUDIO_PREVIEW_AI_OWNER_MAX_RESERVATIONS: "1" }))
+      .toMatchObject({ state: "active", ownerMaxReservations: 1 });
+    expect(resolvePilotAiPolicy({ ...validEnv, STUDIO_PREVIEW_AI_OWNER_MAX_RESERVATIONS: "20" }))
+      .toMatchObject({ state: "active", ownerMaxReservations: 20 });
   });
 });
 

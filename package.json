@@ -27,6 +27,7 @@
     "ops:pilot-ai-baseline": "tsx scripts/ops/pilot-ai-baseline.ts",
     "ops:pilot-ai-reconcile": "tsx scripts/ops/pilot-ai-reconcile.ts",
     "ops:pilot-ai-session": "tsx --conditions=react-server scripts/ops/pilot-ai-session.ts",
+    "ops:pilot-ai-control": "tsx --conditions=react-server scripts/ops/pilot-ai-control.ts",
     "ops:campaign-recovery": "tsx scripts/ops/campaign-recovery.ts",
     "preview:db": "tsx scripts/neon/preview-branch.ts",
     "test:js-budget": "node scripts/check-route-js.mjs",

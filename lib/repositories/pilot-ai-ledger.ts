@@ -26,7 +26,7 @@ import {
 type Queryable = Pick<PoolClient, "query">;
 type Connector = Pick<Pool, "connect">;
 
-interface StoredEvent {
+export interface StoredEvent {
   idempotency_key: string;
   event: string;
   payload: unknown;
@@ -47,6 +47,7 @@ export interface ParsedHistory {
   baseline: { startingCount: number } | null;
   reservations: Map<number, ParsedReservation>;
   reservationsBySession: Map<string, number>;
+  reservationsByWorkspace: Map<string, number>;
   rawSettlements: Map<number, PilotAiObservation>;
   settlements: Map<number, PilotAiObservation>;
   reconciliations: Map<number, PilotAiReconciliation>;
@@ -262,6 +263,7 @@ export function summarizePilotAiHistory(input: {
     ? { startingCount: input.baselineCount } : null;
   const reservations = new Map<number, ParsedReservation>();
   const reservationsBySession = new Map<string, number>();
+  const reservationsByWorkspace = new Map<string, number>();
   const rawSettlements = new Map<number, PilotAiObservation>();
   const reconciliations = new Map<number, PilotAiReconciliation>();
   let hold = false;
@@ -275,6 +277,10 @@ export function summarizePilotAiHistory(input: {
       const parsed = parseReservation(row, digest);
       if (!parsed || reservations.has(parsed.slot)) { structuralInvalid = true; continue; }
       reservations.set(parsed.slot, parsed.reservation);
+      reservationsByWorkspace.set(
+        parsed.reservation.workspaceId,
+        (reservationsByWorkspace.get(parsed.reservation.workspaceId) ?? 0) + 1,
+      );
       if (parsed.reservation.pilotSessionId) {
         reservationsBySession.set(
           parsed.reservation.pilotSessionId,
@@ -369,7 +375,7 @@ export function summarizePilotAiHistory(input: {
   const settledAll = !!baseline && !invalid && !pending;
   const nextSlot = settledAll && !hold && count < PILOT_AI_MAX_ATTEMPTS ? count + 1 : null;
   return {
-    digest, count, baseline, reservations, reservationsBySession, rawSettlements, settlements, reconciliations,
+    digest, count, baseline, reservations, reservationsBySession, reservationsByWorkspace, rawSettlements, settlements, reconciliations,
     hold, structuralInvalid, invalid, settledAll, nextSlot,
   };
 }
@@ -543,6 +549,8 @@ export function pilotAiLedger(pool: Connector = getPool()): PilotAiLedger {
       if (policy.state !== "active" || !validatePilotAiScope(scope) || !validUuid(attemptId)
           || !policy.allowedWorkspaceIds.includes(scope.workspaceId.toLowerCase())
           || !BUCKET_RE.test(policy.bucketKey) || policy.budgetDigest !== pilotAiBudgetDigest(policy.bucketKey)
+          || !Number.isInteger(policy.ownerMaxReservations)
+          || policy.ownerMaxReservations < 1 || policy.ownerMaxReservations > PILOT_AI_MAX_ATTEMPTS
           || !validUuid(sessionId)
           || !Number.isInteger(policy.sessionMaxReservations)
           || policy.sessionMaxReservations < 1 || policy.sessionMaxReservations > PILOT_AI_MAX_SESSION_RESERVATIONS) {
@@ -558,6 +566,10 @@ export function pilotAiLedger(pool: Connector = getPool()): PilotAiLedger {
           }
           if (!history.settledAll) return { ok: false, code: "ai_accounting_pending" } as const;
           if (locked.count >= PILOT_AI_MAX_ATTEMPTS) return { ok: false, code: "ai_budget_reached" } as const;
+          const ownerReservations = history.reservationsByWorkspace.get(scope.workspaceId.toLowerCase()) ?? 0;
+          if (ownerReservations >= policy.ownerMaxReservations) {
+            return { ok: false, code: "ai_budget_reached" } as const;
+          }
           const sessionReservations = history.reservationsBySession.get(sessionId) ?? 0;
           if (sessionReservations >= policy.sessionMaxReservations) {
             return { ok: false, code: "ai_budget_reached" } as const;
@@ -825,4 +837,45 @@ export async function readPilotAiStatusFromOperatorViews(
   bucketKey: string,
 ): Promise<{ count: number; startingCount: number | null; nextSlot: number | null; blocked: boolean }> {
   return readPilotAiStatusFrom(pool, bucketKey, OPERATOR_VIEW_SOURCES);
+}
+
+/**
+ * Read-only control-plane input. Uses only the two restricted pilot_ops views.
+ * Callers receive private ledger evidence and must keep raw payloads private.
+ */
+export async function readPilotAiControlLedgerFromOperatorViews(
+  pool: Connector,
+  bucketKey: string,
+): Promise<{ count: number; events: StoredEvent[] }> {
+  if (!BUCKET_RE.test(bucketKey)) throw new Error("invalid_bucket");
+  let client: PoolClient | undefined;
+  let discard = false;
+  try {
+    client = await pool.connect();
+    await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+    await client.query("SET LOCAL statement_timeout = '5000ms'");
+    const bucket = await client.query<{ request_count: number }>(
+      "SELECT request_count FROM pilot_ops.pilot_ai_budget WHERE bucket_key = $1", [bucketKey],
+    );
+    if (bucket.rows.length !== 1) throw new Error("invalid_bucket");
+    const count = Number(bucket.rows[0].request_count);
+    if (!Number.isSafeInteger(count) || count < 0 || count > PILOT_AI_MAX_ATTEMPTS) throw new Error("invalid_history");
+    const digest = pilotAiBudgetDigest(bucketKey);
+    const events = await client.query<StoredEvent>(
+      `SELECT idempotency_key, event, payload, created_at
+       FROM pilot_ops.pilot_ai_ledger_events
+       WHERE idempotency_key LIKE $1
+       ORDER BY id`, [`pilot-ai:v1:${digest}:%`],
+    );
+    await client.query("COMMIT");
+    return { count, events: events.rows };
+  } catch (error) {
+    if (client) {
+      try { await client.query("ROLLBACK"); } catch { discard = true; }
+    }
+    if (error instanceof Error && error.message === "invalid_bucket") throw error;
+    throw new Error("pilot_control_ledger_unavailable");
+  } finally {
+    client?.release(discard);
+  }
 }

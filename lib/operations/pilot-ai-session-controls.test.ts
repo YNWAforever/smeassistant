@@ -55,6 +55,7 @@ describe("shell-free Vercel command execution", () => {
       SCANS_PAUSED: "true",
       STUDIO_PREVIEW_AI_SESSION_ID: "local-session",
       STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS: "1",
+      STUDIO_PREVIEW_AI_OWNER_MAX_RESERVATIONS: "6",
       VERCEL_TOKEN: "operator-auth",
       PATH: "test-path",
       NODE_ENV: "test",
@@ -176,7 +177,19 @@ describe("validated Vercel Preview session adapter", () => {
     expect(args.indexOf("--")).toBeLessThan(args.indexOf("node"));
     expect(args.join(" ")).toContain("STUDIO_PREVIEW_AI_SESSION_ID");
     expect(args.join(" ")).toContain("STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS");
-    expect(args.join(" ")).not.toContain("OPENCODE");
+    expect(args.join(" ")).toContain("primaryKeyPresent");
+    expect(args.join(" ")).not.toContain("console.log(process.env");
+  });
+
+  it("reads secret-free operator metadata for the control plane without exposing credential values", async () => {
+    const run: SessionCommandRunner = vi.fn(async () => ({
+      stdout: '__PILOT_AI_SESSION_CONTROLS__{"ai":"true","mail":"true","scans":"true","sessionId":"66666666-6666-4666-8666-666666666666","sessionMaxReservations":"3","budgetId":"pilot","model":"deepseek-v4.1-flash","baseUrl":"https://opencode.ai/inference/go/v1","keySlot":"standby","primaryKeyPresent":true,"standbyKeyPresent":true,"ownerMaxReservations":"6","workspaceIds":"11111111-1111-4111-8111-111111111111"}',
+      stderr: "",
+    }));
+    await expect(controlsWith(run).getBranchControls()).resolves.toMatchObject({
+      budgetId: "pilot", keySlot: "standby", primaryKeyPresent: true, standbyKeyPresent: true,
+      ownerMaxReservations: "6", model: "deepseek-v4.1-flash",
+    });
   });
 
   it("configures only a valid approved session ID and one-to-three reservation cap on the Preview branch", async () => {

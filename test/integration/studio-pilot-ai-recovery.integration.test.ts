@@ -71,7 +71,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI audited reconcili
     const ledger = pilotAiLedger(pool);
     const reserved = await ledger.reserve({
       policy: {
-        state: "active", bucketKey, budgetDigest: pilotAiBudgetDigest(bucketKey), allowedWorkspaceIds: [workspace],
+        state: "active", bucketKey, budgetDigest: pilotAiBudgetDigest(bucketKey), allowedWorkspaceIds: [workspace], ownerMaxReservations: 20,
         sessionId: randomUUID(), sessionMaxReservations: 3,
       },
       scope, attemptId,
@@ -195,7 +195,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI audited reconcili
     const secondScope = { ...scope, providerSessionId: randomUUID() };
     const secondReservation = await pilotAiLedger(pool).reserve({
       policy: {
-        state: "active", bucketKey: secondBucketKey, budgetDigest: pilotAiBudgetDigest(secondBucketKey), allowedWorkspaceIds: [workspace],
+        state: "active", bucketKey: secondBucketKey, budgetDigest: pilotAiBudgetDigest(secondBucketKey), allowedWorkspaceIds: [workspace], ownerMaxReservations: 20,
         sessionId: randomUUID(), sessionMaxReservations: 3,
       },
       scope: secondScope, attemptId: secondAttempt,

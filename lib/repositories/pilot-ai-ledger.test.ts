@@ -126,6 +126,8 @@ describe("pilot AI ledger history", () => {
     expect(history.reservationsBySession.get(approved)).toBe(2);
     expect(history.reservationsBySession.get(otherApproved)).toBe(1);
     expect(history.reservationsBySession.size).toBe(2);
+    expect(history.reservationsByWorkspace.get(workspace)).toBe(4);
+    expect(history.reservationsByWorkspace.size).toBe(1);
   });
 
   it("rejects malformed approved-session reservation metadata", () => {

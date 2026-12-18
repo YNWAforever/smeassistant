@@ -47,6 +47,7 @@ beforeEach(() => {
   vi.stubEnv("STUDIO_PREVIEW_AI_BUDGET_ID", "test-owner-pilot");
   vi.stubEnv("STUDIO_PREVIEW_AI_SESSION_ID", approvedSessionId);
   vi.stubEnv("STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS", "3");
+  vi.stubEnv("STUDIO_PREVIEW_AI_OWNER_MAX_RESERVATIONS", "6");
   vi.stubEnv("STUDIO_CAMPAIGN_WORKSPACE_IDS", workspaceId);
 });
 afterEach(() => {

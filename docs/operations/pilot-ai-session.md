@@ -69,6 +69,57 @@ The cap covers every turn, classifier, classifier retry, answer, measured empty-
 Store the standby API key as a sensitive `STUDIO_PREVIEW_OPENCODE_STANDBY_API_KEY` on Preview for `codex/studio-reliability-pilot` only. Use an authorized OpenCode Go API key for the pinned model. Confirm available allowance from the provider account without sending inference, then record the service identity and key slot in the private rehearsal approval.
 
 Leave `STUDIO_PREVIEW_OPENCODE_KEY_SLOT` unset or `primary` by default. Select `standby` on that same branch while AI is paused, before creating the deployment for a separately approved session. Switch back to `primary` while paused when finished with the standby. The saved deployment's configuration determines which API key it uses. An absent standby secret or invalid selection blocks dispatch. Each attempt uses one key, including after a provider error. The same ledger, unresolved-usage block and session cap apply to either selection.
+
+## Per-owner allowance and control-plane status
+
+Set `STUDIO_PREVIEW_AI_OWNER_MAX_RESERVATIONS` on Protected Preview for the same isolated branch as the budget. It is required whenever the pilot policy is active. The value must be an integer from 1 through 20. An absent or invalid value makes `resolvePilotAiPolicy` return `pilot_owner_allowance_invalid`, which blocks dispatch.
+
+The value is a pilot allowance for each workspace in `STUDIO_CAMPAIGN_WORKSPACE_IDS`, not a daily allowance. The reservation transaction enforces the global twenty-slot cap, the per-owner ceiling and the per-session one-to-three cap together under the budget-row lock. An owner counted from prior reservations of that workspace receives `ai_budget_reached` before any reservation is inserted or provider is contacted. A pending or unknown settlement continues to block all later reservations. The allowance is projected from the same authoritative ledger and is never stored as a second balance. A refused request creates no event and consumes no reservation.
+
+For a pilot where each owner may consume at most six reservations:
+
+```text
+STUDIO_PREVIEW_AI_OWNER_MAX_RESERVATIONS=6
+```
+
+The operator read-back also returns secret-free metadata: model, base URL, selected key-slot name, whether the selected credential is present, the owner allowance, and the approved workspace IDs. It never prints an API key value.
+
+### Read-only operator status
+
+Run the status command with the existing restricted reader connection. The command never changes Vercel controls or calls an LLM provider.
+
+```text
+pnpm ops:pilot-ai-control --status
+```
+
+To include one or more private session journals and recorded usable-result counts:
+
+```text
+pnpm ops:pilot-ai-control --status --journal <private-journal.json> --outcomes <private-outcomes.json>
+```
+
+`--outcomes` accepts a private file shaped as `{"version":1,"usableOutcomes":{"<workspace-uuid>":2}}`. That is an operator-attested study count. It is displayed separately from reservations and token settlements so generated drafts are never counted as business outcomes.
+
+The report includes:
+
+- Effective AI, mail and scans controls, session configuration, and the owner allowance.
+- Model, endpoint, key-slot name, presence of the selected credential, and provider health derived from the latest authoritative settlement. Health remains `unverified` until terminal usage evidence exists.
+- Global reservations used and remaining, plus each approved owner's reservations, allowance, remaining allowance, pending, reported, rejected and unknown settlements, missing attribution, and token totals.
+- Each supplied session journal from `prepared` through `active`, `restored`, or `restore_failed`, with its reservation count and settlement state.
+
+The command exits nonzero when critical alerts are present. Alerts include missing credentials, invalid allowance, unavailable or invalid ledger, unknown settlement, missing provider attribution, stale prepared or active journal, failed restoration, and an active session that still needs its restore command. A journal older than 25 minutes and not restored is reported as stale. A warning is informational and does not itself authorize any session.
+
+### Emergency pause and recovery
+
+`pnpm ops:pilot-ai-control --pause` writes only the branch Preview `AI_DRAFTS_PAUSED=true` value through the existing fail-closed adapter. It retries the write and bounded read-back, and reports the observed AI, mail and scans control state. It never unpauses and prints no secret. It is the emergency path that needs no application deployment.
+
+After an emergency pause, run the existing recovery for each affected private journal:
+
+```text
+pnpm ops:pilot-ai-session --restore <private-session.json>
+```
+
+Recovery restores and verifies all pauses, returns the alias to the approved source deployment, removes the session's temporary deployments, and records `restored` or `restore_failed`. It remains valid after the approval window has expired. Keep the Preview paused and inspect any failed recovery before creating another approval.
 ## Operator environment
 
 Use the already authenticated Vercel CLI in the linked project directory. No Vercel token or provider key is passed on the command line or printed.

@@ -217,6 +217,7 @@ const OPERATOR_CONTROL_NAMES = [
   "SCANS_PAUSED",
   "STUDIO_PREVIEW_AI_SESSION_ID",
   "STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS",
+  "STUDIO_PREVIEW_AI_OWNER_MAX_RESERVATIONS",
 ] as const;
 
 /** Do not let the operator's local guard masks override `vercel env run` read-back. */
@@ -351,12 +352,26 @@ function parseBranchControls(stdout: string): PilotAiSessionBranchControls {
     if (typeof raw !== "string") throw new Error("branch_controls_unavailable");
     return raw;
   };
+  const readBoolean = (key: string): boolean | undefined => {
+    const raw = record[key];
+    if (raw === null || raw === undefined) return undefined;
+    if (typeof raw !== "boolean") throw new Error("branch_controls_unavailable");
+    return raw;
+  };
   return {
     ai: read("ai"),
     mail: read("mail"),
     scans: read("scans"),
     sessionId: read("sessionId"),
     sessionMaxReservations: read("sessionMaxReservations"),
+    ...(read("budgetId") !== undefined ? { budgetId: read("budgetId") } : {}),
+    ...(read("model") !== undefined ? { model: read("model") } : {}),
+    ...(read("baseUrl") !== undefined ? { baseUrl: read("baseUrl") } : {}),
+    ...(read("keySlot") !== undefined ? { keySlot: read("keySlot") } : {}),
+    ...(readBoolean("primaryKeyPresent") !== undefined ? { primaryKeyPresent: readBoolean("primaryKeyPresent") } : {}),
+    ...(readBoolean("standbyKeyPresent") !== undefined ? { standbyKeyPresent: readBoolean("standbyKeyPresent") } : {}),
+    ...(read("ownerMaxReservations") !== undefined ? { ownerMaxReservations: read("ownerMaxReservations") } : {}),
+    ...(read("workspaceIds") !== undefined ? { workspaceIds: read("workspaceIds") } : {}),
   };
 }
 
@@ -517,7 +532,7 @@ export function createVercelSessionControls(options: VercelSessionControlsOption
     ...(options.log ? { log: options.log } : {}),
     ...(options.writeJournal ? { writeJournal: options.writeJournal } : {}),
     async getBranchControls() {
-      const script = `process.stdout.write(${JSON.stringify(CONTROL_MARKER)}+JSON.stringify({ai:process.env.AI_DRAFTS_PAUSED??null,mail:process.env.MAIL_PAUSED??null,scans:process.env.SCANS_PAUSED??null,sessionId:process.env.STUDIO_PREVIEW_AI_SESSION_ID??null,sessionMaxReservations:process.env.STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS??null}))`;
+      const script = `process.stdout.write(${JSON.stringify(CONTROL_MARKER)}+JSON.stringify({ai:process.env.AI_DRAFTS_PAUSED??null,mail:process.env.MAIL_PAUSED??null,scans:process.env.SCANS_PAUSED??null,sessionId:process.env.STUDIO_PREVIEW_AI_SESSION_ID??null,sessionMaxReservations:process.env.STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS??null,budgetId:process.env.STUDIO_PREVIEW_AI_BUDGET_ID??null,model:process.env.LLM_MODEL??null,baseUrl:process.env.LLM_BASE_URL??null,keySlot:process.env.STUDIO_PREVIEW_OPENCODE_KEY_SLOT??null,primaryKeyPresent:Object.prototype.hasOwnProperty.call(process.env,"OPENCODE_API_KEY"),standbyKeyPresent:Object.prototype.hasOwnProperty.call(process.env,"STUDIO_PREVIEW_OPENCODE_STANDBY_API_KEY"),ownerMaxReservations:process.env.STUDIO_PREVIEW_AI_OWNER_MAX_RESERVATIONS??null,workspaceIds:process.env.STUDIO_CAMPAIGN_WORKSPACE_IDS??null}))`;
       const result = await run([
         "env", "run", "--environment", "preview", "--git-branch", PILOT_AI_BRANCH,
         ...scope, ...globals,
