@@ -70,6 +70,7 @@ const briefingBody: StudioBriefing = {
   waitingVersions: [{ id: VERSION_ID, actionId: ACTION_ID, versionNo: 2, approvalState: "draft", createdAt: "2026-11-07T00:00:00Z" }],
   google: "active",
   brand: { revisionId: "rev-1", voice: "warm", approvedClaims: [], prohibitedTerms: [], languages: [], facts: [] },
+  confirmedOffer: null,
   usage: { period: "2026-11", approvedDeliveries: 0, allowance: 20 },
   evidenceCatalogue: [{ id: "ev:1", ref: evidenceRef }],
 };
