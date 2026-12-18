@@ -70,6 +70,7 @@ const briefingBody: StudioBriefing = {
   waitingVersions: [{ id: VERSION_ID, actionId: ACTION_ID, versionNo: 2, approvalState: "draft", createdAt: "2026-11-07T00:00:00Z" }],
   google: "active",
   brand: { revisionId: "rev-1", voice: "warm", approvedClaims: [], prohibitedTerms: [], languages: [], facts: [] },
+  confirmedOffer: null,
   usage: { period: "2026-11", approvedDeliveries: 0, allowance: 20 },
   evidenceCatalogue: [{ id: "ev:1", ref: evidenceRef }],
 };
@@ -487,6 +488,121 @@ describe("runStudioTurn", () => {
     expect(log.appends.at(-1)?.content).toBe("Hello owner");
   });
 
+  it("counts a classifier retry against the reservation cap and refuses the answer before provider dispatch", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const llm = makeLlm(log);
+    let remaining = 2;
+    const reserve = () => {
+      if (remaining <= 0) return false;
+      remaining -= 1;
+      return true;
+    };
+    let classifierProviderCalls = 0;
+    let answerProviderCalls = 0;
+    llm.classify = async () => {
+      if (!reserve()) return { ok: false, code: "ai_budget_reached", retryable: false };
+      classifierProviderCalls += 1;
+      if (classifierProviderCalls === 1) return { ok: false, code: "timeout", retryable: true };
+      return {
+        ok: true,
+        result: { text: jsonClassification({ intent: "answer" }), usage: { inputTokens: 20, outputTokens: 8 } },
+      };
+    };
+    llm.answer = async () => {
+      if (!reserve()) return { ok: false, code: "ai_budget_reached", retryable: false };
+      answerProviderCalls += 1;
+      return { ok: true, streamed: true, result: { text: "Should not be sent", usage: { inputTokens: 20, outputTokens: 8 } } };
+    };
+    const result = await runStudioTurn(baseInput(log, { llm }));
+    expect(classifierProviderCalls).toBe(2);
+    expect(answerProviderCalls).toBe(0);
+    expect(result).toMatchObject({ ok: false, code: "ai_budget_reached", persisted: true });
+    expect(log.appends.at(-1)?.parts.at(-1)).toMatchObject({ kind: "warning", code: "ai_budget_reached" });
+  });
+
+  it("stops before title and answer when classifier accounting is pending", async () => {
+    const log: CallLog = { events: [], appends: [], order: [], renames: [] };
+    const llm = makeLlm(log);
+    let calls = 0;
+    llm.classify = async () => {
+      calls += 1;
+      return { ok: false, code: "ai_accounting_pending", retryable: false, usagePending: true };
+    };
+    const result = await runStudioTurn(baseInput(log, { llm, db: makeStore(log) }));
+    expect(calls).toBe(1);
+    expect(log.order).not.toContain("llm:answer");
+    expect(log.renames).toEqual([]);
+    expect(result).toMatchObject({ ok: false, code: "ai_accounting_pending", persisted: true });
+    expect(log.appends.at(-1)?.parts.at(-1)).toMatchObject({
+      kind: "warning", code: "ai_accounting_pending", text: studioText("en").errors.ai_accounting_pending,
+    });
+  });
+
+  it("stores partial answer text with a non-retryable accounting-pending warning", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const llm = makeLlm(log);
+    llm.answer = async () => ({
+      ok: false as const, code: "ai_accounting_pending" as const, retryable: false, usagePending: true,
+      text: "Partial answer", usage: { inputTokens: 12, outputTokens: 3 },
+    });
+    const result = await runStudioTurn(baseInput(log, { llm }));
+    expect(result).toMatchObject({ ok: false, code: "ai_accounting_pending", persisted: true });
+    const assistant = log.appends.at(-1);
+    expect(assistant?.content).toContain("Partial answer");
+    expect(assistant?.parts.at(-1)).toMatchObject({
+      kind: "warning", code: "ai_accounting_pending", text: studioText("en").errors.ai_accounting_pending,
+    });
+  });
+
+  it.each([
+    ["allowance_exhausted", "ai_allowance_exhausted"],
+    ["rate_limited", "ai_rate_limited"],
+    ["configuration", "ai_configuration"],
+    ["provider_unavailable", "ai_unavailable"],
+  ] as const)("maps a durable %s provider failure to a specific localized owner notice", async (providerFailure, expectedCode) => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const llm = makeLlm(log);
+    llm.answer = async () => ({
+      ok: false as const, code: "ai_accounting_pending" as const, retryable: false, usagePending: true, providerFailure,
+    });
+    const result = await runStudioTurn(baseInput(log, { llm }));
+    expect(result).toMatchObject({ ok: false, code: expectedCode, persisted: true });
+    const assistant = log.appends.at(-1);
+    expect(assistant?.parts.at(-1)).toEqual({
+      kind: "warning", code: expectedCode, text: studioText("en").errors[expectedCode],
+    });
+    expect(assistant?.content).toContain(studioText("en").errors[expectedCode]);
+  });
+
+  it("maps a classifier provider category without starting the answer or losing the accounting block", async () => {
+    const log: CallLog = { events: [], appends: [], order: [], renames: [] };
+    const llm = makeLlm(log);
+    llm.classify = async () => ({
+      ok: false as const, code: "ai_accounting_pending" as const, retryable: false, usagePending: true,
+      providerFailure: "allowance_exhausted" as const,
+    });
+    const result = await runStudioTurn(baseInput(log, { llm }));
+    expect(log.order).not.toContain("llm:answer");
+    expect(result).toMatchObject({ ok: false, code: "ai_allowance_exhausted", persisted: true });
+    expect(log.appends.at(-1)?.parts.at(-1)).toEqual({
+      kind: "warning", code: "ai_allowance_exhausted", text: studioText("en").errors.ai_allowance_exhausted,
+    });
+  });
+
+  it("does not start an answer after a classifier timeout with pending usage", async () => {
+    const log: CallLog = { events: [], appends: [], order: [], renames: [] };
+    const llm = makeLlm(log);
+    let calls = 0;
+    llm.classify = async () => {
+      calls += 1;
+      return { ok: false, code: "timeout", retryable: false, usagePending: true };
+    };
+    const result = await runStudioTurn(baseInput(log, { llm, db: makeStore(log) }));
+    expect(calls).toBe(1);
+    expect(log.order).not.toContain("llm:answer");
+    expect(result).toMatchObject({ ok: false, code: "ai_unavailable", persisted: true });
+  });
+
   it.each([
     ["failure", "failure"],
     ["failure", "throw"],
@@ -500,7 +616,7 @@ describe("runStudioTurn", () => {
     llm.classify = async () => {
       const outcome = outcomes[calls++];
       if (outcome === "throw") throw new Error("classifier unavailable");
-      return { ok: false, code: "provider_unavailable" };
+      return { ok: false, code: "provider_unavailable", retryable: true };
     };
 
     const result = await runStudioTurn(baseInput(log, { llm }));
@@ -699,7 +815,7 @@ describe("Stop (server-side cancel)", () => {
     const store = makeStore(log, { listMessages: async () => { cancel.abort(); return []; } });
     let classified = false;
     const llm = makeLlm(log);
-    llm.classify = async () => { classified = true; return { ok: false, code: "timeout" }; };
+    llm.classify = async () => { classified = true; return { ok: false, code: "timeout", retryable: false }; };
     const result = await runStudioTurn(baseInput(log, { ...overrides, db: store, llm }));
     expect(result).toEqual({ ok: false, stopped: true, persisted: false });
     expect(log.appends).toHaveLength(0);
@@ -752,7 +868,7 @@ describe("Stop (server-side cancel)", () => {
     const { cancel, overrides } = cancellable();
     const llm = makeLlm(log);
     let attempts = 0;
-    llm.classify = async () => { attempts += 1; cancel.abort(); return { ok: false, code: "timeout" }; };
+    llm.classify = async () => { attempts += 1; cancel.abort(); return { ok: false, code: "timeout", retryable: false }; };
     const result = await runStudioTurn(baseInput(log, { ...overrides, llm }));
     expect(attempts).toBe(1);
     expect(log.order).not.toContain("llm:answer");

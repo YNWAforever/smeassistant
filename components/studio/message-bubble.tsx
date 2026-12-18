@@ -5,8 +5,10 @@ import Link from "next/link"
 import { ArrowRight, CircleAlert, Copy, Check, TriangleAlert } from "lucide-react"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 
+import { Button } from "@/components/ui/button"
 import type { PrototypeLocale } from "@/lib/copy"
 import { nextStepHref } from "@/lib/assistant/next-step"
+import { isRetryableStudioError } from "@/lib/studio/errors"
 import { stashNewTaskGoal } from "@/lib/workspace/new-task-handoff"
 import { studioMessageAuthor, studioText } from "@/lib/studio/copy"
 import type { StudioArtifactPart, StudioCitationPart, StudioEvidencePart, StudioMessage, StudioMessagePart, StudioNextStepPart, StudioTextPart } from "@/lib/studio/types"
@@ -81,6 +83,7 @@ export function StudioMessageBubble({
   message,
   campaign,
   canSaveVersions,
+  onRetryWarning,
   pending = false,
 }: {
   locale: PrototypeLocale
@@ -90,6 +93,7 @@ export function StudioMessageBubble({
   message: StudioMessage
   campaign?: { prompt: string; reply: ReactNode }
   canSaveVersions: boolean
+  onRetryWarning?: (code: string) => void
   pending?: boolean
 }) {
   const t = studioText(locale)
@@ -197,7 +201,14 @@ export function StudioMessageBubble({
             <p className="studio-warnings-label"><TriangleAlert aria-hidden="true" /> {t.message.warnings}</p>
             <ul>
               {warnings.map((warning, index) => (
-                <li key={`${warning.code}-${index}`}>{warning.text}</li>
+                <li key={`${warning.code}-${index}`}>
+                  <span>{warning.text}</span>
+                  {onRetryWarning && isRetryableStudioError(warning.code) && (
+                    <Button type="button" size="sm" variant="outline" onClick={() => onRetryWarning(warning.code)}>
+                      {t.message.retry}
+                    </Button>
+                  )}
+                </li>
               ))}
             </ul>
           </section>

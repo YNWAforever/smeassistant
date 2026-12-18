@@ -1,5 +1,6 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { existsSync, createWriteStream, mkdirSync } from "node:fs";
 import { Pool } from "pg";
 import { applyMigrations } from "../../scripts/neon/migrations";
@@ -9,14 +10,14 @@ import { startLlmServer } from "./llm-server";
 import { startIdentityServer } from "./identity-server";
 import { reserveLoopbackPort, type ReservedLoopbackPort } from "./reserved-port";
 export type FixtureCompletionFault = "binding" | "mapping" | "revoked" | "upstream" | "cancelled" | null;
-export interface AcceptanceEnvironment { app:string; api:string; mail:string; llm:string; db:string; expireLink(link:string):void; expireCode(email:string):Promise<void>; expireSessions(email:string):Promise<void>; selectGoogleAccount(email:string):Promise<void>; setFixtureFault(fault:FixtureCompletionFault):Promise<void>; holdCompletion():Promise<void>; releaseCompletion():Promise<void>; stop():Promise<void> }
+export interface AcceptanceEnvironment { app:string; api:string; mail:string; llm:string; db:string; expireLink(link:string):void; expireCode(email:string):Promise<void>; expireSessions(email:string):Promise<void>; selectGoogleAccount(email:string):Promise<void>; setFixtureFault(fault:FixtureCompletionFault):Promise<void>; holdCompletion():Promise<void>; releaseCompletion():Promise<void>; restartWithCampaignDisabled():Promise<void>; stop():Promise<void> }
 const owned=new Map<string,string>();
 export function sql(db:string,query:string):string {
  const database=owned.get(db);if(!database) throw new Error("Refusing SQL outside owned acceptance database");
  return execFileSync("docker",["exec","-i",db,"psql","-U","postgres","-d",database,"-v","ON_ERROR_STOP=1","-Atq"],{input:query,encoding:"utf8",stdio:["pipe","pipe","pipe"],timeout:30_000,windowsHide:true}).trim();
 }
 async function healthy(url:string,child?:ChildProcess) {
- for(let i=0;i<120;i++){if(child?.exitCode!=null) throw new Error("Acceptance Next process exited before readiness");try{if((await fetch(url,{signal:AbortSignal.timeout(1000)})).ok)return;}catch{}await new Promise(r=>setTimeout(r,500));}
+ for(let i=0;i<120;i++){if(child && (child.exitCode !== null || child.signalCode !== null)) throw new Error("Acceptance Next process exited before readiness");try{if((await fetch(url,{signal:AbortSignal.timeout(1000)})).ok)return;}catch{}await new Promise(r=>setTimeout(r,500));}
  throw new Error(`Acceptance service not healthy: ${new URL(url).origin}`);
 }
 export interface AcceptanceDatabaseGate {
@@ -31,13 +32,47 @@ export async function startEnvironment(requestedPort?:number, databaseGate?:Acce
  let appPortReservation:ReservedLoopbackPort|undefined;
  let llm:Awaited<ReturnType<typeof startLlmServer>>|undefined;
  let identity:Awaited<ReturnType<typeof startIdentityServer>>|undefined;
+  const stopNext = async () => {
+    const child = next;
+    if (!child?.pid) return;
+    const exited = () => child.exitCode !== null || child.signalCode !== null;
+    const waitForExit = (timeoutMs: number) => new Promise<void>(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        child.off("exit", finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      child.once("exit", finish);
+      if (exited()) finish();
+    });
+    if (!exited()) {
+      if (process.platform === "win32") {
+        try {
+          execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"],
+            { stdio: "ignore", windowsHide: true, timeout: 10_000 });
+        } catch {}
+      } else {
+        try { process.kill(-child.pid, "SIGTERM"); } catch { child.kill(); }
+      }
+      await waitForExit(5_000);
+    }
+    if (!exited() && process.platform !== "win32") {
+      try { process.kill(-child.pid, "SIGKILL"); } catch {}
+      await waitForExit(1_000);
+    }
+    if (!exited()) throw new Error("Acceptance cleanup could not confirm owned Next process exit");
+    next = undefined;
+  };
   const stop = async () => {
-    await appPortReservation?.release();
-    if (next && next.exitCode === null) { if (process.platform === "win32" && next.pid) { try { execFileSync("taskkill", ["/PID", String(next.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }); } catch {} } else if (next.pid) { try { process.kill(-next.pid, "SIGTERM"); } catch { next.kill(); } } await Promise.race([new Promise<void>((r) => next!.once("exit", () => r())), new Promise<void>((r) => setTimeout(r, 5000))]); if (next.exitCode === null && next.signalCode === null && next.pid) { if (process.platform !== "win32") { try { process.kill(-next.pid, "SIGKILL"); } catch {} } await Promise.race([new Promise<void>((r) => next!.once("exit", () => r())), new Promise<void>((r) => setTimeout(r, 1000))]); } }
-    await identity?.stop();
-    await llm?.stop();
-    if (fixture) { owned.delete(fixture.containerName); fixture.stop(); }
-    if (next && next.exitCode === null && next.signalCode === null) throw new Error("Acceptance cleanup could not confirm owned Next process exit");
+    try {
+      await appPortReservation?.release();
+      await stopNext();
+    } finally {
+      await identity?.stop();
+      await llm?.stop();
+      if (fixture) { owned.delete(fixture.containerName); fixture.stop(); }
+    }
   };
   try {
     // Hold the port while the database, Auth and LLM fixtures bind their own ports.
@@ -55,14 +90,30 @@ export async function startEnvironment(requestedPort?:number, databaseGate?:Acce
     const app=`http://localhost:${appPort}`,secret=randomBytes(32).toString("hex");
     identity=await startIdentityServer(app,secret);llm=await startLlmServer();
     mkdirSync("test-results",{recursive:true});
-    const output=databaseGate?.quiet ? null : createWriteStream("test-results/fixture-next.log",{flags:"a"});
-    await appPortReservation.release();
+    const appEnv = isolatedEnv({ app, api: identity.url, llm: llm.url, databaseUrl: runtime.href, identitySecret: secret });
     // Local shared dependency junctions are outside Turbopack's filesystem root.
     // Opt in explicitly for that checkout; CI keeps its default bundler.
-    next=spawn(process.execPath,["node_modules/next/dist/bin/next","dev",...(process.env.SME_TEST_WEBPACK==="1"?["--webpack"]:[]),"--hostname","127.0.0.1","--port",String(appPort)],{env:isolatedEnv({app,api:identity.url,llm:llm.url,databaseUrl:runtime.href,identitySecret:secret}),stdio:["ignore","pipe","pipe"],windowsHide:true,detached:process.platform!=="win32"});
-    if(output){next.stdout?.pipe(output);next.stderr?.pipe(output);next.once("exit",()=>output.end());}
-    else {next.stdout?.resume();next.stderr?.resume();}
-    await healthy(`${app}/en/owner/sign-in`,next);
+    const nextArgs = ["node_modules/next/dist/bin/next", "dev",
+      ...(process.env.SME_TEST_WEBPACK === "1" ? ["--webpack"] : []), "--hostname", "127.0.0.1", "--port", String(appPort)];
+    const startNext = async (env: NodeJS.ProcessEnv, port: ReservedLoopbackPort) => {
+      await port.release();
+      const child = spawn(process.execPath, nextArgs, {
+        env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32",
+      });
+      next = child;
+      if (databaseGate?.quiet) {
+        child.stdout?.resume();
+        child.stderr?.resume();
+      } else {
+        const output = createWriteStream("test-results/fixture-next.log", { flags: "a" });
+        child.stdout?.pipe(output, { end: false });
+        child.stderr?.pipe(output, { end: false });
+        child.once("close", () => output.end());
+      }
+      await once(child, "spawn");
+      await healthy(`${app}/en/owner/sign-in`, child);
+    };
+    await startNext(appEnv, appPortReservation);
     const control = async (path: string, body: object) => {
       const response = await fetch(`${identity!.url}${path}`, { method: "POST", headers: { authorization: `Bearer ${secret}`, "content-type": "application/json", "x-fixture-origin": app }, body: JSON.stringify(body) });
       if (!response.ok) throw new Error(`fixture_control_failed:${response.status}`);
@@ -73,6 +124,13 @@ export async function startEnvironment(requestedPort?:number, databaseGate?:Acce
       selectGoogleAccount: async (email: string) => control("/test/google-account", { email }),
       setFixtureFault: async (fault: FixtureCompletionFault) => control("/test/fault", { fault }),
       holdCompletion: async () => control("/test/completion-hold", {}),
-      releaseCompletion: async () => control("/test/completion-release", {}), stop };
+      releaseCompletion: async () => control("/test/completion-release", {}),
+      restartWithCampaignDisabled: async () => {
+        if (appEnv.STUDIO_CAMPAIGN_ENABLED !== "true") throw new Error("Acceptance campaign must start enabled");
+        await stopNext();
+        // Reclaim the same origin only after the owned server has stopped.
+        appPortReservation = await reserveLoopbackPort(appPort);
+        await startNext({ ...appEnv, STUDIO_CAMPAIGN_ENABLED: "false" }, appPortReservation);
+      }, stop };
   }catch(error){await stop();throw error;}
 }

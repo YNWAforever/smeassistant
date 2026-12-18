@@ -93,6 +93,24 @@ describe("provider attempt reservation", () => {
       attemptId: persistence.beginProviderAttempt.mock.calls[0][0].attemptId,
     }));
   });
+  it("holds an OpenCode campaign response with measured tokens but no request ID", async () => {
+    const persistence = {
+      beginProviderAttempt: vi.fn(async (_input: { attemptId: string }) => {}),
+      observeProviderAttempt: vi.fn(async () => {}),
+    };
+    const call = vi.fn(async (options: LLMOptions) => {
+      await options.onUsageObservation!({ state: "reported", usage: measured });
+      return { ok: true as const, result: { text: "Fixture copy", usage: measured } };
+    });
+    const outcome = await invokeProviderAttempt({ persistence, attribution, provider: "opencode",
+      model: "deepseek-v4.1-flash", options: { sessionId: attribution.runId }, call });
+    expect(outcome).toMatchObject({ ok: false, code: "provider_usage_pending", retryable: false, usagePending: true });
+    expect(persistence.observeProviderAttempt).toHaveBeenCalledWith(expect.objectContaining({
+      observation: { state: "unknown", usage: measured, reason: "missing_provider_request_id" },
+    }));
+    expect(call).toHaveBeenCalledOnce();
+  });
+
   it("makes no provider call when reservation cannot be committed", async () => {
     const call = vi.fn();
     await expect(invokeProviderAttempt({
@@ -121,6 +139,46 @@ describe("provider attempt reservation", () => {
     expect(call).toHaveBeenCalledTimes(1);
     expect(persistence.observeProviderAttempt).toHaveBeenCalledWith(expect.objectContaining({
       observation: { state: "unknown", reason: "network_error", usage: { inputTokens: null, outputTokens: null } },
+    }));
+  });
+  it("reuses the action attempt id for the pilot scope and records one observation", async () => {
+    const runId = "66666666-6666-4666-8666-666666666666";
+    const persistence = {
+      beginProviderAttempt: vi.fn(async (_input: { attemptId: string }) => {}),
+      observeProviderAttempt: vi.fn(async () => {}),
+    };
+    let observed: LLMOptions | undefined;
+    const call = vi.fn(async (options: LLMOptions) => {
+      observed = options;
+      await options.onUsageObservation!({ state: "reported", usage: measured, providerRequestId: "provider-1" });
+      return { ok: true as const, result: { text: "Reply", usage: measured } };
+    });
+    const pilotAi = {
+      workspaceId: "77777777-7777-4777-8777-777777777777",
+      actorId: "88888888-8888-4888-8888-888888888888",
+      purpose: "assistant_draft" as const,
+      conversationId: "99999999-9999-4999-8999-999999999999",
+      runId,
+      providerSessionId: runId,
+    };
+    await invokeProviderAttempt({
+      persistence, attribution: { ...attribution, runId }, model: "deepseek-v4.1-flash",
+      provider: "opencode", pilotAi, options: { sessionId: runId }, call,
+    });
+    const beginId = persistence.beginProviderAttempt.mock.calls[0][0].attemptId;
+    expect(observed?.pilotAi?.attemptId).toBe(beginId);
+    expect(persistence.observeProviderAttempt).toHaveBeenCalledTimes(1);
+  });
+  it("records a pilot admission refusal as a rejected zero action attempt", async () => {
+    const persistence = { beginProviderAttempt: vi.fn(async () => {}), observeProviderAttempt: vi.fn(async () => {}) };
+    const call = vi.fn(async () => ({ ok: false as const, code: "ai_accounting_pending" as const, retryable: false, usagePending: true }));
+    const outcome = await invokeProviderAttempt({
+      persistence, attribution, model: "deepseek-v4.1-flash", provider: "opencode",
+      options: { sessionId: attribution.runId }, call,
+    });
+    expect(outcome).toMatchObject({ ok: false, code: "ai_accounting_pending" });
+    expect(persistence.observeProviderAttempt).toHaveBeenCalledWith(expect.objectContaining({
+      observation: { state: "rejected", usage: { inputTokens: 0, outputTokens: 0 }, reason: "ai_accounting_pending" },
     }));
   });
 });

@@ -216,6 +216,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Studio real-session resili
         location: { id: locationId, name: "Fixture shop", slug: "fixture" }, latestScan: null, change: null,
         openActions: [], openActionCount: 0, waitingVersions: [], google: null,
         brand: { revisionId: null, voice: null, approvedClaims: [], prohibitedTerms: [], languages: [], facts: [] },
+        confirmedOffer: null,
         usage: { period: "2026-11", approvedDeliveries: 0, allowance: 20 }, evidenceCatalogue: [],
       },
       systemBriefing: "Synthetic fixture: no measured evidence.", contextSummary: { locationName: "Fixture shop", latestScan: null, openActions: [], waitingVersions: 0, google: "Unavailable", brandFactCount: 0, pendingInputs: 0 },

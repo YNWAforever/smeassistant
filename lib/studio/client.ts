@@ -759,7 +759,7 @@ export function conversationTitleFromMessage(text: string, limit = 80): string {
 
 /** `true` once the stream announced a conversation-level busy/archived/rate-limit refusal. */
 export function isRetryableStudioFailure(code: StudioClientFailureCode): boolean {
-  return code === "network" || code === "stream" || code === "unavailable" || code === "ai_unavailable" || code === "conversation_busy" || code === "rate_limited"
+  return code === "network" || code === "stream" || code === "unavailable" || code === "ai_unavailable" || code === "ai_rate_limited" || code === "conversation_busy" || code === "rate_limited"
 }
 
 export function isStudioConversationStatus(value: unknown): value is StudioConversationStatus {

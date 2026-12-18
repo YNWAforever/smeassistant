@@ -47,7 +47,7 @@ import { StudioEvidencePicker, restoreStudioEvidence } from "./evidence-picker"
 import { LegacyNotesBanner } from "./legacy-notes-banner"
 import { StudioMessageThread, type StudioThreadError } from "./message-thread"
 import { StudioShareDialog } from "./share-dialog"
-import { studioBlockedText, studioErrorText } from "./studio-errors"
+import { isStudioBlockedCode, studioBlockedText, studioErrorText, type StudioBlockedCode } from "./studio-errors"
 import { useCampaignConversation } from "./use-campaign-conversation"
 
 export type StudioViewProps = {
@@ -71,13 +71,15 @@ export type StudioViewProps = {
   campaignResume?: CampaignCommand
 }
 
-type AiBlocked = "ai_paused" | "ai_unavailable"
+type AiBlocked = StudioBlockedCode
 type Recovery = {
   conversationId: string
   afterSeq: number
   text: string
   savedUserId: string | null
   failureMessage?: string
+  /** Manual retry from history must not clear a separate unsent composer draft. */
+  preserveDraft?: boolean
   /**
    * The owner pressed Stop. `ended`: the server confirms no turn is running,
    * so the thread is final. `pending`: the turn was told to stop and is still
@@ -516,7 +518,7 @@ function StudioReader({
     const user = latest[index]
     if (user) {
       setRetryIntent({ ...recovery, kind: "recover", savedUserId: user.id })
-      setDraftText((current) => current === recovery.text ? "" : current, recovery.conversationId)
+      if (!recovery.preserveDraft) setDraftText((current) => current === recovery.text ? "" : current, recovery.conversationId)
     }
     if (user && latest[index + 1]?.role === "assistant") {
       setError(null)
@@ -589,7 +591,7 @@ function StudioReader({
     return true
   }
 
-  async function send(text: string) {
+  async function send(text: string, { preserveDraft = false }: { preserveDraft?: boolean } = {}) {
     const content = text.trim()
     if (!content || content.length > STUDIO_MESSAGE_MAX || submitDisabled) return
     setAiBlocked(null)
@@ -621,7 +623,7 @@ function StudioReader({
     setPending({ stage: "reading", text: "" })
     setStreaming(true)
     setSending(false)
-    setDraftText("", conversationId)
+    if (!preserveDraft) setDraftText("", conversationId)
     const clearedRevision = draftRevision.current
 
     const controller = new AbortController()
@@ -727,7 +729,7 @@ function StudioReader({
       setOptimisticUser(null)
       // Stop can reopen the composer before headers arrive. Even an edit
       // back to an empty message belongs to the owner, not this request.
-      if (draftRevision.current === clearedRevision) setDraftText(text, conversationId)
+      if (!preserveDraft && draftRevision.current === clearedRevision) setDraftText(text, conversationId)
       setRecovering(true)
       const status = await readStudioConversation(workspaceId, conversationId, { limit: 1 })
       if (operation !== operationRef.current) return
@@ -764,7 +766,7 @@ function StudioReader({
       return
     }
 
-    const providerRefused = result.code === "ai_paused" || result.code === "ai_unavailable"
+    const providerRefused = isStudioBlockedCode(result.code)
     if (savedUserId || result.code === "aborted" || result.code === "network" || result.code === "stream" || (result.status >= 500 && !providerRefused)) {
       setOptimisticUser(null)
       let stopped: StopState | undefined
@@ -777,15 +779,19 @@ function StudioReader({
           stopped = cancelled?.ok ? cancelled.data.status : "unconfirmed"
         }
       }
-      await reconcile({ conversationId, afterSeq: baseSeq, text: content, savedUserId, ...(stopped ? { stopped } : {}) }, operation)
+      await reconcile({
+        conversationId, afterSeq: baseSeq, text: content, savedUserId,
+        ...(preserveDraft ? { preserveDraft: true } : {}),
+        ...(stopped ? { stopped } : {}),
+      }, operation)
       return
     }
 
     // A definite pre-write refusal can be retried as a new submission.
     setOptimisticUser(null)
-    setDraftText(content, conversationId)
+    if (!preserveDraft) setDraftText(content, conversationId)
     setRetryIntent({ kind: "send" })
-    if (result.code === "ai_paused" || result.code === "ai_unavailable") setAiBlocked(result.code)
+    if (isStudioBlockedCode(result.code)) setAiBlocked(result.code)
     setError({ code: result.code, message: studioErrorText(t, result.code), retryable: isRetryableStudioFailure(result.code) })
   }
 
@@ -1187,6 +1193,7 @@ function StudioReader({
               onLoadEarlier={() => void loadEarlier()}
               error={error}
               onRetry={retry}
+              onRetryMessage={!readOnly && !readerDisabled ? (prompt) => void send(prompt, { preserveDraft: true }) : undefined}
               canSaveVersions={canSaveVersions}
               brief={campaign.tail || (brief && (
                 <StudioCampaignBrief

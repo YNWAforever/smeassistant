@@ -9,6 +9,7 @@ import type { StudioDeadline } from "@/lib/studio/deadline";
 import type { StudioTurnSession } from "@/lib/studio/turn-session";
 import { withinStudioBudget } from "@/lib/studio/request-lifetime";
 import { actionRunRepository } from "@/lib/repositories/artifacts";
+import type { PilotAiScope } from "@/lib/studio/pilot-ai";
 
 /**
  * Production adapters for the orchestrator's injected capabilities (design §6).
@@ -54,13 +55,28 @@ const ANSWER_OPTIONS = {
   timeoutMs: STUDIO_ANSWER_TIMEOUT_MS,
 } as const;
 
-export function studioTurnLlm(executionBudget?: ExecutionBudget): StudioTurnLlm {
+export interface StudioPilotAiTurn {
+  workspaceId: string;
+  actorId: string;
+  conversationId: string;
+  providerSessionId: string;
+}
+
+export function studioTurnLlm(executionBudget?: ExecutionBudget, pilotAi?: StudioPilotAiTurn): StudioTurnLlm {
   return {
-    classify: (messages: LLMChatMessage[]) => llmChatDetailed(messages, executionBudget ? { ...CLASSIFIER_OPTIONS, executionBudget } : CLASSIFIER_OPTIONS),
+    classify: (messages: LLMChatMessage[]) => llmChatDetailed(messages, {
+      ...CLASSIFIER_OPTIONS,
+      ...(executionBudget ? { executionBudget } : {}),
+      ...(pilotAi ? { pilotAi: { ...pilotAi, purpose: "studio_classify" } satisfies PilotAiScope } : {}),
+    }),
     // A non-streaming fallback returns `streamed: false`; the orchestrator still
     // emits the complete text as the final message, never as deltas.
     answer: (messages: LLMChatMessage[], onDelta?: (delta: string) => void) =>
-      llmChatStreamDetailed(messages, executionBudget ? { ...ANSWER_OPTIONS, executionBudget } : ANSWER_OPTIONS, onDelta ?? (() => {})),
+      llmChatStreamDetailed(messages, {
+        ...ANSWER_OPTIONS,
+        ...(executionBudget ? { executionBudget } : {}),
+        ...(pilotAi ? { pilotAi: { ...pilotAi, purpose: "studio_answer" } satisfies PilotAiScope } : {}),
+      }, onDelta ?? (() => {})),
   };
 }
 

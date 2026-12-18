@@ -16,6 +16,10 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # Docker's official ECR copy of the postgres:16 image verified against Docker Hub.
+  POSTGRES_FIXTURE_FALLBACK: public.ecr.aws/docker/library/postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+
 jobs:
   kinnso-acceptance:
     name: Kinnso enabled acceptance
@@ -35,7 +39,11 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
       - name: Prepare owned PostgreSQL fixture image
-        run: docker pull postgres:16
+        run: |
+          if ! docker pull postgres:16; then
+            docker pull "$POSTGRES_FIXTURE_FALLBACK"
+            docker tag "$POSTGRES_FIXTURE_FALLBACK" postgres:16
+          fi
       - name: Install Playwright browser
         run: pnpm exec playwright install --with-deps chromium
       - name: Required enabled Kinnso journey
@@ -106,7 +114,11 @@ jobs:
         run: pnpm test:no-self-service-claim
 
       - name: Prepare owned PostgreSQL fixture image
-        run: docker pull postgres:16
+        run: |
+          if ! docker pull postgres:16; then
+            docker pull "$POSTGRES_FIXTURE_FALLBACK"
+            docker tag "$POSTGRES_FIXTURE_FALLBACK" postgres:16
+          fi
 
       - name: Verify migrations
         run: pnpm db:verify

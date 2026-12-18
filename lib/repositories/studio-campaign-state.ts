@@ -116,7 +116,7 @@ export async function readCampaignStates(
             r.state='failed' AND r.error IN ('version_conflict','offer_changed','forbidden','conversation_unavailable') AS version_conflict,
             CASE WHEN c.status='active' AND wm.role IN ('owner','manager')
                  AND (c.created_by=$3 OR sm.role='editor') THEN r.input->'campaign' END AS editable_command,
-            r.input #>> '{provider_usage,status}' IN ('pending','unknown','partial') AS usage_pending,
+            (r.input #>> '{provider_usage,status}' IN ('pending','unknown','partial') OR r.error='ai_accounting_pending') AS usage_pending,
             a.action_state='completed' AS completed,
             EXISTS (SELECT 1 FROM action_runs unsettled
               WHERE unsettled.workspace_id=a.workspace_id AND unsettled.action_id=a.id
@@ -127,6 +127,7 @@ export async function readCampaignStates(
             CASE WHEN r.error='offer_conflict' AND r.output->>'offer_issue' IN
                       ('offer_price_mismatch','offer_dates_missing','offer_prohibited_term') THEN r.output->>'offer_issue'
                  WHEN r.error='offer_conflict' THEN 'offer_conflict'
+                 WHEN r.error='ai_accounting_pending' THEN NULL
                  -- Even old runs have a structured reason in their scoped audit event.
                  -- Do not expose the stored error string or the provider response.
                  WHEN r.state='failed' THEN (

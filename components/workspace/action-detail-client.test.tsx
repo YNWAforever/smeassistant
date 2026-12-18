@@ -404,6 +404,13 @@ describe("Studio campaign review", () => {
   }
   beforeEach(() => {
     vi.clearAllMocks();
+    write.mockReset();
+    write.mockImplementation(async (input, init) => {
+      if (init?.method === "HEAD" && String(input).startsWith("/api/studio/conversations?workspaceId=")) {
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected fetch ${String(input)} ${init?.method ?? "GET"}`);
+    });
     vi.stubGlobal("fetch", write);
     clientMocks.approveVersion.mockReset();
     clientMocks.exportVersion.mockReset();
@@ -414,14 +421,14 @@ describe("Studio campaign review", () => {
 
   function overlay() {
     return <><article id="studio-campaign-request" tabIndex={-1} />
-      <CampaignReview locale="en" workspaceSlug="shop" locationSlug="central" conversationId="chat"
+      <CampaignReview locale="en" workspaceSlug="shop" workspaceId="ws" userId="owner" locationSlug="central" conversationId="chat"
         requestId="request" review={campaign()} /></>;
   }
 
   it("counts the UAT lunch caption by Unicode code point in review and after editing", async () => {
     const body = "今日晏晝食咩好？😋平日限定午市套餐：自選主菜一款、餐湯及飲品各一份，HK$88。2026年12月14日至2027年1月12日。只限星期一至五午市堂食，每人限享一份，不可與其他優惠同時使用。歡迎親臨門市向店員查詢。🍽️#午市套餐#中西區#午餐";
     const data = campaign({ ...original, body });
-    renderLive(<CampaignReview locale="en" workspaceSlug="shop" locationSlug="central" conversationId="chat"
+    renderLive(<CampaignReview locale="en" workspaceSlug="shop" workspaceId="ws" userId="owner" locationSlug="central" conversationId="chat"
       requestId="request" review={data} />);
     expect(await screen.findByText("120 characters")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Edit text" }));
@@ -431,7 +438,7 @@ describe("Studio campaign review", () => {
 
   it("translates saved technical notes in review", async () => {
     const data = campaign({ ...original, agentNotes: ["No photo_alt_text was supplied, so no alt_text is included.", "Check opening days"] });
-    renderLive(<CampaignReview locale="en" workspaceSlug="shop" locationSlug="central" conversationId="chat"
+    renderLive(<CampaignReview locale="en" workspaceSlug="shop" workspaceId="ws" userId="owner" locationSlug="central" conversationId="chat"
       requestId="request" review={data} />);
     await screen.findByText("Check opening days");
     expect(screen.queryByText(/alt_text/)).toBeNull();
@@ -446,7 +453,7 @@ describe("Studio campaign review", () => {
     expect(card).toHaveAttribute("inert");
     const close = screen.getByRole("button", { name: "Close" });
     expect(close).toHaveFocus();
-    expect(screen.getByRole("link", { name: "Open task" })).toHaveAttribute("href",
+    expect(await screen.findByRole("link", { name: "Open task" })).toHaveAttribute("href",
       "/en/owner/shop/actions/act-1?location=central&chat=chat&from=studio&version=v2");
     fireEvent.click(await screen.findByRole("button", { name: "Edit text" }));
     fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "Keep this text" } });
@@ -688,7 +695,7 @@ describe("Studio campaign review", () => {
 
   it.each([["Copy", "Text copied."], ["Download text", "Download started."]] as const)(
     "keeps the %s receipt without a warning when a prior report retired the reminder", async (label, outcome) => {
-      renderLive(<CampaignReview locale="en" workspaceSlug="shop" locationSlug="central" conversationId="chat"
+      renderLive(<CampaignReview locale="en" workspaceSlug="shop" workspaceId="ws" userId="owner" locationSlug="central" conversationId="chat"
         requestId="request" review={campaign({ ...edit, approval_state: "approved" })} />);
       clientMocks.exportVersion.mockResolvedValueOnce({ ok: true, data: { counted: false, usage: { approved_deliveries: 2, allowance: 3 } } });
       clientMocks.recordCopyFollowUp.mockResolvedValueOnce({ ok: false, status: 409, error: "follow_up_changed" });
@@ -702,7 +709,7 @@ describe("Studio campaign review", () => {
 
   it.each([[503, "unavailable"], [409, "version_not_applicable"]] as const)(
     "keeps the exact task fallback after a failed reminder (%i %s) without repeating delivery", async (status, error) => {
-      renderLive(<CampaignReview locale="en" workspaceSlug="shop" locationSlug="central" conversationId="chat"
+      renderLive(<CampaignReview locale="en" workspaceSlug="shop" workspaceId="ws" userId="owner" locationSlug="central" conversationId="chat"
         requestId="request" review={campaign({ ...edit, approval_state: "approved" })} />);
       clientMocks.exportVersion.mockResolvedValueOnce({ ok: true, data: { counted: true, usage: { approved_deliveries: 4, allowance: 12 } } });
       clientMocks.recordCopyFollowUp.mockResolvedValueOnce({ ok: false, status, error });
