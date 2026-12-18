@@ -3,10 +3,18 @@ import { readFileSync } from "node:fs";
 import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
+  pilotAiLedger,
+  readPilotAiSessionBudgetFromOperatorViews,
   readPilotAiStatusFromOperatorViews,
   recordPilotAiBaseline,
 } from "../../lib/repositories/pilot-ai-ledger";
-import { pilotAiBudgetDigest, pilotAiBucketKey, pilotAiIdempotencyKey } from "../../lib/studio/pilot-ai";
+import {
+  pilotAiBudgetDigest,
+  pilotAiBucketKey,
+  pilotAiIdempotencyKey,
+  type PilotAiPolicy,
+  type PilotAiScope,
+} from "../../lib/studio/pilot-ai";
 import { applyMigrations } from "../../scripts/neon/migrations";
 import { startNeonDatabaseFixture, type NeonDatabaseFixture } from "./neon-database";
 
@@ -15,6 +23,10 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI operator read-onl
   let owner: Pool;
   let reader: Pool;
   let bucketKey: string;
+  let workspaceA: string;
+  let workspaceB: string;
+  let actor: string;
+  let conversation: string;
 
   beforeAll(async () => {
     fixture = await startNeonDatabaseFixture("test");
@@ -23,6 +35,22 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI operator read-onl
     await owner.query("CREATE ROLE pilot_session_reader LOGIN password 'fixture_reader' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS");
     await applyMigrations(owner);
     await owner.query(readFileSync(new URL("../../scripts/ops/pilot-ai-operator-views.sql", import.meta.url), "utf8"));
+    const workspaces = await owner.query<{ id: string }>(
+      `INSERT INTO workspaces(slug, market, timezone)
+       VALUES($1,'hk','Asia/Hong_Kong'),($2,'tw','Asia/Taipei')
+       RETURNING id`,
+      [randomUUID(), randomUUID()],
+    );
+    [workspaceA, workspaceB] = workspaces.rows.map(row => row.id);
+    const user = await owner.query<{ id: string }>(
+      "INSERT INTO app_users(email) VALUES($1) RETURNING id", [`${randomUUID()}@pilot-session.test`],
+    );
+    actor = user.rows[0].id;
+    const chat = await owner.query<{ id: string }>(
+      "INSERT INTO studio_conversations(workspace_id, created_by, title) VALUES($1,$2,'Pilot session') RETURNING id",
+      [workspaceA, actor],
+    );
+    conversation = chat.rows[0].id;
     const readerUrl = new URL(fixture.databaseUrl);
     readerUrl.username = "pilot_session_reader";
     readerUrl.password = "fixture_reader";
@@ -127,6 +155,43 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Pilot AI operator read-onl
     );
     expect(await readPilotAiStatusFromOperatorViews(reader, bucketKey)).toMatchObject({
       count: 7, startingCount: 7, nextSlot: null, blocked: true,
+    });
+  });
+
+  it("returns only the requested workspace's reservation count in the same restricted budget snapshot", async () => {
+    const ledger = pilotAiLedger(owner);
+    const policy: Extract<PilotAiPolicy, { state: "active" }> = {
+      state: "active",
+      bucketKey,
+      budgetDigest: pilotAiBudgetDigest(bucketKey),
+      allowedWorkspaceIds: [workspaceA, workspaceB],
+      ownerMaxReservations: 6,
+      sessionId: randomUUID(),
+      sessionMaxReservations: 3,
+    };
+    const scope = (workspaceId: string): PilotAiScope => ({
+      workspaceId, actorId: actor, purpose: "studio_answer", providerSessionId: randomUUID(),
+      ...(workspaceId === workspaceA ? { conversationId: conversation } : {}),
+    });
+    for (const workspaceId of [workspaceA, workspaceA, workspaceB]) {
+      const reserved = await ledger.reserve({ policy, scope: scope(workspaceId), attemptId: randomUUID() });
+      if (!reserved.ok) throw new Error("expected reservation");
+      expect(await ledger.settle({
+        reservation: reserved.reservation,
+        observation: {
+          attemptId: reserved.reservation.attemptId, state: "reported", inputTokens: 8, outputTokens: 3,
+          providerRequestId: `provider-${reserved.reservation.slot}`, reason: "ok",
+        },
+      })).toEqual({ ok: true });
+    }
+    await expect(readPilotAiSessionBudgetFromOperatorViews(reader, bucketKey, workspaceA)).resolves.toEqual({
+      count: 10, startingCount: 7, nextSlot: 11, blocked: false, ownerReservations: 2,
+    });
+    await expect(readPilotAiSessionBudgetFromOperatorViews(reader, bucketKey, workspaceB)).resolves.toEqual({
+      count: 10, startingCount: 7, nextSlot: 11, blocked: false, ownerReservations: 1,
+    });
+    await expect(readPilotAiSessionBudgetFromOperatorViews(reader, bucketKey, randomUUID())).resolves.toEqual({
+      count: 10, startingCount: 7, nextSlot: 11, blocked: false, ownerReservations: 0,
     });
   });
 });

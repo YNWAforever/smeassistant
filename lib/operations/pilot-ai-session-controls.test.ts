@@ -387,6 +387,15 @@ describe("validated Vercel Preview session adapter", () => {
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 
+  it("passes the approved workspace to the read-only budget reader without changing the snapshot", async () => {
+    const workspaceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const snapshot = { count: 9, nextSlot: 10, blocked: false, ownerReservations: 4 };
+    const readBudget = vi.fn(async () => snapshot);
+    const controls = controlsWith(async () => ({ stdout: "", stderr: "" }), { readBudget });
+    await expect(controls.getBudget("studio-preview-ai:test-pilot", workspaceId)).resolves.toEqual(snapshot);
+    expect(readBudget).toHaveBeenCalledExactlyOnceWith("studio-preview-ai:test-pilot", workspaceId);
+  });
+
   it("rejects malformed configuration and enables the atomic cap after Task 5", async () => {
     expect(() => createVercelSessionControls({
       teamId: "bad", projectId, run: async () => ({ stdout: "", stderr: "" }),

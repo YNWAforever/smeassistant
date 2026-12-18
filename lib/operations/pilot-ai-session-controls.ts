@@ -9,6 +9,7 @@ import {
   type PilotAiSessionBranchControls,
   type PilotAiDeployment,
   type PilotAiJournalDeployment,
+  type PilotAiSessionBudget,
   type PilotAiSessionControls,
 } from "./pilot-ai-session";
 import { PILOT_AI_BRANCH, PILOT_AI_MAX_SESSION_RESERVATIONS } from "@/lib/studio/pilot-ai";
@@ -34,7 +35,7 @@ export interface VercelSessionControlsOptions {
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
   pollMs?: number;
-  readBudget: (bucketKey: string) => Promise<{ count: number; nextSlot: number | null; blocked: boolean }>;
+  readBudget: (bucketKey: string, workspaceId: string) => Promise<PilotAiSessionBudget>;
   awaitOperatorTurn?: PilotAiSessionControls["awaitOperatorTurn"];
   log?: PilotAiSessionControls["log"];
   writeJournal?: PilotAiSessionControls["writeJournal"];

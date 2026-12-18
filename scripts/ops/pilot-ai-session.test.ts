@@ -74,7 +74,9 @@ class MemoryControls implements PilotAiSessionControls {
     commitSha, branch, projectId,
   }]]);
   aliasDeployment = "dpl_source";
-  budget = { count: 7, nextSlot: 8, blocked: false };
+  budget: { count: number; nextSlot: number | null; blocked: boolean; ownerReservations?: number } = {
+    count: 7, nextSlot: 8, blocked: false, ownerReservations: 0,
+  };
   protected = true;
   sessionId: string | undefined;
   sessionMaxReservations: string | undefined;
@@ -82,6 +84,7 @@ class MemoryControls implements PilotAiSessionControls {
   redeployCount = 0;
   turnCalled = false;
   removeFails = false;
+  ownerBudgetDriftOnActivation = false;
 
   now() { return new Date(this.nowValue); }
   async getBranchControls() {
@@ -91,6 +94,9 @@ class MemoryControls implements PilotAiSessionControls {
       scans: "true",
       sessionId: this.sessionId,
       sessionMaxReservations: this.sessionMaxReservations,
+      budgetId: approval.budgetId,
+      ownerMaxReservations: "6",
+      workspaceIds: approval.workspaceId,
     } satisfies PilotAiSessionBranchControls;
   }
   async setReservationSession(id: string, maxReservations: number) {
@@ -121,7 +127,12 @@ class MemoryControls implements PilotAiSessionControls {
     return { ...deployment };
   }
   async getAlias() { return { deploymentId: this.aliasDeployment }; }
-  async setAlias(_alias: string, id: string) { this.aliasDeployment = id; }
+  async setAlias(_alias: string, id: string) {
+    this.aliasDeployment = id;
+    if (id !== "dpl_source" && this.ownerBudgetDriftOnActivation && this.budget.ownerReservations !== undefined) {
+      this.budget.ownerReservations += 1;
+    }
+  }
   async probeProtected() { return this.protected; }
   async probeTemporaryRetired(deployment: { id: string }) { return !this.deployments.has(deployment.id); }
   async getBudget() { return { ...this.budget }; }
@@ -231,6 +242,84 @@ describe("pilot AI session operator command", () => {
     });
     expect(controls.paused).toBe(true);
     expect(lines.join("\n")).not.toContain("pilot_reader");
+  });
+
+  it("reports the workspace allowance in a read-only plan for a two-reservation approval", async () => {
+    const files = fixtureFiles();
+    const lines: string[] = [];
+    const controls = new MemoryControls();
+    controls.budget = { count: 9, nextSlot: 10, blocked: false, ownerReservations: 4 };
+    const code = await runPilotAiSessionCli(["--approval", writeApproval(files, {
+      ...approval, maxAdditionalReservations: 2,
+    })], {
+      env: envFor(files), log: line => lines.push(line), repositoryRoot: files.repository,
+      createControls: () => controls,
+    });
+    expect(code).toBe(0);
+    expect(JSON.parse(lines[0])).toMatchObject({
+      mode: "plan",
+      ok: true,
+      outcome: "dry_run",
+      ownerAllowanceBefore: { reservationsUsed: 4, allowance: 6, remaining: 2 },
+    });
+    expect(controls.paused).toBe(true);
+    expect(controls.turnCalled).toBe(false);
+  });
+
+  it("refuses an over-ceiling live approval without writing a journal, changing controls or invoking a turn", async () => {
+    const files = fixtureFiles();
+    const journalPath = path.join(files.privateDirectory, "session.json");
+    const lines: string[] = [];
+    const controls = new MemoryControls();
+    controls.budget = { count: 9, nextSlot: 10, blocked: false, ownerReservations: 4 };
+    const code = await runPilotAiSessionCli([
+      "--approval", writeApproval(files), "--journal", journalPath, "--apply",
+    ], {
+      env: envFor(files), log: line => lines.push(line), repositoryRoot: files.repository,
+      createControls: () => controls,
+    });
+    expect(code).toBe(1);
+    expect(JSON.parse(lines[0])).toMatchObject({
+      mode: "apply",
+      ok: false,
+      outcome: "blocked",
+      reason: "owner_allowance_insufficient",
+      restoreVerified: true,
+      ownerAllowanceBefore: { reservationsUsed: 4, allowance: 6, remaining: 2 },
+    });
+    expect(existsSync(journalPath)).toBe(false);
+    expect(controls.paused).toBe(true);
+    expect(controls.aliasDeployment).toBe("dpl_source");
+    expect(controls.deployments.has("dpl_temp1")).toBe(false);
+    expect(controls.turnCalled).toBe(false);
+    expect(lines.join("\n")).not.toContain(approval.workspaceId);
+  });
+
+  it("restores a simulated live session when owner usage drifts before activation", async () => {
+    const files = fixtureFiles();
+    const journalPath = path.join(files.privateDirectory, "session.json");
+    const lines: string[] = [];
+    const controls = new MemoryControls();
+    controls.ownerBudgetDriftOnActivation = true;
+    const code = await runPilotAiSessionCli([
+      "--approval", writeApproval(files), "--journal", journalPath, "--apply",
+    ], {
+      env: envFor(files), log: line => lines.push(line), repositoryRoot: files.repository,
+      createControls: () => controls,
+    });
+    expect(code).toBe(1);
+    expect(JSON.parse(lines[0])).toMatchObject({
+      mode: "apply",
+      ok: false,
+      outcome: "restored_after_failure",
+      reason: "activation_owner_allowance_changed",
+      restoreVerified: true,
+    });
+    expect(controls.paused).toBe(true);
+    expect(controls.aliasDeployment).toBe("dpl_source");
+    expect(controls.deployments.has("dpl_temp1")).toBe(false);
+    expect(controls.turnCalled).toBe(false);
+    expect(JSON.parse(readFileSync(journalPath, "utf8"))).toMatchObject({ status: "restored" });
   });
 
   it("keeps raw dependency errors and credentials out of operator output", async () => {

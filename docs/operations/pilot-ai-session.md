@@ -183,6 +183,23 @@ pnpm ops:pilot-ai-session --approval <approval.json>
 
 The output is one JSON result. `outcome: "dry_run"` means the exact candidate, alias, controls and ledger passed. `atomicReservationCapAvailable: true` confirms the application enforces the per-session cap in the reservation transaction.
 
+The preflight also reads the global budget and the approved workspace's prior reservations together from the restricted `pilot_ops` views in one read-only snapshot. It refuses missing, malformed or mismatched owner policy metadata, a workspace outside `STUDIO_CAMPAIGN_WORKSPACE_IDS`, unavailable owner usage, and any approval whose `maxAdditionalReservations` exceeds either the global or workspace allowance. The workspace is checked against the deployed cohort rather than inferred from the approval file.
+
+For example, with an owner ceiling of six and four prior reservations for that workspace, the largest safe approval is two:
+
+```json
+{
+  "outcome": "dry_run",
+  "ownerAllowanceBefore": { "reservationsUsed": 4, "allowance": 6, "remaining": 2 }
+}
+```
+
+The approval's `maxAdditionalReservations` is already capped at three by schema validation. The remaining allowance may be smaller, so the preflight never raises that cap. An insufficient workspace allowance returns `owner_allowance_insufficient`, a workspace outside the deployed cohort returns `workspace_not_allowed`, malformed or mismatched deployment policy returns `owner_configuration_invalid`, and unavailable owner usage returns `owner_budget_unavailable`. These checks happen before a journal is written, a pause flag changes, a deployment is created or a turn is available.
+
+Before activation, the runner rechecks the owner ceiling, workspace cohort and budget binding against the refreshed branch controls. It also compares the refreshed owner reservation count with the preflight value. A change returns `activation_owner_policy_changed` or `activation_owner_allowance_changed` and follows the normal restoration path: pause AI, restore the source alias and retire the temporary deployment without calling the turn. The atomic reservation transaction remains the final authority if a change occurs after activation.
+
+The limits and restoration behavior are verified with local simulated adapters and a disposable PostgreSQL fixture, without provider inference. A simulated recovery does not replace the separate approval required for any live owner rehearsal.
+
 ## Live session
 
 Choose a private journal path outside Git. Use a new path for each approved session. The parent directory may be created, and the journal is written atomically with owner-only permissions where the platform supports them. On Windows, restrict access to the containing directory with an ACL.

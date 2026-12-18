@@ -77,6 +77,12 @@ export type PilotAiSessionReason =
   | "precondition_alias_mismatch"
   | "budget_blocked"
   | "budget_insufficient"
+  | "owner_configuration_invalid"
+  | "workspace_not_allowed"
+  | "owner_budget_unavailable"
+  | "owner_allowance_insufficient"
+  | "activation_owner_policy_changed"
+  | "activation_owner_allowance_changed"
   | "session_cap_unavailable"
   | "session_configuration_failed"
   | "unpaused_state_invalid"
@@ -113,10 +119,23 @@ export interface PilotAiSessionControls {
   setAlias(alias: string, deploymentId: string): Promise<void>;
   probeProtected(alias: string): Promise<boolean>;
   probeTemporaryRetired(deployment: PilotAiJournalDeployment): Promise<boolean>;
-  getBudget(bucketKey: string): Promise<{ count: number; nextSlot: number | null; blocked: boolean }>;
+  getBudget(bucketKey: string, workspaceId: string): Promise<PilotAiSessionBudget>;
   removeDeployment(id: string): Promise<void>;
   awaitOperatorTurn(input: { alias: string; deadline: Date }): Promise<"completed" | "deadline" | "interrupted">;
   writeJournal?(journal: PilotAiSessionJournal): Promise<void>;
+}
+
+export interface PilotAiSessionBudget {
+  count: number;
+  nextSlot: number | null;
+  blocked: boolean;
+  ownerReservations?: number;
+}
+
+export interface PilotAiSessionOwnerAllowance {
+  reservationsUsed: number;
+  allowance: number;
+  remaining: number;
 }
 
 export interface PilotAiSessionBranchControls {
@@ -147,7 +166,8 @@ export interface PilotAiSessionResult {
   restoreVerified: boolean;
   temporaryDeploymentsRemoved: string[];
   atomicReservationCapAvailable: boolean;
-  budgetBefore?: { count: number; nextSlot: number | null; blocked: boolean };
+  budgetBefore?: PilotAiSessionBudget;
+  ownerAllowanceBefore?: PilotAiSessionOwnerAllowance;
   reservationsRemainingBefore?: number;
 }
 
@@ -402,6 +422,42 @@ function matchesApprovedSessionControls(
     && controls.scans === "true"
     && controls.sessionId === sessionId
     && controls.sessionMaxReservations === String(maxReservations);
+}
+
+interface PilotAiOwnerPolicy {
+  budgetId: string;
+  maxReservations: number;
+  workspaceIds: readonly string[];
+}
+
+function resolveOwnerPolicy(
+  controls: PilotAiSessionBranchControls,
+  approval: PilotAiSessionApproval,
+): PilotAiOwnerPolicy | null {
+  const rawMaximum = (controls.ownerMaxReservations ?? "").trim();
+  const maxReservations = Number(rawMaximum);
+  if (!/^[1-9]\d?$/.test(rawMaximum) || !Number.isSafeInteger(maxReservations)
+      || maxReservations < 1 || maxReservations > PILOT_AI_MAX_ATTEMPTS
+      || controls.budgetId !== approval.budgetId) {
+    return null;
+  }
+  const rawWorkspaces = controls.workspaceIds;
+  if (!rawWorkspaces) return null;
+  const workspaceIds = rawWorkspaces.split(",").map(value => value.trim().toLowerCase());
+  if (!workspaceIds.length || workspaceIds.some(value => !UUID_RE.test(value))) return null;
+  return { budgetId: approval.budgetId, maxReservations, workspaceIds: [...new Set(workspaceIds)] };
+}
+
+function sameOwnerPolicy(
+  policy: PilotAiOwnerPolicy,
+  controls: PilotAiSessionBranchControls,
+  approval: PilotAiSessionApproval,
+): boolean {
+  const current = resolveOwnerPolicy(controls, approval);
+  return !!current && current.budgetId === policy.budgetId
+    && current.maxReservations === policy.maxReservations
+    && current.workspaceIds.length === policy.workspaceIds.length
+    && current.workspaceIds.every(workspaceId => policy.workspaceIds.includes(workspaceId));
 }
 
 async function tryTwice<T>(run: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false }> {
@@ -731,6 +787,7 @@ export async function runPilotAiSession(
   let touched = false;
   let sessionDeploymentId: string | undefined;
   let budgetBefore: PilotAiSessionResult["budgetBefore"];
+  let ownerAllowanceBefore: PilotAiSessionResult["ownerAllowanceBefore"];
   let receivedTurnResult = false;
   let primaryFailure: PilotAiSessionReason | null = null;
   let phase: PilotAiSessionReason = "unexpected_error";
@@ -768,6 +825,9 @@ export async function runPilotAiSession(
     phase = "precondition_controls_invalid";
     const controls = await deps.getBranchControls();
     if (!isPausedControls(controls)) stop("precondition_controls_invalid");
+    const ownerPolicy = resolveOwnerPolicy(controls, approval);
+    if (!ownerPolicy) stop("owner_configuration_invalid");
+    if (!ownerPolicy.workspaceIds.includes(approval.workspaceId.toLowerCase())) stop("workspace_not_allowed");
     phase = "precondition_deployment_invalid";
     const source = await deps.getDeployment(approval.sourceDeploymentId);
     if (source.id !== approval.sourceDeploymentId || !isReadyDeployment(source, approval)) stop(phase);
@@ -777,21 +837,36 @@ export async function runPilotAiSession(
     const currentAlias = await deps.getAlias(approval.alias);
     if (currentAlias.deploymentId !== source.id) stop(phase);
     phase = "budget_blocked";
-    const budget = await deps.getBudget(bucketKey);
+    const budget = await deps.getBudget(bucketKey, approval.workspaceId);
     budgetBefore = budget;
     if (budget.blocked || !Number.isSafeInteger(budget.count) || budget.count < 0
         || budget.nextSlot === null || budget.nextSlot !== budget.count + 1) stop("budget_blocked");
     const reservationsRemaining = PILOT_AI_MAX_ATTEMPTS - budget.count;
     if (reservationsRemaining < approval.maxAdditionalReservations) stop("budget_insufficient");
+    if (typeof budget.ownerReservations !== "number"
+        || !Number.isSafeInteger(budget.ownerReservations)
+        || budget.ownerReservations < 0 || budget.ownerReservations > PILOT_AI_MAX_ATTEMPTS) {
+      stop("owner_budget_unavailable");
+    }
+    ownerAllowanceBefore = {
+      reservationsUsed: budget.ownerReservations,
+      allowance: ownerPolicy.maxReservations,
+      remaining: Math.max(0, ownerPolicy.maxReservations - budget.ownerReservations),
+    };
+    if (ownerAllowanceBefore.remaining < approval.maxAdditionalReservations) {
+      stop("owner_allowance_insufficient");
+    }
     if (!apply) {
       report(deps, {
         event: "session_dry_run_ready", operatorCode: approval.operatorCode, alias: approval.alias,
         sourceDeploymentId: source.id, budgetCount: budget.count, remaining: reservationsRemaining,
+        ownerAllowance: ownerAllowanceBefore,
         maxAdditionalReservations: approval.maxAdditionalReservations, turnDeadline: turnDeadline.toISOString(),
         atomicReservationCapAvailable: capAvailable,
       });
       return {
-        ...baseResult, ok: true, outcome: "dry_run", budgetBefore, reservationsRemainingBefore: reservationsRemaining,
+        ...baseResult, ok: true, outcome: "dry_run", budgetBefore, ownerAllowanceBefore,
+        reservationsRemainingBefore: reservationsRemaining,
       };
     }
 
@@ -852,17 +927,24 @@ export async function runPilotAiSession(
     if (!matchesApprovedSessionControls(activeControls, sessionId, approval.maxAdditionalReservations)) {
       stop("activation_controls_changed");
     }
+    if (!sameOwnerPolicy(ownerPolicy, activeControls, approval)) stop("activation_owner_policy_changed");
     if (deps.now().getTime() >= turnDeadline.getTime()) stop("window_elapsed_during_activation");
     phase = "activation_budget_changed";
-    const activeBudget = await deps.getBudget(bucketKey);
+    const activeBudget = await deps.getBudget(bucketKey, approval.workspaceId);
     if (activeBudget.blocked || activeBudget.count !== budget.count || activeBudget.nextSlot !== budget.nextSlot) {
       stop("activation_budget_changed");
+    }
+    if (typeof activeBudget.ownerReservations !== "number"
+        || !Number.isSafeInteger(activeBudget.ownerReservations)
+        || activeBudget.ownerReservations !== budget.ownerReservations) {
+      stop("activation_owner_allowance_changed");
     }
     if (deps.now().getTime() >= turnDeadline.getTime()) stop("window_elapsed_during_activation");
     report(deps, {
       event: "session_active", operatorCode: approval.operatorCode, alias: approval.alias,
       deploymentId: ready.id, workspaceId: approval.workspaceId, locationSlug: approval.locationSlug,
-      budgetCount: budget.count, remaining: reservationsRemaining, maxAdditionalReservations: approval.maxAdditionalReservations,
+      budgetCount: budget.count, remaining: reservationsRemaining, ownerAllowance: ownerAllowanceBefore,
+      maxAdditionalReservations: approval.maxAdditionalReservations,
       turnDeadline: turnDeadline.toISOString(), sessionId,
     });
     phase = "operator_or_provider_failure";
@@ -878,7 +960,11 @@ export async function runPilotAiSession(
 
   if (!touched) {
     if (primaryFailure) {
-      return { ...baseResult, ok: false, outcome: "blocked", reason: primaryFailure, ...(budgetBefore ? { budgetBefore } : {}) };
+      return {
+        ...baseResult, ok: false, outcome: "blocked", reason: primaryFailure,
+        ...(budgetBefore ? { budgetBefore } : {}),
+        ...(ownerAllowanceBefore ? { ownerAllowanceBefore } : {}),
+      };
     }
     return { ...baseResult, ok: false, outcome: "blocked", reason: "unexpected_error" };
   }
@@ -905,6 +991,7 @@ export async function runPilotAiSession(
     temporaryDeploymentsRemoved: restored.removed,
     ...(sessionDeploymentId ? { sessionDeploymentId } : {}),
     ...(budgetBefore ? { budgetBefore } : {}),
+    ...(ownerAllowanceBefore ? { ownerAllowanceBefore } : {}),
   };
   if (!restored.restoreVerified) {
     return { ...baseResult, ...restoredFields, ok: false, outcome: "restore_failed", reason: "restore_failed" };

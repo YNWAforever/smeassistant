@@ -66,10 +66,13 @@ class FakeControls implements PilotAiSessionControls {
   supportsAtomicReservationCap = true;
   controls: PilotAiSessionBranchControls = {
     ai: "true", mail: "true", scans: "true", sessionId: undefined, sessionMaxReservations: undefined,
+    budgetId: approval.budgetId, ownerMaxReservations: "6", workspaceIds: approval.workspaceId,
   };
   deployments = new Map<string, PilotAiDeployment>([[source.id, { ...source }]]);
   aliasDeployment = source.id;
-  budget: { count: number; nextSlot: number | null; blocked: boolean } = { count: 7, nextSlot: 8, blocked: false };
+  budget: { count: number; nextSlot: number | null; blocked: boolean; ownerReservations?: number } = {
+    count: 7, nextSlot: 8, blocked: false, ownerReservations: 0,
+  };
   protected = true;
   nowValue = NOW;
   turn: "completed" | "deadline" | "interrupted" | "throw" = "completed";
@@ -82,7 +85,8 @@ class FakeControls implements PilotAiSessionControls {
   advanceAfterActivateAlias?: string;
   fail: Partial<Record<
     "controls" | "sessionConfigure" | "unpause" | "redeploy" | "wait" | "activateAlias" | "turn" | "repause" | "rollbackAlias"
-    | "remove" | "journalPrepared" | "journalActive" | "list" | "retireProbe" | "budgetActivation" | "mailActivation",
+    | "remove" | "journalPrepared" | "journalActive" | "list" | "retireProbe" | "budgetActivation" | "mailActivation"
+    | "ownerCeilingActivation" | "ownerBudgetActivation",
     boolean
   >> = {};
   sessionConfigured?: { sessionId: string; maxReservations: number };
@@ -150,6 +154,12 @@ class FakeControls implements PilotAiSessionControls {
       this.nowValue = this.advanceAfterActivateAlias;
     }
     if (deploymentId !== source.id && this.fail.budgetActivation) this.budget.count += 1;
+    if (deploymentId !== source.id && this.fail.ownerBudgetActivation) {
+      this.budget.ownerReservations = (this.budget.ownerReservations ?? 0) + 1;
+    }
+    if (deploymentId !== source.id && this.fail.ownerCeilingActivation) {
+      this.controls.ownerMaxReservations = "2";
+    }
     if (deploymentId !== source.id && this.fail.mailActivation) this.controls.mail = "";
   }
   async probeProtected() { this.calls.push("probe-protected"); return this.protected; }
@@ -266,6 +276,125 @@ describe("validated pilot AI operator session", () => {
     expect(fake.controls.ai).toBe("true");
     expect(fake.aliasDeployment).toBe(source.id);
     expect(fake.journals).toEqual([]);
+  });
+
+  it("reports the requested workspace's remaining allowance in a read-only plan", async () => {
+    const fake = new FakeControls();
+    fake.budget = { count: 9, nextSlot: 10, blocked: false, ownerReservations: 4 };
+    const result = await runPilotAiSession(
+      { ...approval, maxAdditionalReservations: 2 }, fake, { apply: false },
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      outcome: "dry_run",
+      ownerAllowanceBefore: { reservationsUsed: 4, allowance: 6, remaining: 2 },
+    });
+    expect(fake.events.at(-1)).toMatchObject({
+      event: "session_dry_run_ready",
+      ownerAllowance: { reservationsUsed: 4, allowance: 6, remaining: 2 },
+    });
+    expect(fake.calls.some(call => call.startsWith("set:") || call.startsWith("redeploy:")
+      || call.startsWith("alias:set:") || call === "turn")).toBe(false);
+  });
+
+  it("allows a session that exactly exhausts the workspace's remaining pilot allowance", async () => {
+    const fake = new FakeControls();
+    fake.budget = { count: 9, nextSlot: 10, blocked: false, ownerReservations: 3 };
+    await expect(runPilotAiSession(approval, fake, { apply: false })).resolves.toMatchObject({
+      ok: true,
+      outcome: "dry_run",
+      ownerAllowanceBefore: { reservationsUsed: 3, allowance: 6, remaining: 3 },
+    });
+  });
+
+  it("refuses a request larger than the workspace's remaining allowance before any write", async () => {
+    const fake = new FakeControls();
+    fake.budget = { count: 9, nextSlot: 10, blocked: false, ownerReservations: 4 };
+    const result = await runPilotAiSession(approval, fake, { apply: true, sessionId: SESSION_ID });
+    expect(result).toMatchObject({
+      ok: false,
+      outcome: "blocked",
+      reason: "owner_allowance_insufficient",
+      restoreVerified: true,
+      ownerAllowanceBefore: { reservationsUsed: 4, allowance: 6, remaining: 2 },
+    });
+    expect(fake.calls).not.toContain("turn");
+    expect(fake.calls.some(call => call.startsWith("set:") || call.startsWith("redeploy:")
+      || call.startsWith("alias:set:") || call.startsWith("remove:"))).toBe(false);
+    expect(fake.journals).toEqual([]);
+  });
+
+  it.each([
+    ["missing owner ceiling", (fake: FakeControls) => { fake.controls.ownerMaxReservations = undefined; }],
+    ["zero owner ceiling", (fake: FakeControls) => { fake.controls.ownerMaxReservations = "0"; }],
+    ["non-numeric owner ceiling", (fake: FakeControls) => { fake.controls.ownerMaxReservations = "six"; }],
+    ["owner ceiling above the global cap", (fake: FakeControls) => { fake.controls.ownerMaxReservations = "21"; }],
+    ["missing workspace cohort", (fake: FakeControls) => { fake.controls.workspaceIds = undefined; }],
+    ["malformed workspace cohort", (fake: FakeControls) => { fake.controls.workspaceIds = "not-a-workspace"; }],
+    ["missing operating budget", (fake: FakeControls) => { fake.controls.budgetId = undefined; }],
+    ["different operating budget", (fake: FakeControls) => { fake.controls.budgetId = "another-budget"; }],
+  ] as const)("blocks when branch metadata has a %s", async (_name, mutate) => {
+    const fake = new FakeControls();
+    mutate(fake);
+    const result = await runPilotAiSession(approval, fake, { apply: true, sessionId: SESSION_ID });
+    expect(result).toMatchObject({
+      ok: false, outcome: "blocked", reason: "owner_configuration_invalid", restoreVerified: true,
+    });
+    expect(fake.calls.some(call => call.startsWith("set:") || call.startsWith("redeploy:")
+      || call.startsWith("alias:set:") || call === "turn")).toBe(false);
+  });
+
+  it("refuses a workspace outside the deployed pilot cohort even when the global budget is available", async () => {
+    const fake = new FakeControls();
+    fake.controls.workspaceIds = "99999999-9999-4999-8999-999999999999";
+    const result = await runPilotAiSession(approval, fake, { apply: true, sessionId: SESSION_ID });
+    expect(result).toMatchObject({
+      ok: false, outcome: "blocked", reason: "workspace_not_allowed", restoreVerified: true,
+    });
+    expect(fake.calls.some(call => call.startsWith("set:") || call.startsWith("redeploy:")
+      || call.startsWith("alias:set:") || call === "turn")).toBe(false);
+  });
+
+  it.each([
+    ["missing owner usage", undefined],
+    ["fractional owner usage", 1.5],
+    ["negative owner usage", -1],
+    ["non-numeric owner usage", Number.NaN],
+  ])("fails closed when the ledger returns %s", async (_name, ownerReservations) => {
+    const fake = new FakeControls();
+    fake.budget = { count: 9, nextSlot: 10, blocked: false, ownerReservations };
+    const result = await runPilotAiSession(approval, fake, { apply: true, sessionId: SESSION_ID });
+    expect(result).toMatchObject({
+      ok: false, outcome: "blocked", reason: "owner_budget_unavailable", restoreVerified: true,
+    });
+    expect(fake.calls.some(call => call.startsWith("set:") || call.startsWith("redeploy:")
+      || call.startsWith("alias:set:") || call === "turn")).toBe(false);
+  });
+
+  it("restores without a turn when the workspace's recorded usage changes during activation", async () => {
+    const fake = new FakeControls();
+    fake.fail.ownerBudgetActivation = true;
+    const result = await runPilotAiSession(approval, fake, { apply: true, sessionId: SESSION_ID });
+    expect(result).toMatchObject({
+      ok: false, outcome: "restored_after_failure", reason: "activation_owner_allowance_changed", restoreVerified: true,
+    });
+    expect(fake.calls).not.toContain("turn");
+    expect(fake.controls.ai).toBe("true");
+    expect(fake.aliasDeployment).toBe(source.id);
+    expect(fake.deployments.has("dpl_temp1")).toBe(false);
+  });
+
+  it("restores without a turn when the deployed owner policy changes during activation", async () => {
+    const fake = new FakeControls();
+    fake.fail.ownerCeilingActivation = true;
+    const result = await runPilotAiSession(approval, fake, { apply: true, sessionId: SESSION_ID });
+    expect(result).toMatchObject({
+      ok: false, outcome: "restored_after_failure", reason: "activation_owner_policy_changed", restoreVerified: true,
+    });
+    expect(fake.calls).not.toContain("turn");
+    expect(fake.controls.ai).toBe("true");
+    expect(fake.aliasDeployment).toBe(source.id);
+    expect(fake.deployments.has("dpl_temp1")).toBe(false);
   });
 
   it("fails closed on live apply until the atomic session reservation cap exists", async () => {

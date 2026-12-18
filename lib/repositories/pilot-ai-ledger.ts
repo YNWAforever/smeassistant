@@ -501,7 +501,14 @@ async function readPilotAiStatusFrom(
   pool: Connector,
   bucketKey: string,
   sources: PilotAiLedgerSources,
-): Promise<{ count: number; startingCount: number | null; nextSlot: number | null; blocked: boolean }> {
+  workspaceId?: string,
+): Promise<{
+  count: number;
+  startingCount: number | null;
+  nextSlot: number | null;
+  blocked: boolean;
+  ownerReservations?: number;
+}> {
   let client: PoolClient | undefined;
   let discard = false;
   try {
@@ -515,12 +522,18 @@ async function readPilotAiStatusFrom(
     );
     if (bucket.rows.length !== 1) {
       await client.query("ROLLBACK");
-      return { count: 0, startingCount: null, nextSlot: null, blocked: true };
+      return {
+        count: 0, startingCount: null, nextSlot: null, blocked: true,
+        ...(workspaceId ? { ownerReservations: 0 } : {}),
+      };
     }
     const count = Number(bucket.rows[0].request_count);
     if (!Number.isSafeInteger(count) || count < 0) {
       await client.query("ROLLBACK");
-      return { count: 0, startingCount: null, nextSlot: null, blocked: true };
+      return {
+        count: 0, startingCount: null, nextSlot: null, blocked: true,
+        ...(workspaceId ? { ownerReservations: 0 } : {}),
+      };
     }
     const digest = pilotAiBudgetDigest(bucketKey);
     const history = await readHistory(client, digest, count, sources);
@@ -530,12 +543,18 @@ async function readPilotAiStatusFrom(
       startingCount: history.baseline?.startingCount ?? null,
       nextSlot: history.nextSlot,
       blocked: history.invalid || history.hold || !history.settledAll || count >= PILOT_AI_MAX_ATTEMPTS,
+      ...(workspaceId
+        ? { ownerReservations: history.reservationsByWorkspace.get(workspaceId) ?? 0 }
+        : {}),
     };
   } catch {
     if (client) {
       try { await client.query("ROLLBACK"); } catch { discard = true; }
     }
-    return { count: 0, startingCount: null, nextSlot: null, blocked: true };
+    return {
+      count: 0, startingCount: null, nextSlot: null, blocked: true,
+      ...(workspaceId ? { ownerReservations: 0 } : {}),
+    };
   } finally {
     client?.release(discard);
   }
@@ -837,6 +856,29 @@ export async function readPilotAiStatusFromOperatorViews(
   bucketKey: string,
 ): Promise<{ count: number; startingCount: number | null; nextSlot: number | null; blocked: boolean }> {
   return readPilotAiStatusFrom(pool, bucketKey, OPERATOR_VIEW_SOURCES);
+}
+
+/**
+ * Read the global budget and one workspace's prior reservations in the same
+ * restricted snapshot. Only the requested count is returned; no other owner
+ * identifiers cross this interface.
+ */
+export async function readPilotAiSessionBudgetFromOperatorViews(
+  pool: Connector,
+  bucketKey: string,
+  workspaceId: string,
+): Promise<{
+  count: number;
+  startingCount: number | null;
+  nextSlot: number | null;
+  blocked: boolean;
+  ownerReservations: number;
+}> {
+  if (!BUCKET_RE.test(bucketKey) || !UUID_RE.test(workspaceId)) throw new Error("invalid_operator_budget_request");
+  const snapshot = await readPilotAiStatusFrom(
+    pool, bucketKey, OPERATOR_VIEW_SOURCES, workspaceId.toLowerCase(),
+  );
+  return { ...snapshot, ownerReservations: snapshot.ownerReservations ?? 0 };
 }
 
 /**
