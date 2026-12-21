@@ -864,12 +864,36 @@ describe("Studio promotion entry", () => {
     expect(screen.queryByDisplayValue("Bring back lunch")).toBeNull()
     selectChat(conversationA)
     await screen.findByText("Refreshed details")
+    expect(screen.getByText("Price")).toBeInTheDocument()
+    expect(screen.getByText("HK$88")).toBeInTheDocument()
+    expect(screen.getByText("Valid")).toBeInTheDocument()
+    expect(screen.getByText("What the offer includes")).toBeInTheDocument()
+    expect(screen.getByText("Terms")).toBeInTheDocument()
+    expect(screen.queryByText("Rice and tea")).toBeNull()
     expect(screen.getByLabelText(/What should this promotion achieve/)).toHaveValue("Bring back lunch")
     expect(screen.getByRole("radio", { name: /Google Business/ })).toBeChecked()
     expect(button("Prepare draft")).toBeEnabled()
     expect(composer()).not.toHaveFocus()
     expect(fetchMock.mock.calls.filter(([url]) => url.includes("/campaign-inputs?"))).toHaveLength(1)
     expect(fetchMock.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(2)
+  })
+
+  it("reloads confirmed facts when a higher-revision campaign input returns from Offers", () => {
+    const refreshed = {
+      ...campaignInputs,
+      offers: [{ ...campaignInputs.offers[0], revision: 3, details: "Refreshed details" }],
+    }
+    const view = render(<StudioView {...baseProps({ campaignInputs })} />)
+    expect(screen.getByText("Rice and tea")).toBeInTheDocument()
+    view.rerender(<StudioView {...baseProps({ campaignInputs: refreshed })} />)
+    expect(screen.getByText("Refreshed details")).toBeInTheDocument()
+    expect(screen.queryByText("Rice and tea")).toBeNull()
+    expect(screen.getByText("Price")).toBeInTheDocument()
+    expect(screen.getByText("HK$88")).toBeInTheDocument()
+    expect(screen.getByText("Valid")).toBeInTheDocument()
+    expect(screen.getByText("What the offer includes")).toBeInTheDocument()
+    expect(screen.getByText("Terms")).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Edit this offer" })).toBeInTheDocument()
   })
 
   it.each(["authorized", "offline", "revoked"] as const)("a pilot 404 for a cancelled preview rechecks chat access (%s)", async outcome => {
