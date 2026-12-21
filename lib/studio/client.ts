@@ -471,7 +471,8 @@ export async function readStudioCampaignInputs(
   if (!Array.isArray(inputs.offers) || !["ready", "no_offers", "unavailable"].includes(inputs.status) ||
       !["ready", "paused", "unconfigured"].includes(inputs.aiStatus) ||
       !inputs.offers.every(offer => campaignId(offer?.id) && Number.isSafeInteger(offer.revision) &&
-        typeof offer.title === "string" && typeof offer.validFrom === "string" && typeof offer.validUntil === "string")) {
+        typeof offer.title === "string" && typeof offer.validFrom === "string" && typeof offer.validUntil === "string" &&
+        typeof offer.canEdit === "boolean")) {
     return { ok: false, status: 200, code: "unavailable", error: "invalid_response" }
   }
   return { ok: true, data: inputs }

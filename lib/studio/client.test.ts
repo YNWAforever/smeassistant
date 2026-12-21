@@ -75,6 +75,16 @@ describe("campaign lookups", () => {
       expect(await readStudioCampaignInputs(expected, signal)).toMatchObject({ ok: false })
     }
   })
+  it("rejects a campaign offer that does not say whether it can be edited", async () => {
+    const expected = { workspaceId: "ws", conversationId: conversation.id, locationId: null, userId: "me", locale: "en" as const, locationSlug: "all" }
+    const offer = {
+      id: "cccccccc-1111-4111-8111-111111111111", title: "Lunch", details: "Rice and tea", terms: "Dine in",
+      price: "HK$88", revision: 2, validFrom: "2026-12-01", validUntil: "2026-12-20",
+    }
+    const inputs = { locationSlug: "all", status: "ready", aiStatus: "ready", offers: [offer], offerCount: 1, otherScopes: false, voice: "warm" }
+    stubFetch(() => jsonResponse({ ...expected, inputs }))
+    expect(await readStudioCampaignInputs(expected)).toEqual({ ok: false, status: 200, code: "unavailable", error: "invalid_response" })
+  })
   const requestId = "44444444-4444-4444-8444-444444444444"
   const part = { kind: "campaign", requestId, actionId: "aaaaaaaa-1111-4111-8111-111111111111", runId: "aaaa1111-2222-4222-8222-222222222222" }
   it("recognizes the persisted marker and rejects malformed ids", () => {

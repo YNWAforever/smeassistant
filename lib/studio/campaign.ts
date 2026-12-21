@@ -2,7 +2,7 @@ import "server-only";
 import type { Membership } from "@/lib/auth";
 import type { PrototypeLocale } from "@/lib/copy";
 import { formatOfferPrice, marketCurrency } from "@/lib/workspace/offer-format";
-import { canUseOffer, type Offer } from "@/lib/workspace/offers";
+import { canManageOffer, canUseOffer, type Offer } from "@/lib/workspace/offers";
 import { canAccessStudioLocation, type ActiveScope } from "./active-scope";
 import type { CampaignCommand } from "./types";
 
@@ -15,6 +15,7 @@ export interface CampaignSource {
 
 export type StudioCampaignOffer = Pick<Offer, "id" | "title" | "details" | "terms" | "validFrom" | "validUntil" | "revision"> & {
   price: string | null;
+  canEdit: boolean;
 };
 
 export interface StudioCampaignInputs {
@@ -47,6 +48,7 @@ export function selectCampaignOffers(source: CampaignSource, rows: Offer[]) {
     id: row.id, title: row.title, details: row.details, terms: row.terms,
     revision: row.revision, validFrom: row.validFrom, validUntil: row.validUntil,
     price: formatOfferPrice(row.priceAmount, row.currency, locale),
+    canEdit: canManageOffer(membership, row.locationId),
   }));
   return { offers, offerCount: here.length, otherScopes: eligible.length > here.length };
 }
