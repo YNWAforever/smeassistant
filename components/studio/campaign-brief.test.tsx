@@ -13,7 +13,7 @@ const slot: DraftSlot = {
 }
 const offer = {
   id: "set", title: "Lunch set", details: "Rice and tea", terms: "Weekdays only", price: null,
-  validFrom: "2026-12-01", validUntil: "2026-12-20", revision: 3,
+  validFrom: "2026-12-01", validUntil: "2026-12-20", revision: 3, canEdit: true,
 }
 const campaign: StudioCampaignInputs = {
   status: "ready", aiStatus: "ready", voice: "warm", locationSlug: "central",
@@ -30,19 +30,54 @@ function brief(overrides: Partial<StudioCampaignBriefProps> = {}) {
 const prepare = () => screen.getByRole("button", { name: "Prepare draft" })
 const goal = () => screen.getByLabelText(/What should this promotion achieve/)
 
-it("no price stays absent and confirmed facts stay read-only", () => {
+it("shows labeled confirmed facts and the existing no-price text", () => {
   render(brief())
   expect(screen.getByText("Central")).toBeInTheDocument()
   expect(screen.getByText("Lunch set")).toBeInTheDocument()
+  expect(screen.getByText("Price")).toBeInTheDocument()
+  expect(screen.getByText("No fixed price")).toBeInTheDocument()
+  expect(screen.getByText("Valid")).toBeInTheDocument()
+  expect(screen.getByText("What the offer includes")).toBeInTheDocument()
+  expect(screen.getByText("Terms")).toBeInTheDocument()
   expect(screen.getByText("Rice and tea")).toBeInTheDocument()
   expect(screen.getByText("Weekdays only")).toBeInTheDocument()
   expect(screen.getByText(/1 Dec 2026.*20 Dec 2026/)).toBeInTheDocument()
-  expect(screen.queryByText(/HK\$|NT\$|price|\bLINE\b|WhatsApp/i)).toBeNull()
+  expect(screen.queryByText(/HK\$|NT\$|\bLINE\b|WhatsApp/i)).toBeNull()
   expect(screen.queryByRole("combobox")).toBeNull()
   expect(screen.getByText(/Warm/)).toBeInTheDocument()
   expect(screen.getByText(/first.*approved version/i)).toBeInTheDocument()
   expect(screen.getByText(/task review panel/i)).toBeInTheDocument()
   expect(screen.queryByRole("button", { name: "Switch location" })).toBeNull()
+})
+
+it("shows Not recorded for empty details and terms, and hides edit when the offer is not editable", () => {
+  render(brief({ campaign: { ...campaign, offers: [{ ...offer, details: "", terms: "", canEdit: false }] } }))
+  expect(screen.getAllByText("Not recorded")).toHaveLength(2)
+  expect(screen.queryByRole("link", { name: "Edit this offer" })).toBeNull()
+})
+
+it("links an editable offer to the existing Offers form and keeps the Studio return", () => {
+  render(brief())
+  expect(screen.getByRole("link", { name: "Edit this offer" })).toHaveAttribute(
+    "href",
+    "/en/owner/cafe/actions/new?mode=offer&editOffer=set&fromStudio=1&location=central",
+  )
+})
+
+it("uses the Hong Kong and Taiwan missing-fact and edit labels", () => {
+  const hk = render(brief({
+    slot: { ...slot, locale: "zh-HK" },
+    campaign: { ...campaign, offers: [{ ...offer, details: "", terms: "", canEdit: true }] },
+  }))
+  expect(screen.getAllByText("未記錄")).toHaveLength(2)
+  expect(screen.getByRole("link", { name: "修改此優惠" })).toBeInTheDocument()
+  hk.unmount()
+  render(brief({
+    slot: { ...slot, locale: "zh-TW" },
+    campaign: { ...campaign, offers: [{ ...offer, details: "", terms: "", canEdit: true }] },
+  }))
+  expect(screen.getAllByText("未記錄")).toHaveLength(2)
+  expect(screen.getByRole("link", { name: "編輯這項優惠" })).toBeInTheDocument()
 })
 
 it("missing voice is requested once and only an explicit offer, voice and channel can be prepared", () => {

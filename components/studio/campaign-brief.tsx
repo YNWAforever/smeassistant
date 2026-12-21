@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { studioCampaignCopy } from "@/lib/copy-studio-campaign"
+import { copy } from "@/lib/copy"
 import type { StudioCampaignInputs, StudioCampaignOffer } from "@/lib/studio/campaign"
 import { formatStudioCopy } from "@/lib/studio/copy"
 import type { CampaignBrief, CampaignCommand } from "@/lib/studio/types"
@@ -55,6 +56,7 @@ export function StudioCampaignBrief({
   const { session, draft } = useStudioDraft(slot)
   const { locale } = slot
   const t = studioCampaignCopy[locale]
+  const offerCopy = copy[locale].workspace.offers
   const { offers, locationSlug, status } = campaign
   const aiStatus = blocked ?? campaign.aiStatus
   const actions = `/${locale}/owner/${workspaceSlug}/actions`
@@ -135,11 +137,34 @@ export function StudioCampaignBrief({
               <>
                 <div className="studio-campaign-row">
                   {(offers.length === 1 || resume) && <strong dir="auto">{offer.title}</strong>}
-                  {offer.price && <strong>{offer.price}</strong>}
                 </div>
-                <p>{formatOfferDate(offer.validFrom, locale)} – {formatOfferDate(offer.validUntil, locale)}</p>
-                {offer.details && <p dir="auto">{offer.details}</p>}
-                {offer.terms && <p dir="auto">{offer.terms}</p>}
+                <dl className="studio-campaign-fact-list">
+                  <div>
+                    <dt>{offerCopy.meta.price}</dt>
+                    <dd>{offer.price ?? offerCopy.meta.noPrice}</dd>
+                  </div>
+                  <div>
+                    <dt>{offerCopy.meta.valid}</dt>
+                    <dd>{formatOfferDate(offer.validFrom, locale)} – {formatOfferDate(offer.validUntil, locale)}</dd>
+                  </div>
+                  <div>
+                    <dt>{offerCopy.fields.details}</dt>
+                    <dd dir="auto">{offer.details.trim() ? offer.details : t.factsNotRecorded}</dd>
+                  </div>
+                  <div>
+                    <dt>{offerCopy.meta.terms}</dt>
+                    <dd dir="auto">{offer.terms.trim() ? offer.terms : t.factsNotRecorded}</dd>
+                  </div>
+                </dl>
+                {offer.canEdit && (
+                  <Link prefetch={false} href={withLocation(
+                    `${actions}/new?mode=offer&editOffer=${encodeURIComponent(offer.id)}&fromStudio=1${
+                      slot.conversationId && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(slot.conversationId)
+                        ? `&chat=${encodeURIComponent(slot.conversationId)}` : ""
+                    }`,
+                    locationSlug,
+                  )}>{t.editOffer}</Link>
+                )}
               </>
             )}
           </div>

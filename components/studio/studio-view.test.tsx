@@ -226,7 +226,7 @@ describe("Studio promotion entry", () => {
   const campaignInputs: StudioCampaignInputs = {
     status: "ready", aiStatus: "ready", locationSlug: "all", voice: "warm", otherScopes: true, offerCount: 1,
     offers: [{ id: "cccccccc-1111-4111-8111-111111111111", title: "Lunch", price: "HK$88", details: "Rice and tea", terms: "Dine in",
-      revision: 2, validFrom: "2026-12-01", validUntil: "2026-12-20" }],
+      revision: 2, validFrom: "2026-12-01", validUntil: "2026-12-20", canEdit: true }],
   }
 
   it.each([
