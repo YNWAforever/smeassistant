@@ -1,6 +1,7 @@
 "use client"
 
-import { useRouter } from "next/navigation"
+import Link from "next/link"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { useState } from "react"
 import { AlertTriangle, BadgeCheck, LoaderCircle, Plus, Save, ShieldAlert, Tag, WandSparkles } from "lucide-react"
 import { toast } from "sonner"
@@ -14,6 +15,7 @@ import { Label } from "@/components/ui/label"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
 import { copy, type PrototypeLocale } from "@/lib/copy"
+import { studioCampaignCopy } from "@/lib/copy-studio-campaign"
 import type { WorkspaceRole } from "@/lib/workspace/authorize-workspace"
 import { archiveOffer, confirmOffer, createOffer, getUsage, updateOffer, type ClientResult } from "@/lib/workspace/client"
 import { formatOfferDate, formatOfferPrice, isOfferStaleCode, marketCurrency } from "@/lib/workspace/offer-format"
@@ -42,6 +44,8 @@ export interface OffersViewProps {
   workspaceSlug?: string
   /** The location chosen with ?location=; a new offer starts there when the caller may manage it. */
   selectedLocationId?: string | null
+  initialEditOfferId?: string | null
+  studioReturnHref?: string | null
 }
 
 const WORKSPACE = "workspace"
@@ -82,9 +86,11 @@ function initialForm(offer: Offer | null, firstKey: string): FormState {
   }
 }
 
-export function OffersView({ locale, workspaceId, market, role, canManage, canUse, offers, locations, assets, workspaceSlug, selectedLocationId = null }: OffersViewProps) {
+export function OffersView({ locale, workspaceId, market, role, canManage, canUse, offers, locations, assets, workspaceSlug, selectedLocationId = null, initialEditOfferId = null, studioReturnHref = null }: OffersViewProps) {
   const text = copy[locale].workspace.offers
   const router = useRouter()
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
   const currency = marketCurrency(market)
   const locationName = (id: string | null) => (id === null ? text.scope.all : locations.find((l) => l.id === id)?.name ?? text.scope.all)
   const keyOf = (offer: Offer) => offer.locationId ?? WORKSPACE
@@ -93,7 +99,19 @@ export function OffersView({ locale, workspaceId, market, role, canManage, canUs
 
   // Only the id is kept: the offer itself is read from the `offers` prop on every render, so after a
   // router.refresh() the form saves against the refreshed revision while its typed fields stay put.
-  const [editor, setEditor] = useState<{ id: string | null } | null>(null)
+  const initialEditor = initialEditOfferId
+    ? offers.find((offer) => offer.id === initialEditOfferId && canManage[offer.locationId ?? WORKSPACE] === true && offer.status !== "archived")
+    : undefined
+  const [editor, setEditor] = useState<{ id: string | null } | null>(initialEditor ? { id: initialEditor.id } : null)
+
+  function clearEditIntent() {
+    setEditor(null)
+    const params = new URLSearchParams(searchParams.toString())
+    if (!params.has("editOffer")) return
+    params.delete("editOffer")
+    const query = params.toString()
+    router.replace(query ? `${pathname}?${query}` : pathname)
+  }
   const editingOffer = editor?.id ? offers.find((candidate) => candidate.id === editor.id) ?? null : null
   const [confirming, setConfirming] = useState<string | null>(null)
   const [archiving, setArchiving] = useState<string | null>(null)
@@ -158,6 +176,9 @@ export function OffersView({ locale, workspaceId, market, role, canManage, canUs
       {role === "viewer" && (
         <div className="permission-banner"><ShieldAlert /><div><strong>{text.viewer.title}</strong><span>{text.viewer.body}</span></div></div>
       )}
+      {studioReturnHref && (
+        <p><Link prefetch={false} href={studioReturnHref}>{studioCampaignCopy[locale].backToStudio}</Link></p>
+      )}
 
       {editor && (editor.id === null || editingOffer) && (
         <OfferForm
@@ -170,8 +191,8 @@ export function OffersView({ locale, workspaceId, market, role, canManage, canUs
           locations={locations}
           assets={assets}
           selectedLocationId={selectedLocationId}
-          onClose={() => setEditor(null)}
-          onSaved={() => { setEditor(null); router.refresh() }}
+          onClose={clearEditIntent}
+          onSaved={() => { clearEditIntent(); router.refresh() }}
           onReload={() => router.refresh()}
         />
       )}
