@@ -105,18 +105,49 @@ it("never offers refinement against superseded work or a read-only reference", (
   expect(screen.queryByRole("button")).toBeNull()
 })
 
+it.each([
+  ["en", /usage and any charges are still unconfirmed/i, /paused until usage is verified/i, "Check status", "Open task"],
+  ["zh-HK", /未能確認 AI 用量同有冇收費/, /等用量確認後先可以再起稿/, "查看進度", "開啟任務"],
+  ["zh-TW", /無法確認 AI 用量及是否產生費用/, /等用量確認後才能再次起草/, "查看進度", "開啟任務"],
+] as const)("explains unresolved usage and links to the saved base version in %s", (locale, charges, blocked, check, task) => {
+  render(<StudioCampaignCard {...props} locale={locale} state={{ ...work, status: "failed", usagePending: true,
+    command: { ...command, baseVersionId: version.versionId }, retryable: true, inputHint: "campaign_too_long" }} />)
+  expect(screen.getByRole("status")).toHaveTextContent(charges)
+  expect(screen.getByRole("status")).toHaveTextContent(blocked)
+  expect(screen.getAllByRole("button")).toEqual([screen.getByRole("button", { name: check })])
+  expect(screen.getByRole("link", { name: task })).toHaveAttribute("href",
+    `/${locale}/owner/shop/actions/task?version=original&location=central`)
+})
+
+it("opens the task without a version when none is identified and hides the link for a read-only reference", () => {
+  const state = { ...work, status: "failed", usagePending: true, canGenerate: false } as const
+  const view = render(card(state))
+  expect(screen.getByRole("link", { name: "Open task" })).toHaveAttribute("href", "/en/owner/shop/actions/task?location=central")
+  view.rerender(card({ ...state, command: undefined }))
+  expect(screen.queryByRole("link")).toBeNull()
+  expect(screen.getByRole("button", { name: "Check status" })).toBeEnabled()
+})
+
 it("allows checks while pending and one deliberate retry only after a retryable terminal failure", () => {
   const view = render(card({ ...work, status: "pending", usagePending: false }))
   fireEvent.click(screen.getByRole("button", { name: "Check status" }))
   expect(props.onCheck).toHaveBeenCalledOnce()
   expect(props.onRetry).not.toHaveBeenCalled()
   const failure = { ...work, status: "failed", usagePending: false, retryable: true } as const
-  for (const state of [{ ...failure, usagePending: true }, { ...failure, command: undefined },
+  view.rerender(card({ ...failure, usagePending: true }))
+  fireEvent.click(screen.getByRole("button", { name: "Check status" }))
+  expect(props.onCheck).toHaveBeenCalledTimes(2)
+  expect(props.onRefresh).not.toHaveBeenCalled()
+  expect(props.onRetry).not.toHaveBeenCalled()
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+  for (const state of [{ ...failure, command: undefined }, { ...failure, canGenerate: false },
     { ...failure, retryable: false }, { ...failure, status: "changed" as const }]) {
     view.rerender(card(state))
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
   }
   view.rerender(card(failure))
+  expect(screen.queryByRole("button", { name: "Check status" })).toBeNull()
+  expect(props.onRetry).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole("button", { name: "Retry" }))
   expect(props.onRetry).toHaveBeenCalledOnce()
 })

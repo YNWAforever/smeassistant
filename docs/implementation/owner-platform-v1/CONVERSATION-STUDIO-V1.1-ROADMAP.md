@@ -2,6 +2,8 @@
 
 Status reconciled **2026-11-17 after the Phase 19 release** (main `722b1f47a90d98c5b2c210501a7dd85c54a3062c`). The sequence approved after Phase 15 is now complete: [Phase 16 session reliability](../../ux/PHASE-16-SESSION-RELIABILITY.md), [Phase 18 controlled streaming resilience](../../ux/PHASE-18-STREAMING-RESILIENCE-PLAN.md), [Phase 17A automated accessibility](../../ux/PHASE-17-AUTOMATED-ACCESSIBILITY.md), and [Phase 19 streaming load characterisation and operational visibility](../../ux/PHASE-19-REPORT.md). The outstanding item is actual assistive-technology/mobile validation, which remains **Not tested** under the [Phase 17 plan](../../ux/PHASE-17-ACCESSIBILITY-VALIDATION.md). The original 2026-11-09 plan below is retained as historical design/release evidence, not the active implementation queue. Its “next PR”, “implemented locally”, flag-state and pending-acceptance wording describes that earlier point in time. Historical production Auth redirect causality remains unconfirmed.
 
+**Later releases (update 2026-12-22):** after that baseline, P20.1–P20.4 Instagram OAuth, publishing, insights and hardening shipped behind unset flags, and the guided owner campaign and owner-surface polish merged through PRs #223–#227. Active implementation records are the dated plans under `docs/superpowers/plans/` (including 2026-12-13, 2026-12-14 and later) and the [pilot design notes](../../superpowers/specs/2026-12-21-owner-studio-confirmed-facts-card-design.md); the historical queue below is retained for traceability.
+
 ## Current delivery status
 
 | Capability | Status and evidence |

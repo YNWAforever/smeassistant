@@ -37,6 +37,17 @@ export interface StudioBrandSnapshot {
   facts?: unknown;
 }
 
+/** The current confirmed offer copied into the briefing. Dates stay YYYY-MM-DD. */
+export interface StudioConfirmedOffer {
+  title: string;
+  details: string;
+  terms: string;
+  currency: string | null;
+  priceAmount: string | null;
+  validFrom: string;
+  validUntil: string;
+}
+
 export interface StudioBriefingLocation {
   id: string;
   slug: string;
@@ -109,6 +120,8 @@ export interface StudioBriefing {
     languages: string[];
     facts: Array<{ key: string; value: string }>;
   };
+  /** Null when no location is selected or no current confirmed offer exists there. */
+  confirmedOffer: StudioConfirmedOffer | null;
   usage: { period: string; approvedDeliveries: number; allowance: number | null };
   evidenceCatalogue: StudioEvidenceEntry[];
 }
@@ -133,6 +146,8 @@ export interface StudioBriefingDeps {
   getHomeBrief?: (ctx: WorkspaceContext, scope: string) => Promise<HomeBrief>;
   loadSignalRows?: (workspaceId: string, locationId: string | null) => Promise<SignalRows>;
   assistantBrand?: (workspaceId: string) => Promise<StudioBrandSnapshot | null>;
+  /** Current confirmed offer for the selected location. The database clock decides expiry. */
+  activeConfirmedOffer?: (workspaceId: string, locationId: string) => Promise<StudioConfirmedOffer | null>;
   loadSnapshots?: (workspaceId: string, locationId: string, limit: number) => Promise<SnapshotRecord[]>;
   loadDiff?: (diffId: string | null, workspaceId: string, headJobId: string | null) => Promise<ScanDiffRow | null>;
   buildEvidenceRefs?: typeof buildEvidenceRefs;
@@ -192,6 +207,20 @@ async function resolveDeps(deps: StudioBriefingDeps = {}): Promise<ResolvedDeps>
     assistantBrand: deps.assistantBrand ?? ((workspaceId) => artifacts!.artifactRepository().assistantBrand(workspaceId)),
     buildEvidenceRefs: deps.buildEvidenceRefs ?? evidence!.buildEvidenceRefs,
     loadActionInputQuestions: deps.loadActionInputQuestions ?? (async (workspaceId, actionIds) => (await import("@/lib/workspace/queries-pages")).loadActionInputQuestions(workspaceId, actionIds)),
+    activeConfirmedOffer: deps.activeConfirmedOffer ?? (async (workspaceId, locationId) => {
+      const { offerRepository } = await import("@/lib/repositories/offers");
+      const offer = await offerRepository().activeConfirmed(workspaceId, locationId);
+      if (!offer) return null;
+      return {
+        title: offer.title,
+        details: offer.details,
+        terms: offer.terms,
+        currency: offer.currency,
+        priceAmount: offer.priceAmount === null ? null : String(offer.priceAmount),
+        validFrom: offer.validFrom,
+        validUntil: offer.validUntil,
+      };
+    }),
     now: deps.now ?? (() => new Date()),
   };
 }
@@ -269,7 +298,10 @@ export async function buildStudioBriefing(input: StudioBriefingInput): Promise<S
     deps.getHomeBrief(ctx, scope),
     deps.loadSignalRows(ctx.workspace.id, location?.id ?? null),
   ]);
-  const brandRow = await deps.assistantBrand(ctx.workspace.id);
+  const [brandRow, confirmedOffer] = await Promise.all([
+    deps.assistantBrand(ctx.workspace.id),
+    location ? deps.activeConfirmedOffer(ctx.workspace.id, location.id) : Promise.resolve(null),
+  ]);
 
   const snapshot = brief.snapshot;
   let diff: ScanDiffRow | null = null;
@@ -363,6 +395,7 @@ export async function buildStudioBriefing(input: StudioBriefingInput): Promise<S
       languages: asStrings(brandRow?.languages),
       facts,
     },
+    confirmedOffer,
     usage: {
       period: ctx.usage.period,
       approvedDeliveries: ctx.usage.approvedDeliveries,
@@ -454,6 +487,7 @@ export function renderSystemBriefing(briefing: StudioBriefing, locale: Prototype
       ? `PROHIBITED TERMS: ${briefing.brand.prohibitedTerms.join(", ")}.`
       : "PROHIBITED TERMS: none recorded.",
   );
+  lines.push(renderConfirmedOffer(briefing));
   lines.push(`USAGE: period ${briefing.usage.period}; approved deliveries ${briefing.usage.approvedDeliveries}${briefing.usage.allowance === null ? "" : ` of ${briefing.usage.allowance}`}.`);
 
   if (briefing.evidenceCatalogue.length) {
@@ -468,6 +502,20 @@ export function renderSystemBriefing(briefing: StudioBriefing, locale: Prototype
 
   lines.push("LIMITATION: revenue, bookings, rankings and customer intent are Unknown unless the row above measures them; an unavailable source is not a zero.");
   return lines.join("\n");
+}
+
+function renderConfirmedOffer(briefing: StudioBriefing): string {
+  const oneLine = (value: string) => value.replace(/\s+/g, " ").trim();
+  const sentence = (value: string) => {
+    const text = oneLine(value);
+    if (!text) return "";
+    return /[.!?]$/.test(text) ? text : `${text}.`;
+  };
+  if (!briefing.location) return "CONFIRMED OFFER: unavailable until one location is selected. Do not state a price, date or term.";
+  const offer = briefing.confirmedOffer;
+  if (!offer) return "CONFIRMED OFFER: none recorded for this location. Do not state a price, date or term.";
+  const price = offer.currency && offer.priceAmount !== null ? `${offer.currency} ${offer.priceAmount}` : "not recorded";
+  return `CONFIRMED OFFER: ${sentence(offer.title)} Price: ${price}. Dates: ${offer.validFrom} to ${offer.validUntil}. Details: ${sentence(offer.details)} Terms: ${sentence(offer.terms) || "none recorded."}`;
 }
 
 const GOOGLE_STATE_TEXT: Record<"active" | "expired" | "revoked" | "error", LocalizedText> = {

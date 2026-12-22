@@ -14,14 +14,13 @@ import { createOwnerBillingLink } from "@/lib/owner/billing-client"
  * navigates there. Rendered only for owners -- the routes enforce the same
  * rule server-side; this is display convenience, not the boundary.
  */
-export function BillingActions({ locale, workspaceId, paid }: { locale: PrototypeLocale; workspaceId: string; paid: boolean }) {
+export function BillingActions({ locale, workspaceId, paid, allowCheckout = false }: { locale: PrototypeLocale; workspaceId: string; paid: boolean; allowCheckout?: boolean }) {
   const pc = copy[locale].workspaceBusiness.billing
   const [pending, setPending] = useState(false)
 
-  async function onSubmit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function navigate(portal: boolean) {
     setPending(true)
-    const result = await createOwnerBillingLink(paid, workspaceId, locale)
+    const result = await createOwnerBillingLink(portal, workspaceId, locale)
     setPending(false)
     if (!result.ok) {
       const message =
@@ -35,8 +34,9 @@ export function BillingActions({ locale, workspaceId, paid }: { locale: Prototyp
   }
 
   return (
-    <form className="plan-actions" onSubmit={onSubmit}>
+    <form className="plan-actions" onSubmit={(event) => { event.preventDefault(); void navigate(paid) }}>
       <Button type="submit" disabled={pending}><CreditCard /> {paid ? pc.manageBilling : pc.subscribeViaStripe}</Button>
+      {paid && allowCheckout && <Button type="button" disabled={pending} onClick={() => { void navigate(false) }}>{pc.subscribeViaStripe}</Button>}
       <Button type="button" variant="outline" disabled>{pc.topUpPlanned}</Button>
     </form>
   )

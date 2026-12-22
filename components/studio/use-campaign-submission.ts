@@ -29,7 +29,7 @@ type Existing = {
   latest: NonNullable<CreatePromotionsResult["actions"][number]["latestVersion"]>
 }
 type Busy = { kind: "pending"; prompt: string } | { kind: "checking" }
-type Notice = "paused" | "unconfigured" | "changedWork" | "busy" | "settling" | "offline" | "limit" | "failed" | "missing" | "disabled"
+type Notice = "paused" | "unconfigured" | "accountingPending" | "changedWork" | "busy" | "settling" | "offline" | "limit" | "failed" | "missing" | "disabled"
 
 export function useCampaignSubmission(
   ops: CampaignOperations, session: ReturnType<typeof useStudioDraft>["session"],
@@ -75,6 +75,7 @@ export function useCampaignSubmission(
       case "offer_changed": case "version_conflict": case "request_conflict": return setNotice("changedWork")
       case "conversation_busy": case "run_in_progress": return setNotice("busy")
       case "provider_usage_pending": return setNotice("settling")
+      case "ai_accounting_pending": return setNotice("accountingPending")
       case "offline": case "network": return setNotice("offline")
       default: setNotice(result.status === 429 ? "limit" : "failed")
     }
@@ -118,6 +119,7 @@ export function useCampaignSubmission(
       if (result.status === 404) setNotice("disabled")
       else refused(result)
     }
+    if (!result.ok && result.error === "ai_accounting_pending") setNotice("accountingPending")
     await ops.history(campaign.conversationId, request.afterSeq, op)
     if (current(op)) refresh()
   }

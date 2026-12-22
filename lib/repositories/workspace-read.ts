@@ -28,6 +28,10 @@ function pageLimit(value: number): number {
 
 const WORKSPACE_COLUMNS = "id, slug, business_name, market, tier, timezone, is_demo, instagram_handle, industry, district";
 const LOCATION_COLUMNS = "id, workspace_id, slug, name, address, district, is_primary, place_id";
+const INTERNAL_USAGE_EVENTS = [
+  "run.provider_reserved", "run.usage_observed", "run.usage_reconciled",
+  "pilot.ai_reserved", "pilot.ai_settled", "pilot.ai_hold",
+];
 
 /** Audit events that count as "the owner did something this week". */
 const EFFORT_EVENTS = ["version.approved", "delivery.exported", "delivery.copied", "action.applied"];
@@ -142,7 +146,8 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
     async runs(workspaceId: string, actionIds: string[]): Promise<RunRow[]> {
       if (!actionIds.length) return [];
       return rows<RunRow>(`SELECT r.id, r.action_id, r.agent_key, r.state, r.error, r.created_at::text, r.finished_at::text,
-        coalesce(r.state NOT IN ('queued','running') AND r.input #>> '{provider_usage,status}' IN ('pending','unknown','partial'),false) AS usage_pending
+        coalesce(r.state NOT IN ('queued','running') AND r.input #>> '{provider_usage,status}' IN ('pending','unknown','partial'),false) AS usage_pending,
+        CASE WHEN jsonb_typeof(r.output->'facts_needed')='array' THEN r.output->'facts_needed' ELSE NULL END AS facts_needed
         FROM action_runs r JOIN actions a ON a.id=r.action_id AND a.workspace_id=r.workspace_id
         WHERE a.workspace_id=$1 AND r.action_id=ANY($2::uuid[]) ORDER BY r.created_at DESC`, [workspaceId, actionIds]);
     },
@@ -338,7 +343,8 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
         [workspaceId, pageLimit(limit), verificationFor.actionId, verificationFor.locationId]);
       }
       return rows<AuditEventRow>(`SELECT id, workspace_id, location_id, actor_type, actor_id, event, entity_type, entity_id, payload, created_at::text
-        FROM audit_events WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT $2`, [workspaceId, pageLimit(limit)]);
+        FROM audit_events WHERE workspace_id=$1 AND event <> ALL($3::text[])
+        ORDER BY created_at DESC LIMIT $2`, [workspaceId, pageLimit(limit), INTERNAL_USAGE_EVENTS]);
     },
     async notifications(workspaceId: string, userId: string): Promise<NotificationRow[]> {
       return rows<NotificationRow>(`SELECT id, kind, title, body, href, read_at::text, created_at::text

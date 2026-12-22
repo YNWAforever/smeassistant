@@ -1,3 +1,4 @@
+import type { Market } from "@sme-scanner/region"
 import Link from "next/link"
 import { TriangleAlert } from "lucide-react"
 
@@ -13,6 +14,7 @@ import type { WorkspaceRole } from "@/lib/workspace/authorize-workspace"
 
 export interface ProblemSurfaceProps {
   locale: PrototypeLocale
+  market: Market
   workspaceSlug: string
   workspaceId: string
   tier: "lite" | "paid"
@@ -54,11 +56,11 @@ function ownerProblemSentence(problem: OwnerProblem, locale: PrototypeLocale, al
   return locale === "zh-HK" ? "今次未睇完舖頭，再掃一次就可以再試。" : locale === "zh-TW" ? "這次還沒看完店裡的狀況，可以再掃一次。" : "We could not finish checking the shop; try another scan.";
 }
 
-function ProblemControl({ problem, locale, workspaceSlug, workspaceId, tier, role, consentPolicyVersion }: ProblemSurfaceProps & { problem: OwnerProblem }) {
+function ProblemControl({ problem, locale, workspaceSlug, workspaceId, tier, role, market, consentPolicyVersion }: ProblemSurfaceProps & { problem: OwnerProblem }) {
   if (role === "viewer" || problem.ownerAction === "ask_owner") return <Button disabled>{copy[locale].shell.access.askOwnerAction}</Button>
   switch (problem.ownerAction) {
     case "rescan":
-      return <RescanButton locale={locale} workspaceId={workspaceId} workspaceSlug={workspaceSlug} locationId={problem.locationId} tier={tier} role={role} consentPolicyVersion={consentPolicyVersion} label={rescanOwnerCopy[locale].retry} />
+      return <RescanButton locale={locale} market={market} workspaceId={workspaceId} workspaceSlug={workspaceSlug} locationId={problem.locationId} tier={tier} role={role} consentPolicyVersion={consentPolicyVersion} label={rescanOwnerCopy[locale].retry} />
     case "open_action":
       return problem.actionId ? (
         <Button asChild variant="outline"><Link href={`/${locale}/owner/${workspaceSlug}/actions/${problem.actionId}`}>{t(locale, "problems.button.open_action")}</Link></Button>

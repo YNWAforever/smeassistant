@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { test, expect, signIn } from "../../test/e2e/fixtures";
+import { test, expect, signIn, waitForHydration } from "../../test/e2e/fixtures";
 import { sql } from "../../test/e2e/environment";
 
 for (const answer of ["貼咗", "未貼", "遲啲"] as const) {
@@ -50,6 +50,7 @@ for (const answer of ["貼咗", "未貼", "遲啲"] as const) {
       if (answer === "遲啲") {
         sql(environment.db, `update audit_events set created_at=now()-interval '25 hours' where entity_id='${merchant.actionId}' and event='action.copy_follow_up_recorded';`);
         await page.reload();
+        await waitForHydration(page);
         await expect(card).toBeVisible();
         const recorded = page.waitForResponse(r => r.url().endsWith(`/api/actions/${merchant.actionId}/copy-follow-up`) && r.request().method() === "POST");
         await card.getByRole("button", { name: "未貼", exact: true }).click();
@@ -141,6 +142,34 @@ test("rescan controls only appear beside their copy for a paid permitted branch"
     await page.goto(`${base}${route}?location=all`);
     await expect(page.getByRole("button", { name: "重新掃描", exact: true })).toHaveCount(0);
   }
+
+  sql(environment.db, `update audit_jobs set input_snapshot='{"version":2,"businessName":"Synthetic shop","market":"HK","locale":"zh-HK","industry":"餐飲","district":"灣仔","objective":"better_visibility","manualEntry":true}' where id='${scanId}';`);
+  await page.goto(`${base}/insights?location=primary`);
+  const rescan = page.locator(".results-next-step .owner-results-tools").getByRole("button", { name: "重新掃描", exact: true });
+  const processJobs: string[] = [];
+  let finishProcessing!: () => void;
+  const processing = new Promise<void>(resolve => { finishProcessing = resolve; });
+  await page.route("**/api/scan/process", async route => {
+    processJobs.push(route.request().postDataJSON().jobId);
+    await processing;
+    await route.fulfill({ json: { status: "already_claimed" } });
+  });
+  await rescan.click();
+  const queued = page.waitForResponse(r => r.url().endsWith(`/api/workspaces/${merchant.workspaceId}/rescan`));
+  await page.getByRole("button", { name: "我同意，立即重新掃描" }).click();
+  const response = await queued;
+  expect(response.ok()).toBe(true);
+  const { jobId } = await response.json();
+  try {
+    await expect(page).toHaveURL(new RegExp(`/zh-HK/scanning/${jobId}.*market=hk`));
+    await expect.poll(() => processJobs).toEqual([jobId]);
+  } finally {
+    finishProcessing();
+  }
+  const polled = page.waitForResponse(r => r.url().includes(`/api/scan/status?jobId=${jobId}`));
+  await page.reload();
+  expect((await polled).ok()).toBe(true);
+  expect(processJobs).toEqual([jobId]);
 });
 
 test("Today offers one draft recovery, while reference and error details stay under Why", async ({ page, merchant, environment }) => {

@@ -1,4 +1,5 @@
-// Conversation Studio persistence (neon/migrations/0021_studio_conversations.sql).
+// Conversation Studio persistence (neon/migrations/0021_studio_conversations.sql,
+// title widened to 140 by 0027_studio_title_140.sql).
 // The migration is authoritative for defaults, checks, grants and RLS; this
 // schema mirrors its columns, constraints, indexes and policy so db:types and
 // the missing-columns report stay byte-consistent with the SQL.
@@ -33,7 +34,7 @@ export const studioConversations = pgTable("studio_conversations", {
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull().default(sql.raw("now()")),
   lastMessageAt: timestamp("last_message_at", { withTimezone: true, mode: "string" }).notNull().default(sql.raw("now()")),
 }, t => [
-  check("studio_conversations_title_check", sql.raw("(char_length(title) <= 80)")),
+  check("studio_conversations_title_check", sql.raw("(char_length(title) <= 140)")),
   check("studio_conversations_status_check", sql.raw("(status = ANY (ARRAY['active'::text, 'archived'::text]))")),
   foreignKey({ name: "studio_conversations_workspace_id_fkey", columns: [t.workspaceId], foreignColumns: [((): AnyPgColumn => workspaces.id)()] }).onDelete("cascade"),
   foreignKey({ name: "studio_conversations_location_id_fkey", columns: [t.locationId], foreignColumns: [((): AnyPgColumn => locations.id)()] }).onDelete("set null"),

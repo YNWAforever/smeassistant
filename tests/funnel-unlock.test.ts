@@ -1,3 +1,4 @@
+import { LEGAL_POLICY_VERSION } from "@/lib/legal/policy";
 import { describe, expect, it } from "vitest";
 
 import { copy, type PrototypeLocale } from "@/lib/copy";
@@ -49,7 +50,7 @@ describe("unlock helpers", () => {
       market: "hk",
       objective: "better_visibility",
       locale: "zh-HK",
-      idempotencyKey: "k".repeat(43),
+      consentPolicyVersion: LEGAL_POLICY_VERSION, idempotencyKey: "k".repeat(43),
       values: { channel: "email", contact: " Owner@Example.com ", recoveryEmail: "", reportDelivery: true, scanDiscussion: true, marketing: false },
     });
     expect(payload).toEqual({
@@ -60,7 +61,7 @@ describe("unlock helpers", () => {
       contact_identifier: "Owner@Example.com",
       recovery_email: "Owner@Example.com",
       locale: "zh-HK",
-      report_delivery: true,
+      report_delivery: true, consent_policy_version: LEGAL_POLICY_VERSION,
       scan_discussion: true,
       marketing: false,
       idempotency_key: "k".repeat(43),
@@ -70,13 +71,13 @@ describe("unlock helpers", () => {
       market: "tw",
       objective: "more_leads",
       locale: "zh-TW",
-      idempotencyKey: "k",
+      consentPolicyVersion: LEGAL_POLICY_VERSION, idempotencyKey: "k",
       anonymousSessionId: "session",
       values: { channel: "line", contact: "@shop", recoveryEmail: "me@example.com", reportDelivery: true, scanDiscussion: false, marketing: true },
     });
     expect(phone.recovery_email).toBe("me@example.com");
     expect(phone.anonymous_session_id).toBe("session");
-    expect(buildUnlockPayload({ ...{ slug: "a", market: "hk" as const, objective: "o", locale: "en", idempotencyKey: "k" }, values: { channel: "phone", contact: "91234567", recoveryEmail: "", reportDelivery: true, scanDiscussion: false, marketing: false } })).not.toHaveProperty("recovery_email");
+    expect(buildUnlockPayload({ ...{ slug: "a", market: "hk" as const, objective: "o", locale: "en", consentPolicyVersion: LEGAL_POLICY_VERSION, idempotencyKey: "k" }, values: { channel: "phone", contact: "91234567", recoveryEmail: "", reportDelivery: true, scanDiscussion: false, marketing: false } })).not.toHaveProperty("recovery_email");
   });
 
   it("rejects a malformed sign-in email client-side so a server 400 never surfaces as a generic failure", () => {

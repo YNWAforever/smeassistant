@@ -5,8 +5,9 @@ import { runLiveAssistant, type LiveRunInput } from "@/lib/assistant/live";
 import { fallbackIntentFor } from "@/lib/assistant/templates";
 import { AiBudgetRefusal, type AiBudgetDecision } from "@/lib/budgets/ai";
 import { copy as appCopy, type PrototypeLocale } from "@/lib/copy";
-import type { LLMChatMessage, LLMStreamOutcome, LLMUsage } from "@/lib/llm";
+import type { LLMChatMessage, LLMOutcome, LLMStreamOutcome, LLMUsage } from "@/lib/llm";
 import { START_TASK_OBJECTIVE_MAX, type AssistantIntentId, type AssistantNextStep, type DemoAssistantRunResponse, type EvidenceReference } from "@/lib/pocket-assistant/contracts";
+import type { PilotAiFailureCategory } from "./pilot-ai";
 import { goalTemplateKeys } from "@/lib/workspace/templates";
 import { studioText } from "./copy";
 import type { StudioBriefingResult } from "./context";
@@ -25,7 +26,7 @@ import {
 import {
   STUDIO_HISTORY_TURNS,
   STUDIO_MESSAGE_MAX,
-  STUDIO_TITLE_MAX,
+  STUDIO_TITLE_GENERATED_MAX,
   type StudioConversation,
   type StudioCitationRef,
   type StudioErrorCode,
@@ -62,8 +63,10 @@ export interface StudioTurnStore {
   /**
    * Applies the classifier's first-turn title (v1.1). Optional: without it the
    * deterministic first-message title already stored by `appendMessage` stays.
+   * `expectedTitle` makes the update conditional, so a manual rename landing
+   * between append and classification is never overwritten.
    */
-  renameConversation?(args: { workspaceId: string; actorId: string; conversationId: string; title: string }): Promise<StudioConversation | null>;
+  renameConversation?(args: { workspaceId: string; actorId: string; conversationId: string; title: string; expectedTitle?: string }): Promise<StudioConversation | null>;
   appendMessage(args: StudioAppendMessageInput): Promise<{ message: StudioMessage; conversation: StudioConversation }>;
 }
 
@@ -84,7 +87,7 @@ export interface StudioAppendMessageInput {
 
 /** The two model calls a turn can make, injected by the route's production wrapper. */
 export interface StudioTurnLlm {
-  classify(messages: LLMChatMessage[]): Promise<{ ok: true; result: { text: string; usage: LLMUsage } } | { ok: false; code: string }>;
+  classify(messages: LLMChatMessage[]): Promise<LLMOutcome>;
   answer(messages: LLMChatMessage[], onDelta?: (delta: string) => void): Promise<LLMStreamOutcome>;
 }
 
@@ -161,10 +164,22 @@ function budgetCode(decision: Extract<AiBudgetDecision, { allowed: false }>): St
   }
 }
 
-/** Provider/transport failures all read as "the AI provider is unavailable" to the owner. */
-function llmFailureCode(code: string): StudioErrorCode {
-  if (code === "ai_paused") return "ai_paused";
+/** Map transport diagnostics to a specific owner notice. Unknown transport failures stay generic. */
+function llmFailureCode(code: string, providerFailure?: PilotAiFailureCategory): StudioErrorCode {
+  if (code === "ai_accounting_pending" && providerFailure) {
+    switch (providerFailure) {
+      case "allowance_exhausted": return "ai_allowance_exhausted";
+      case "rate_limited": return "ai_rate_limited";
+      case "configuration": return "ai_configuration";
+      case "provider_unavailable": return "ai_unavailable";
+    }
+  }
+  if (code === "ai_paused" || code === "ai_budget_reached" || code === "ai_accounting_pending") return code;
   return "ai_unavailable";
+}
+
+function isPilotBlockCode(code: string): code is "ai_paused" | "ai_budget_reached" | "ai_accounting_pending" {
+  return code === "ai_paused" || code === "ai_budget_reached" || code === "ai_accounting_pending";
 }
 
 function isMissingConversation(error: unknown): boolean {
@@ -191,7 +206,7 @@ function appendFailureCode(error: unknown): StudioErrorCode | null {
 
 function titleSuggestion(text: string): string {
   const oneLine = text.replace(/\s+/g, " ").trim();
-  return oneLine.slice(0, STUDIO_TITLE_MAX);
+  return oneLine.slice(0, STUDIO_TITLE_GENERATED_MAX);
 }
 
 function historyOf(messages: StudioMessage[]): Array<{ role: "user" | "assistant"; content: string }> {
@@ -226,6 +241,7 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
   const workspaceId = membership.workspaceId;
   const actorId = membership.userId;
   const text = input.text.trim().slice(0, STUDIO_MESSAGE_MAX);
+  const generatedTitle = titleSuggestion(text);
   const copy = studioText(locale);
   const emitter = createEmitter(input.emit);
   const cost = (usage: LLMUsage): number | null => (input.cost ? input.cost(usage) : null);
@@ -248,6 +264,10 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
     const conversation = await db.getConversation({ workspaceId, actorId, conversationId });
     if (!conversation) return { ok: false, code: "not_found", persisted: false };
     if (conversation.status !== "active") return { ok: false, code: "archived", persisted: false };
+    // A conversation that already has a title (created with one, renamed, or
+    // imported) keeps it: the classifier title is only for the first message of
+    // an untitled thread, even if it happens to equal the generated title.
+    const untitledBeforeTurn = conversation.title === "";
 
     // History is read before the new turn is appended so the model sees the
     // conversation up to (not including) this message.
@@ -268,13 +288,17 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
     const evidenceRefs = new Map<string, StudioCitationRef>();
     const refKey = (ref: StudioCitationRef): string =>
       ref.source === "document" ? `document:${ref.documentVersionId}` : `search_brief:${ref.searchBriefId}`;
+    // The evidence attached to the turn being answered is what the owner just
+    // chose; load it before older thread citations so the 8-reference budget
+    // cannot push the current evidence out of the model's grounding.
+    for (const ref of input.evidenceRefs ?? []) evidenceRefs.set(refKey(ref), ref);
     for (const message of historyMessages) {
       for (const part of message.parts) {
         if (part.kind !== "citation") continue;
         for (const ref of part.refs) if (!evidenceRefs.has(refKey(ref))) evidenceRefs.set(refKey(ref), ref);
       }
     }
-    for (const ref of input.evidenceRefs ?? []) if (!evidenceRefs.has(refKey(ref))) evidenceRefs.set(refKey(ref), ref);
+    const priorityEvidenceIds = [...new Set((input.evidenceRefs ?? []).map(refKey))];
     const evidenceToLoad = [...evidenceRefs.values()].slice(0, 8);
     let documents: StudioEvidenceContext[] = [];
     if (input.loadEvidence && evidenceToLoad.length) {
@@ -297,7 +321,7 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
         role: "user",
         content: text,
         parts: userParts,
-        titleSuggestion: titleSuggestion(text),
+        titleSuggestion: generatedTitle,
       })).message;
     } catch (error) {
       const code = appendFailureCode(error);
@@ -344,14 +368,33 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
         classifierOutcome = null;
       }
       if (classifierOutcome?.ok) break;
+      if (classifierOutcome && classifierOutcome.retryable === false) break;
+    }
+    if (classifierOutcome && !classifierOutcome.ok && (isPilotBlockCode(classifierOutcome.code) || classifierOutcome.usagePending)) {
+      const code: StudioErrorCode = llmFailureCode(classifierOutcome.code, classifierOutcome.providerFailure);
+      const notice = copy.errors[code];
+      const content = `${copy.notices.failed}\n\n${notice}`;
+      return persistAndEmit(
+        { input, emitter, db, conversationId, workspaceId, actorId, cost },
+        {
+          content,
+          parts: [{ kind: "text", text: content }, { kind: "warning", code, text: notice }],
+          intent: null,
+          usage: null,
+        },
+        { ok: false, code, turn: "chat" },
+      );
     }
     if (classifierOutcome?.ok) classification = withStartTaskObjective(parseStudioClassification(classifierOutcome.result.text, allowlist), text);
 
     // v1.1: the first turn may name the conversation. This is cosmetic and must
     // never fail the turn; the deterministic first-message title is the fallback.
-    if (firstTurn && classification.title && db.renameConversation) {
+    // Only an untitled thread is eligible, and the rename is additionally
+    // conditional on that deterministic title still being stored, so a manual
+    // rename that races the classifier is preserved.
+    if (firstTurn && untitledBeforeTurn && classification.title && db.renameConversation) {
       try {
-        await db.renameConversation({ workspaceId, actorId, conversationId, title: classification.title });
+        await db.renameConversation({ workspaceId, actorId, conversationId, title: classification.title, expectedTitle: generatedTitle });
       } catch {
         // Keep the deterministic title.
       }
@@ -363,7 +406,7 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
     if (classification.intent === "answer") {
       return await executeAnswer({
         input, emitter, db, conversationId, workspaceId, actorId, locale, text, history, documents,
-        classification, evidenceById, cost, copy,
+        priorityEvidenceIds, classification, evidenceById, cost, copy,
       });
     }
     return await executeLive({
@@ -470,6 +513,7 @@ interface AnswerInput extends ExecuteCommon {
   text: string;
   history: Array<{ role: "user" | "assistant"; content: string }>;
   documents: StudioEvidenceContext[];
+  priorityEvidenceIds: string[];
   classification: Extract<StudioClassification, { intent: "answer" }>;
 }
 
@@ -482,6 +526,7 @@ async function executeAnswer(args: AnswerInput): Promise<StudioTurnResult> {
     history: args.history,
     message: args.text,
     documents: args.documents,
+    priorityEvidenceIds: args.priorityEvidenceIds,
   });
   let outcome: LLMStreamOutcome;
   try {
@@ -511,20 +556,22 @@ async function executeAnswer(args: AnswerInput): Promise<StudioTurnResult> {
   }
 
   // Post-persistence provider failure: keep the thread continuous and honest.
-  const notice = copy.notices.failed;
+  const code = llmFailureCode(outcome.code, outcome.providerFailure);
+  const notice = isPilotBlockCode(outcome.code) ? copy.errors[code] : copy.notices.failed;
   const partial = typeof outcome.text === "string" && outcome.text.trim() ? outcome.text.trim() : null;
   const content = partial ? `${partial}\n\n${notice}` : notice;
-  const warningCode = outcome.code === "stream_interrupted" ? "stream_interrupted" : "ai_unavailable";
+  const warningCode = outcome.code === "stream_interrupted" ? "stream_interrupted"
+    : isPilotBlockCode(outcome.code) ? code : "ai_unavailable";
   const parts: StudioMessagePart[] = [
     { kind: "text", text: content },
-    { kind: "warning", code: warningCode, text: outcome.code === "ai_paused" ? copy.errors.ai_paused : notice },
+    { kind: "warning", code: warningCode, text: notice },
   ];
   return persistAndEmit(args, {
     content,
     parts,
     intent: null,
     usage: outcome.usage ?? null,
-  }, { ok: false, code: llmFailureCode(outcome.code), turn: "chat" });
+  }, { ok: false, code, turn: "chat" });
 }
 
 interface LiveInput extends ExecuteCommon {

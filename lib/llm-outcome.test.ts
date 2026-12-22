@@ -12,6 +12,40 @@ afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.useRealTimers();
 
 describe("T19 provider outcomes", () => {
   it.each([
+    "https://opencode.ai.example.test/v1", "https://gateway.example.test/opencode.ai/v1",
+    "https://opencode.ai:8443/inference/go/v1", "http://opencode.ai/inference/go/v1",
+    "https://openrouter.ai:8888/v1", "http://openrouter.ai/api/v1",
+  ])("refuses provider-like URLs outside the trusted origins before dispatch: %s", async url => {
+    vi.stubEnv("LLM_BASE_URL", url);
+    vi.stubEnv("OPENROUTER_KEY", "fixture-router");
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const { llmConfigured, llmCompleteDetailed } = await import("./llm");
+    expect(llmConfigured()).toBe(false);
+    expect(await llmCompleteDetailed("test")).toMatchObject({ ok: false, code: "provider_unconfigured" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("retains only a valid request ID when correction JSON is malformed (late=%s)", async late => {
+    vi.useFakeTimers();
+    let release!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(resolve => { release = resolve; })));
+    const observations: unknown[] = [], deferred: Promise<unknown>[] = [];
+    const { llmCompleteDetailed } = await import("./llm");
+    const call = llmCompleteDetailed("test", {
+      directDraft: true, timeoutMs: 10, usageSettlementTimeoutMs: 30,
+      onUsageObservation: async value => { observations.push(value); },
+      deferUsageSettlement: work => { deferred.push(work); },
+    });
+    if (late) await vi.advanceTimersByTimeAsync(10);
+    release(new Response("malformed private response", { headers: { "x-request-id": "correction-2" } }));
+    expect(await call).toMatchObject({ ok: false, usagePending: true });
+    await Promise.all(deferred);
+    expect(observations).toEqual([{ state: "unknown", reason: "invalid_provider_response", late,
+      providerRequestId: "correction-2", usage: { inputTokens: null, outputTokens: null } }]);
+  });
+
+  it.each([
     ["https://opencode.ai/inference/go/v1", "deepseek-v4.1-flash", true, true],
     ["https://custom.example/v1", "deepseek-v4.1-flash", true, false],
     ["https://opencode.ai/inference/go/v1", "another-model", true, false],

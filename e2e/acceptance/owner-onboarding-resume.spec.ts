@@ -57,9 +57,11 @@ for (const item of [
     await other.getByRole("button", { name: item.locale === "en" ? "Save" : "儲存", exact: true }).click();
     const update = await updated;
     expect(update.status()).toBe(200);
-    await expect(other.getByText(item.locale === "en" ? "Saved." : "已儲存。", { exact: true })).toBeVisible();
+    await expect(other.getByText(item.locale === "en" ? /Current version saved/ : /目前版本儲存於/)).toBeVisible();
     await other.screenshot({ path: info.outputPath(`brand-settings-saved-${item.locale}.png`), fullPage: true });
     await other.close();
+    // The other tab can reload this page while the profile route compiles.
+    await waitForHydration(page);
     const completion = page.waitForResponse(r => r.url().endsWith("/api/workspaces/claim") && r.request().method() === "POST");
     await page.getByRole("button", { name: item.finish, exact: true }).click();
     const saved = await completion;

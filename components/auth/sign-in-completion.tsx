@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { loadAuthClient, preloadAuthClient } from "@/lib/identity/load-client";
+import { announceAuthSessionChange } from "@/lib/identity/session-events";
 import { authFlowHref, callbackHref, type AuthFlow } from "@/lib/identity/sign-in-flow";
 import { noWorkspaceCopy } from "@/lib/workspace/no-workspace-copy";
 
@@ -60,6 +61,11 @@ export function SignInCompletion({ flow, oauthClaimEnabled = false }: { flow: Au
   useEffect(() => {
     routerRef.current = router;
   }, [router]);
+  useEffect(() => {
+    // OAuth callbacks and email verification finish here. Notify any already
+    // open workspace tabs that their verified actor may now be stale.
+    announceAuthSessionChange();
+  }, []);
 
   useEffect(() => {
     if (previousScreen.current !== screen) heading.current?.focus();
@@ -98,6 +104,7 @@ export function SignInCompletion({ flow, oauthClaimEnabled = false }: { flow: Au
     try {
       const result: unknown = await (await loadAuthClient()).signOut();
       if (result && typeof result === "object" && "error" in result && (result as { error?: unknown }).error) throw new Error("sign_out_failed");
+      announceAuthSessionChange();
       router.replace(authFlowHref({ ...flow, method: null }, "start"));
     } catch { setScreen("recover_change_account"); }
   }

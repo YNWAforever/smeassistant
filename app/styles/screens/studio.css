@@ -1442,6 +1442,26 @@
 
 .studio-campaign-facts p { white-space: pre-wrap; }
 .studio-campaign-facts strong { color: var(--ink); font-size: 17px; }
+.studio-campaign-fact-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.studio-campaign-fact-list > div {
+  display: grid;
+  grid-template-columns: minmax(7rem, 34%) minmax(0, 1fr);
+  gap: 4px 12px;
+}
+.studio-campaign-fact-list dt { color: var(--ink-2); }
+.studio-campaign-fact-list dd {
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+@media (max-width: 520px) {
+  .studio-campaign-fact-list > div { grid-template-columns: minmax(0, 1fr); }
+}
 .studio-campaign-choices,
 .studio-campaign-fields,
 .studio-campaign-channels {

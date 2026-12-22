@@ -50,6 +50,8 @@ export function StudioMessageThread({
   onLoadEarlier,
   error,
   onRetry,
+  onRetryMessage,
+  retryDisabled,
   canSaveVersions,
   empty,
   brief,
@@ -68,6 +70,8 @@ export function StudioMessageThread({
   onLoadEarlier: () => void
   error: StudioThreadError | null
   onRetry: () => void
+  onRetryMessage?: (prompt: string, code: string) => void
+  retryDisabled?: boolean
   canSaveVersions: boolean
   empty?: ReactNode
   brief?: ReactNode
@@ -190,19 +194,26 @@ export function StudioMessageThread({
         )}
         {showEmpty && !brief && empty}
         <ol className="studio-messages" aria-label={t.rail.listLabel}>
-          {messages.map((message) => (
-            <li key={message.id}>
-              <StudioMessageBubble
-                locale={locale}
-                workspaceSlug={workspaceSlug}
-                locationSlug={locationSlug}
-                conversationId={conversationId}
-                message={message}
-                campaign={campaignTurn?.(message)}
-                canSaveVersions={canSaveVersions}
-              />
-            </li>
-          ))}
+          {messages.map((message, index) => {
+            const previous = messages[index - 1]
+            const onRetryWarning = message.role === "assistant" && previous?.role === "user" && onRetryMessage
+              ? (code: string) => onRetryMessage(previous.content, code)
+              : undefined
+            return (
+              <li key={message.id}>
+                <StudioMessageBubble
+                  locale={locale}
+                  workspaceSlug={workspaceSlug}
+                  locationSlug={locationSlug}
+                  conversationId={conversationId}
+                  message={message}
+                  campaign={campaignTurn?.(message)}
+                  canSaveVersions={canSaveVersions}
+                  onRetryWarning={onRetryWarning}
+                />
+              </li>
+            )
+          })}
           {optimisticUser && (
             <li>
               <StudioMessageBubble
@@ -252,7 +263,7 @@ export function StudioMessageThread({
           <div>
             <p>{error.message}</p>
             {error.retryable && (
-              <Button type="button" size="sm" variant="outline" onClick={onRetry}>{error.retryLabel ?? t.message.retry}</Button>
+              <Button type="button" size="sm" variant="outline" disabled={retryDisabled} onClick={onRetry}>{error.retryLabel ?? t.message.retry}</Button>
             )}
           </div>
         </div>

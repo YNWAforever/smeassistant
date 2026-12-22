@@ -21,11 +21,11 @@ const workspace = {
   tier: "lite",
   stripe_customer_id: "cus_fixture" as string | null,
 };
-const request = () =>
+const request = (body: unknown = { locale: "en" }) =>
   POST(
     new Request("http://localhost", {
       method: "POST",
-      body: JSON.stringify({ locale: "en" }),
+      body: JSON.stringify(body),
     }),
     { params: Promise.resolve({ workspaceId: id }) },
   );
@@ -69,11 +69,16 @@ describe("billing-portal", () => {
     expect(state.portal).not.toHaveBeenCalled();
   });
 
-  it("returns 503 billing_unavailable and never calls Stripe when the contract is unapproved", async () => {
-    vi.stubEnv("COMMERCIAL_CONTRACT_APPROVED", "");
+  it.each(["COMMERCIAL_CONTRACT_APPROVED", "STRIPE_HK_TIER_PRICE_ID", "STRIPE_TW_TIER_PRICE_ID", "STRIPE_WEBHOOK_SECRET"])("keeps existing customer management available when %s closes new sales", async (setting) => {
+    vi.stubEnv(setting, "");
     const response = await request();
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: "billing_unavailable" });
+    expect(response.status).toBe(200);
+    expect(state.portal).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([null, [], 1, true, "en"])("rejects non-object JSON %j before authorization", async (body) => {
+    expect((await request(body)).status).toBe(400);
+    expect(state.load).not.toHaveBeenCalled();
     expect(state.portal).not.toHaveBeenCalled();
   });
 

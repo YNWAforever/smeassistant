@@ -12,16 +12,44 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-function signedIn(email = "ada.wong@fimmick.com") {
-  getUser.mockResolvedValue({ id: "session-user", email, verified: true });
+const email = "ada.wong@fimmick.com";
+const mappedUserId = "app-user-1";
+
+function signedIn(address = email, verified = true) {
+  getUser.mockResolvedValue({ id: mappedUserId, email: address, verified });
 }
 
 describe("resolveOperator", () => {
   it("returns the operator with the app_users id the FK needs", async () => {
     vi.stubEnv("OPERATOR_EMAILS", "ada.wong@fimmick.com");
+    signedIn("Ada.Wong@Fimmick.com");
+    poolQuery.mockResolvedValue({ rows: [{ id: mappedUserId }] });
+    expect(await resolveOperator()).toEqual({ userId: mappedUserId, email });
+  });
+
+  it("refuses an unverified allowlisted session before looking up the email", async () => {
+    vi.stubEnv("OPERATOR_EMAILS", email);
+    signedIn(email, false);
+    poolQuery.mockResolvedValue({ rows: [{ id: mappedUserId }] });
+    expect(await resolveOperator()).toBeNull();
+    expect(poolQuery).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the allowlisted email is associated with a different app user", async () => {
+    vi.stubEnv("OPERATOR_EMAILS", email);
     signedIn();
-    poolQuery.mockResolvedValue({ rows: [{ id: "app-user-1" }], rowCount: 1 });
-    expect(await resolveOperator()).toEqual({ userId: "app-user-1", email: "ada.wong@fimmick.com" });
+    poolQuery.mockResolvedValue({ rows: [{ id: "other-app-user" }] });
+    expect(await resolveOperator()).toBeNull();
+  });
+
+  it("refuses a duplicate email even when the session user appears first", async () => {
+    vi.stubEnv("OPERATOR_EMAILS", email);
+    signedIn();
+    poolQuery.mockImplementation(async (sql: string) => {
+      const rows = [{ id: mappedUserId }, { id: "other-app-user" }];
+      return { rows: /\blimit\s+1\b/i.test(sql) ? rows.slice(0, 1) : rows };
+    });
+    expect(await resolveOperator()).toBeNull();
   });
 
   it("refuses when there is no session", async () => {

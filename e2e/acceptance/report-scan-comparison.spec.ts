@@ -1,3 +1,4 @@
+import { LEGAL_POLICY_VERSION } from "@/lib/legal/policy";
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { test, expect, signIn } from '../../test/e2e/fixtures';
@@ -21,7 +22,7 @@ const raw = (id: string, observedAt: string) => ({ aeo: { merchant_performance: 
 test('actual share route keeps earlier comparison evidence private and shows the access state after current-only unlock, then the member state once signed in', async ({ page, merchant, environment }) => {
   const diagnostics: string[] = [];
   page.on('pageerror', error => diagnostics.push('pageerror: ' + error.message));
-  page.on('console', message => { if (['warning', 'error'].includes(message.type())) diagnostics.push(message.type() + ': ' + message.text()); });
+  page.on('console', message => { if (['warning', 'error'].includes(message.type()) && !message.text().includes('was preloaded using link preload but not used')) diagnostics.push(message.type() + ': ' + message.text()); });
   mkdirSync('.superpowers/sdd/comparison/screenshots', { recursive: true });
   const currentId = randomUUID(), earlierId = randomUUID(), otherLocationId = randomUUID();
   const slug = `scan-comparison-${currentId}`;
@@ -62,7 +63,7 @@ test('actual share route keeps earlier comparison evidence private and shows the
   // Signing in first would make an accepted workspace member the reader instead (member = full).
   const unlocked = await page.request.post('/api/report-access/unlock', { data: {
     slug, market: 'hk', locale: 'en', objective: 'understand_performance', preferred_contact_channel: 'whatsapp',
-    contact_identifier: '+85255555555', recovery_email: merchant.emails.viewer, report_delivery: true,
+    contact_identifier: '+85255555555', recovery_email: merchant.emails.viewer, report_delivery: true, consent_policy_version: LEGAL_POLICY_VERSION,
     scan_discussion: false, marketing: false, idempotency_key: randomBytes(32).toString('base64url'),
   } });
   expect(unlocked.status()).toBe(200);

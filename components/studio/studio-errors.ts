@@ -13,9 +13,18 @@ export function studioErrorText(t: StudioCopy, code: string): string {
   return t.errors.unavailable
 }
 
+export type StudioBlockedCode = "ai_paused" | "ai_unavailable" | "ai_allowance_exhausted" | "ai_rate_limited" | "ai_configuration"
+
+export function isStudioBlockedCode(code: string): code is StudioBlockedCode {
+  return code === "ai_paused" || code === "ai_unavailable" || code === "ai_allowance_exhausted"
+    || code === "ai_rate_limited" || code === "ai_configuration"
+}
+
 /** The failure sentence for a provider/pause state; the composer shows it in place of the hint. */
-export function studioBlockedText(t: StudioCopy, code: "ai_paused" | "ai_unavailable"): string {
-  return code === "ai_paused" ? t.errors.ai_paused : t.notices.aiUnavailable
+export function studioBlockedText(t: StudioCopy, code: StudioBlockedCode): string {
+  if (code === "ai_paused") return t.errors.ai_paused
+  if (code === "ai_unavailable") return t.notices.aiUnavailable
+  return t.errors[code]
 }
 
 /** A short, localised label for the conversation list when the row has no title yet. */

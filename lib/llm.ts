@@ -1,7 +1,13 @@
 import { logPauseRefusal, pauseState } from "./budgets/pause";
-import { allowGoPreviewCall, goPreviewLimited } from "./budgets/preview-ai";
+import { pilotAiPolicy, reservePilotAiAttempt, settlePilotAiAttempt } from "./budgets/preview-ai";
 import type { ProviderUsageObservation } from "./workspace/provider-usage";
 import type { ExecutionBudget } from "./jobs/execution-budget";
+import {
+  PILOT_AI_BASE_URL, PILOT_AI_BRANCH, PILOT_AI_MODEL,
+  classifyPilotAiFailure, resolvePilotOpenCodeCredential, validatePilotAiScope,
+  type PilotAiFailureCategory, type PilotAiObservation, type PilotAiProviderError, type PilotAiReservation, type PilotAiScope,
+} from "./studio/pilot-ai";
+import { createPilotAiStreamEvidence, observationFromEvidence, parsePilotAiJsonEvidence } from "./studio/pilot-ai-evidence";
 
 // Centralized LLM gateway client.
 //
@@ -21,9 +27,11 @@ import type { ExecutionBudget } from "./jobs/execution-budget";
 // MissingSessionID unless the request carries `x-opencode-session` (one stable id
 // per conversation) and the client names itself in User-Agent
 // (https://opencode.ai/docs/go/#where-can-i-use-it).
-const OPENCODE_BASE_URL = "https://opencode.ai/inference/go/v1";
+const OPENCODE_ORIGIN = "https://opencode.ai";
+const OPENCODE_BASE_URL = `${OPENCODE_ORIGIN}/inference/go/v1`;
 const USER_AGENT = "sme-scanner/1.0";
-const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+const OPENROUTER_ORIGIN = "https://openrouter.ai";
+const OPENROUTER_BASE_URL = `${OPENROUTER_ORIGIN}/api/v1`;
 const OPENCODE_MODEL = "deepseek-v4.1-flash";
 const OPENROUTER_MODEL = "openai/gpt-4o-mini";
 
@@ -36,19 +44,38 @@ const BASE_URL = (process.env.LLM_BASE_URL ?? "").trim().replace(/\/$/, "");
 const MODEL = (process.env.LLM_MODEL ?? "").trim();
 const REFERER = process.env.NEXT_PUBLIC_APP_URL ?? "https://smescanner.fimmick.com";
 
+function httpsOrigin(baseUrl: string): string | null {
+  try {
+    const url = new URL(baseUrl);
+    return url.protocol === "https:" && !url.username && !url.password ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
 function resolveLLMConfig() {
+  if (process.env.VERCEL_ENV === "preview" && process.env.VERCEL_GIT_COMMIT_REF?.trim() === PILOT_AI_BRANCH) {
+    const { slot, apiKey } = resolvePilotOpenCodeCredential();
+    if (slot === "standby") {
+      return { apiKey, baseUrl: PILOT_AI_BASE_URL, model: PILOT_AI_MODEL, configured: Boolean(apiKey), usingOpenCodeBase: true };
+    }
+  }
+
   const hasOpenCodeKey = OPENCODE_API_KEY.length > 0 || LLM_API_KEY.length > 0;
   const hasOpenRouterKey = OPENROUTER_KEY.length > 0;
   const baseUrl = BASE_URL || (hasOpenCodeKey ? OPENCODE_BASE_URL : hasOpenRouterKey ? OPENROUTER_BASE_URL : OPENCODE_BASE_URL);
-  const usingOpenRouterBase = baseUrl.includes("openrouter.ai");
-  const usingOpenCodeBase = baseUrl.includes("opencode.ai");
+  const origin = httpsOrigin(baseUrl);
+  const usingOpenRouterBase = origin === OPENROUTER_ORIGIN;
+  const usingOpenCodeBase = origin === OPENCODE_ORIGIN;
 
   let apiKey = "";
   if (usingOpenRouterBase) {
     apiKey = OPENROUTER_KEY;
   } else if (usingOpenCodeBase) {
     apiKey = OPENCODE_API_KEY || LLM_API_KEY;
-  } else {
+  } else if (!/opencode\.ai|openrouter\.ai/i.test(baseUrl)) {
+    // Preserve explicitly configured custom gateways. A misconfigured named
+    // provider must never fall through to the other gateway's credentials.
     apiKey = OPENCODE_API_KEY || LLM_API_KEY || OPENROUTER_KEY;
   }
 
@@ -63,27 +90,58 @@ export function llmConfigured(): boolean {
   return resolveLLMConfig().configured;
 }
 
+/** The model and provider selected by the native transport, safe to persist. */
+export function llmTransportIdentity(): { model: string; provider?: "opencode" } {
+  const { model, configured, usingOpenCodeBase } = resolveLLMConfig();
+  return configured && usingOpenCodeBase ? { model, provider: "opencode" } : { model };
+}
+
 /** Host only, never the full URL/key, for a failure log. */
 function providerHost(baseUrl: string): string {
   try { return new URL(baseUrl).hostname; } catch { return "invalid"; }
 }
 
+const PROVIDER_DETAIL_RE = /^[A-Za-z0-9_.:-]{1,80}$/;
+const PROVIDER_ERROR_BODY_LIMIT = 2000;
+
+/** Read at most a small prefix of an error body so a faulty provider cannot make logging unbounded. */
+async function readBoundedProviderBody(resp: Response): Promise<string> {
+  const reader = resp.body?.getReader();
+  if (!reader) return typeof resp.text === "function" ? (await resp.text()).slice(0, PROVIDER_ERROR_BODY_LIMIT) : "";
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    while (text.length < PROVIDER_ERROR_BODY_LIMIT) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+      if (text.length >= PROVIDER_ERROR_BODY_LIMIT) {
+        try { await reader.cancel(); } catch { /* best-effort body cleanup */ }
+        break;
+      }
+    }
+    text += decoder.decode();
+    return text.slice(0, PROVIDER_ERROR_BODY_LIMIT);
+  } catch {
+    return "";
+  } finally {
+    try { reader.releaseLock(); } catch { /* reader may already be released after cancel */ }
+  }
+}
+
 /**
- * Allowlisted provider failure metadata for operations. The response body is
- * read only outside tests, and only `error.code` / `error.type` values matching
- * a strict safe pattern are logged — never `error.message`, which can echo the
- * prompt. This is enough to tell apart e.g. invalid_model / missing_session /
- * unsupported_parameter without weakening the redaction contract.
+ * Allowlisted provider failure metadata for operations and the durable pilot
+ * ledger. Only `error.code` and `error.type` are considered. The free-form
+ * message is never read into a result: it can echo the prompt.
  */
 async function providerErrorFields(resp: Response): Promise<{ providerCode?: string; providerType?: string }> {
-  if (process.env.NODE_ENV === "test") return {};
   try {
-    const text = (await resp.text()).slice(0, 2000);
+    const text = await readBoundedProviderBody(resp);
     const data: unknown = JSON.parse(text);
     const error = data && typeof data === "object" ? (data as { error?: unknown }).error : undefined;
     const pick = (key: "code" | "type"): string | undefined => {
       const value = error && typeof error === "object" ? (error as Record<string, unknown>)[key] : undefined;
-      return typeof value === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(value) ? value : undefined;
+      return typeof value === "string" && PROVIDER_DETAIL_RE.test(value) ? value : undefined;
     };
     const code = pick("code");
     const type = pick("type");
@@ -93,10 +151,32 @@ async function providerErrorFields(resp: Response): Promise<{ providerCode?: str
   }
 }
 
-async function logProviderError(resp: Response, model: string, baseUrl: string, signal?: AbortSignal): Promise<void> {
-  const diagnostics = process.env.NODE_ENV === "test" ? {} : { model, provider: providerHost(baseUrl), ...(await providerErrorFields(resp)) };
+function logProviderDiagnostics(resp: Response, model: string, baseUrl: string, fields: { providerCode?: string; providerType?: string }, signal?: AbortSignal): void {
   if (signal?.aborted) return;
-  console.error("[llm] API error", { status: resp.status, ...diagnostics });
+  console.error("[llm] API error", { status: resp.status, model, provider: providerHost(baseUrl), ...fields });
+}
+
+async function logProviderError(resp: Response, model: string, baseUrl: string, signal?: AbortSignal): Promise<void> {
+  if (process.env.NODE_ENV === "test") {
+    if (!signal?.aborted) console.error("[llm] API error", { status: resp.status });
+    return;
+  }
+  const fields = await providerErrorFields(resp);
+  logProviderDiagnostics(resp, model, baseUrl, fields, signal);
+}
+
+async function pilotProviderHttpError(resp: Response): Promise<PilotAiProviderError> {
+  const fields = process.env.NODE_ENV === "test" ? {} : await providerErrorFields(resp);
+  return { httpStatus: resp.status, ...fields };
+}
+
+function logPilotProviderHttpError(resp: Response, failure: PilotAiProviderError): void {
+  if (process.env.NODE_ENV === "test") return;
+  const { model, baseUrl } = resolveLLMConfig();
+  logProviderDiagnostics(resp, model, baseUrl, {
+    ...(failure.providerCode ? { providerCode: failure.providerCode } : {}),
+    ...(failure.providerType ? { providerType: failure.providerType } : {}),
+  });
 }
 
 export interface LLMOptions {
@@ -127,6 +207,7 @@ export interface LLMOptions {
   usageSettlementTimeoutMs?: number;
   onUsageObservation?: (observation: ProviderUsageObservation) => Promise<void>;
   deferUsageSettlement?: (work: Promise<unknown>) => void;
+  pilotAi?: PilotAiScope & { attemptId?: string };
 }
 
 export interface LLMUsage {
@@ -140,12 +221,12 @@ export interface LLMResult {
   usage: LLMUsage;
 }
 
-export type LLMFailureCode = "ai_paused" | "provider_unconfigured" | "provider_auth_failed"
+export type LLMFailureCode = "ai_paused" | "ai_budget_reached" | "ai_accounting_pending" | "provider_unconfigured" | "provider_auth_failed"
   | "provider_rate_limited" | "provider_unavailable" | "timeout" | "network_error"
   | "no_model_output" | "invalid_provider_response" | "usage_record_failed" | "provider_usage_pending";
 export type LLMOutcome =
   | { ok: true; result: LLMResult }
-  | { ok: false; code: LLMFailureCode; retryable: boolean; status?: number; retryAfterSeconds?: number; usage?: LLMUsage; usagePending?: boolean };
+  | { ok: false; code: LLMFailureCode; retryable: boolean; status?: number; retryAfterSeconds?: number; usage?: LLMUsage; usagePending?: boolean; providerFailure?: PilotAiFailureCategory };
 
 function readUsage(data: unknown): LLMUsage {
   const usage = (data as { usage?: Record<string, unknown> } | null)?.usage;
@@ -232,7 +313,7 @@ export function settlementCeilingMs(outputMs: number): number {
 }
 
 /** Opt-in tracked transport: work abort stops I/O, while admitted accounting uses the final reserve. */
-async function budgetedTrackedCompletion(request: (signal: AbortSignal) => Promise<Response>, opts: LLMOptions, budget: ExecutionBudget): Promise<LLMOutcome> {
+async function budgetedTrackedCompletion(request: (signal: AbortSignal) => Promise<Response>, opts: LLMOptions, budget: ExecutionBudget, pilotGate?: PilotGate): Promise<LLMOutcome> {
   const timedOut: LLMOutcome = { ok: false, code: "timeout", retryable: false, usagePending: true };
   const remaining = budget.remainingMs();
   const finalRemaining = () => Math.max(0, budget.cleanupRemainingMs?.() ?? budget.remainingMs());
@@ -261,6 +342,20 @@ async function budgetedTrackedCompletion(request: (signal: AbortSignal) => Promi
       if (finalRemaining() <= 0) throw new Error("usage_record_timeout");
     } finally { clearTimeout(timer); }
   };
+  const observePilot = async (observation: PilotAiObservation, limitMs = finalRemaining()): Promise<void> => {
+    const allowance = Math.min(limitMs, finalRemaining());
+    if (allowance <= 0) throw new Error("usage_record_timeout");
+    observationStarted = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const recorded = await Promise.race([
+        reportPilotAttempt(opts, pilotGate!, observation),
+        new Promise<boolean>((_, reject) => { timer = setTimeout(() => reject(new Error("usage_record_timeout")), allowance); }),
+      ]);
+      if (!recorded) throw new Error("usage_record_failed");
+      if (finalRemaining() <= 0) throw new Error("usage_record_timeout");
+    } finally { clearTimeout(timer); }
+  };
   const attribution = () => providerRequestId ? { providerRequestId } : {};
   const settlement = (async (): Promise<LLMOutcome> => {
     try {
@@ -268,6 +363,12 @@ async function budgetedTrackedCompletion(request: (signal: AbortSignal) => Promi
       const headerId = response.headers?.get("x-request-id");
       if (headerId && /^[\w.:-]{1,200}$/.test(headerId)) providerRequestId = headerId;
       if (!response.ok) {
+        if (pilotGate) {
+          const failure = await pilotProviderHttpError(response);
+          logPilotProviderHttpError(response, failure);
+          await observePilot(pilotObservation(pilotGate.reservation.attemptId, "unknown", null, null, "provider_http_error", pilotHeaderId(response), failure));
+          return pilotBlockedOutcome("ai_accounting_pending", true, { providerFailure: classifyPilotAiFailure(failure) });
+        }
         const status = response.status;
         const code = status === 401 || status === 403 ? "provider_auth_failed" : status === 429 ? "provider_rate_limited" : "provider_unavailable";
         await observe({ state: status >= 500 ? "unknown" : "rejected", usage: { inputTokens: null, outputTokens: null }, reason: code, late, ...attribution() });
@@ -275,6 +376,22 @@ async function budgetedTrackedCompletion(request: (signal: AbortSignal) => Promi
         return { ok: false, code, status, retryable: status === 429,
           ...(status >= 500 ? { usagePending: true } : {}),
           ...(status === 429 && retry && /^\d+$/.test(retry) && Number(retry) <= 3600 ? { retryAfterSeconds: Number(retry) } : {}) };
+      }
+      if (pilotGate) {
+        let data: unknown;
+        try { data = await deadline.wait(response.json()); }
+        catch { throw new Error("invalid_provider_response"); }
+        const evidence = parsePilotAiJsonEvidence(data, pilotHeaderId(response));
+        const observation = observationFromEvidence(pilotGate.reservation.attemptId, evidence);
+        await observePilot(observation);
+        if (!evidence.complete) return pilotBlockedOutcome("ai_accounting_pending", true, { usage: pilotUsage(evidence) });
+        const content = (data as { choices?: Array<{ message?: { content?: unknown } }> } | null)?.choices?.[0]?.message?.content;
+        if (typeof content !== "string") return { ok: false, code: "invalid_provider_response", retryable: false, usage: pilotUsage(evidence) };
+        if (!content.trim()) {
+          logEmptyModelOutput(data, pilotUsage(evidence));
+          return { ok: false, code: "no_model_output", retryable: false, usage: pilotUsage(evidence) };
+        }
+        return { ok: true, result: { text: content.trim(), usage: pilotUsage(evidence) } };
       }
       let data: unknown;
       try { data = await deadline.wait(response.json()); }
@@ -294,11 +411,19 @@ async function budgetedTrackedCompletion(request: (signal: AbortSignal) => Promi
         return { ok: false, code: "no_model_output", retryable: false, usage };
       }
       return { ok: true, result: { text: content.trim(), usage } };
-    } catch {
+    } catch (error) {
       // An already-started observation belongs to the caller's DB lifetime;
       // never launch a conflicting second write when its acknowledgement stalls.
-      if (observationStarted) return { ok: false, code: "usage_record_failed", retryable: false, usagePending: true };
+      if (observationStarted) return pilotGate ? pilotBlockedOutcome("ai_accounting_pending", true) : { ok: false, code: "usage_record_failed", retryable: false, usagePending: true };
       const timeout = deadline.signal.aborted;
+      if (pilotGate) {
+        const reason = error instanceof Error && error.message === "invalid_provider_response"
+          ? "invalid_provider_response" : timeout ? "timeout" : "network_error";
+        try {
+          await observePilot(pilotObservation(pilotGate.reservation.attemptId, "unknown", null, null, reason), 1000);
+        } catch { return pilotBlockedOutcome("ai_accounting_pending", true, { providerFailure: "provider_unavailable" }); }
+        return pilotBlockedOutcome("ai_accounting_pending", true, { providerFailure: "provider_unavailable" });
+      }
       try {
         await observe({ state: "unknown", usage: { inputTokens: null, outputTokens: null },
           reason: timeout ? "settlement_timeout" : "network_error", late: late || timeout, ...attribution() }, 1000);
@@ -331,8 +456,8 @@ async function budgetedTrackedCompletion(request: (signal: AbortSignal) => Promi
  * A killed host can leave the prior durable reservation pending; it is never
  * reinterpreted as zero or permission to make another request.
  */
-async function trackedCompletion(request: (signal: AbortSignal) => Promise<Response>, opts: LLMOptions): Promise<LLMOutcome> {
-  if (opts.executionBudget) return budgetedTrackedCompletion(request, opts, opts.executionBudget);
+async function trackedCompletion(request: (signal: AbortSignal) => Promise<Response>, opts: LLMOptions, pilotGate?: PilotGate): Promise<LLMOutcome> {
+  if (opts.executionBudget) return budgetedTrackedCompletion(request, opts, opts.executionBudget, pilotGate);
   const controller = new AbortController();
   const outputMs = opts.timeoutMs ?? 20_000;
   const settlementMs = Math.max(outputMs, Math.min(opts.usageSettlementTimeoutMs ?? outputMs, settlementCeilingMs(outputMs)));
@@ -348,12 +473,20 @@ async function trackedCompletion(request: (signal: AbortSignal) => Promise<Respo
     let outcome = timedOut;
     let observationTimer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([
-        observe({ state: "unknown", usage: { inputTokens: null, outputTokens: null },
-          reason: "settlement_timeout", late: true, ...(providerRequestId ? { providerRequestId } : {}) }),
-        new Promise<never>((_, reject) => { observationTimer = setTimeout(() => reject(new Error("usage_record_timeout")), 1000); }),
-      ]);
-    } catch { outcome = { ok: false, code: "usage_record_failed", retryable: false, usagePending: true }; }
+      if (pilotGate) {
+        const recorded = await Promise.race([
+          reportPilotAttempt(opts, pilotGate, pilotObservation(pilotGate.reservation.attemptId, "unknown", null, null, "timeout", providerRequestId)),
+          new Promise<boolean>((_, reject) => { observationTimer = setTimeout(() => reject(new Error("usage_record_timeout")), 1000); }),
+        ]);
+        if (!recorded) outcome = pilotBlockedOutcome("ai_accounting_pending", true);
+      } else {
+        await Promise.race([
+          observe({ state: "unknown", usage: { inputTokens: null, outputTokens: null },
+            reason: "settlement_timeout", late: true, ...(providerRequestId ? { providerRequestId } : {}) }),
+          new Promise<never>((_, reject) => { observationTimer = setTimeout(() => reject(new Error("usage_record_timeout")), 1000); }),
+        ]);
+      }
+    } catch { outcome = pilotGate ? pilotBlockedOutcome("ai_accounting_pending", true) : { ok: false, code: "usage_record_failed", retryable: false, usagePending: true }; }
     finally { clearTimeout(observationTimer); }
     closeSettlement(outcome);
   }, settlementMs);
@@ -364,6 +497,12 @@ async function trackedCompletion(request: (signal: AbortSignal) => Promise<Respo
       const headerId = response.headers?.get("x-request-id");
       if (headerId && /^[\w.:-]{1,200}$/.test(headerId)) providerRequestId = headerId;
       if (!response.ok) {
+        if (pilotGate) {
+          const failure = await pilotProviderHttpError(response);
+          logPilotProviderHttpError(response, failure);
+          await reportPilotAttempt(opts, pilotGate, pilotObservation(pilotGate.reservation.attemptId, "unknown", null, null, "provider_http_error", pilotHeaderId(response), failure));
+          return pilotBlockedOutcome("ai_accounting_pending", true, { providerFailure: classifyPilotAiFailure(failure) });
+        }
         const code = response.status === 401 || response.status === 403 ? "provider_auth_failed"
           : response.status === 429 ? "provider_rate_limited" : "provider_unavailable";
         // Never read an error body: it can echo merchant prompts.
@@ -374,11 +513,26 @@ async function trackedCompletion(request: (signal: AbortSignal) => Promise<Respo
           ...(response.status >= 500 ? { usagePending: true } : {}),
           ...(response.status === 429 && retry && /^\d+$/.test(retry) && Number(retry) <= 3600 ? { retryAfterSeconds: Number(retry) } : {}) };
       }
+      if (pilotGate) {
+        let data: unknown;
+        try { data = await response.json(); }
+        catch { await reportPilotAttempt(opts, pilotGate, pilotObservation(pilotGate.reservation.attemptId, "unknown", null, null, "invalid_provider_response", providerRequestId)); return pilotBlockedOutcome("ai_accounting_pending", true, { providerFailure: "provider_unavailable" }); }
+        if (closed) return hardEnd;
+        const evidence = parsePilotAiJsonEvidence(data, pilotHeaderId(response));
+        const recorded = await reportPilotAttempt(opts, pilotGate, observationFromEvidence(pilotGate.reservation.attemptId, evidence));
+        if (!recorded || !evidence.complete) return pilotBlockedOutcome("ai_accounting_pending", true, { usage: pilotUsage(evidence) });
+        const content = (data as { choices?: Array<{ message?: { content?: unknown } }> } | null)?.choices?.[0]?.message?.content;
+        if (typeof content !== "string") return { ok: false, code: "invalid_provider_response", retryable: false, usage: pilotUsage(evidence) };
+        if (!content.trim()) logEmptyModelOutput(data, pilotUsage(evidence));
+        return content.trim() ? { ok: true, result: { text: content.trim(), usage: pilotUsage(evidence) } }
+          : { ok: false, code: "no_model_output", retryable: false, usage: pilotUsage(evidence) };
+      }
       let data: unknown;
       try { data = await response.json(); }
       catch {
         if (closed) return hardEnd;
-        await observe({ state: "unknown", usage: { inputTokens: null, outputTokens: null }, reason: "invalid_provider_response", late });
+        await observe({ state: "unknown", usage: { inputTokens: null, outputTokens: null },
+          reason: "invalid_provider_response", late, ...(providerRequestId ? { providerRequestId } : {}) });
         return { ok: false, code: "invalid_provider_response", retryable: false, usagePending: true };
       }
       if (closed) return hardEnd;
@@ -393,6 +547,13 @@ async function trackedCompletion(request: (signal: AbortSignal) => Promise<Respo
         : { ok: false, code: "no_model_output", retryable: false, usage };
     } catch (error) {
       if (closed) return hardEnd;
+      if (pilotGate) {
+        try {
+          const recorded = await reportPilotAttempt(opts, pilotGate, pilotObservation(pilotGate.reservation.attemptId, "unknown", null, null, "network_error", providerRequestId));
+          if (!recorded) return pilotBlockedOutcome("ai_accounting_pending", true);
+        } catch { return pilotBlockedOutcome("ai_accounting_pending", true); }
+        return pilotBlockedOutcome("ai_accounting_pending", true);
+      }
       try {
         await observe({ state: "unknown", usage: { inputTokens: null, outputTokens: null }, reason: "network_error", late,
           ...(providerRequestId ? { providerRequestId } : {}) });
@@ -409,6 +570,110 @@ async function trackedCompletion(request: (signal: AbortSignal) => Promise<Respo
   let outputTimer: ReturnType<typeof setTimeout>;
   const outputEnd = new Promise<LLMOutcome>(resolve => { outputTimer = setTimeout(() => { late = true; resolve(timedOut); }, outputMs); });
   try { return await Promise.race([settlement, outputEnd]); } finally { clearTimeout(outputTimer!); }
+}
+
+interface PilotGate { reservation: PilotAiReservation; }
+type PilotAdmission =
+  | { state: "inactive" }
+  | { state: "blocked"; outcome: LLMOutcome }
+  | { state: "active"; gate: PilotGate };
+
+function pilotBlockedOutcome(
+  code: "ai_paused" | "ai_budget_reached" | "ai_accounting_pending",
+  usagePending = code === "ai_accounting_pending",
+  extra: Partial<Extract<LLMOutcome, { ok: false }>> = {},
+): Extract<LLMOutcome, { ok: false }> {
+  return { ok: false, code, retryable: false, ...(usagePending ? { usagePending: true } : {}), ...extra };
+}
+
+function pilotHeaderId(response: Response): string | null {
+  const value = response.headers?.get("x-request-id");
+  return value && /^[\w.:-]{1,200}$/.test(value) ? value : null;
+}
+
+function pilotObservation(
+  attemptId: string,
+  state: PilotAiObservation["state"],
+  inputTokens: number | null,
+  outputTokens: number | null,
+  reason: PilotAiObservation["reason"],
+  providerRequestId?: string | null,
+  providerError?: PilotAiProviderError,
+): PilotAiObservation {
+  return {
+    attemptId, state, inputTokens, outputTokens, reason,
+    ...(providerRequestId ? { providerRequestId } : {}),
+    ...(providerError ? { providerError } : {}),
+  };
+}
+
+async function admitPilotAttempt(opts: LLMOptions, input?: string | readonly { role: string; content: string }[]): Promise<PilotAdmission> {
+  const policy = pilotAiPolicy();
+  if (policy.state === "inactive") return { state: "inactive" };
+  if (policy.state === "blocked") return { state: "blocked", outcome: pilotBlockedOutcome("ai_paused", false) };
+  if (opts.executionBudget && (opts.executionBudget.signal.aborted || opts.executionBudget.remainingMs() <= 0)) {
+    return { state: "blocked", outcome: { ok: false, code: "timeout", retryable: false } };
+  }
+  const scope = opts.pilotAi;
+  if (!scope || !validatePilotAiScope(scope) || !policy.allowedWorkspaceIds.includes(scope.workspaceId.toLowerCase())) {
+    return { state: "blocked", outcome: pilotBlockedOutcome("ai_paused", false) };
+  }
+  if ((scope.purpose === "assistant_draft" || scope.purpose === "campaign_generate") && !scope.runId) {
+    return { state: "blocked", outcome: pilotBlockedOutcome("ai_paused", false) };
+  }
+  if ((scope.purpose === "studio_classify" || scope.purpose === "studio_answer") && !scope.conversationId) {
+    return { state: "blocked", outcome: pilotBlockedOutcome("ai_paused", false) };
+  }
+  const maxTokens = opts.maxTokens ?? 1000;
+  if (!Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > 6000) {
+    return { state: "blocked", outcome: pilotBlockedOutcome("ai_paused", false) };
+  }
+  if (typeof input === "string") {
+    if (Buffer.byteLength(JSON.stringify([{ role: "user", content: input }]), "utf8") > 48 * 1024) {
+      return { state: "blocked", outcome: pilotBlockedOutcome("ai_paused", false) };
+    }
+  } else if (Array.isArray(input)) {
+    if (input.length > 128 || input.some(message => typeof message.content !== "string")
+        || Buffer.byteLength(JSON.stringify(input), "utf8") > 48 * 1024) {
+      return { state: "blocked", outcome: pilotBlockedOutcome("ai_paused", false) };
+    }
+  }
+  const attemptId = scope.attemptId ?? crypto.randomUUID();
+  const reserved = await reservePilotAiAttempt({ scope, attemptId, env: process.env });
+  if (!reserved.ok) return { state: "blocked", outcome: pilotBlockedOutcome(reserved.code) };
+  return { state: "active", gate: { reservation: reserved.reservation } };
+}
+
+async function reportPilotAttempt(opts: LLMOptions, gate: PilotGate, observation: PilotAiObservation): Promise<boolean> {
+  if (opts.onUsageObservation) {
+    const providerObservation: ProviderUsageObservation = {
+      state: observation.state,
+      usage: { inputTokens: observation.inputTokens, outputTokens: observation.outputTokens },
+      ...(observation.providerRequestId ? { providerRequestId: observation.providerRequestId } : {}),
+      reason: observation.reason,
+    };
+    try {
+      await opts.onUsageObservation(providerObservation);
+    } catch {
+      try {
+        await settlePilotAiAttempt({
+          reservation: gate.reservation,
+          observation: { ...observation, state: "unknown", reason: "settlement_record_failed", providerRequestId: undefined },
+        });
+      } catch { /* The reservation remains pending and blocks the next call. */ }
+      return false;
+    }
+  }
+  try {
+    const settled = await settlePilotAiAttempt({ reservation: gate.reservation, observation });
+    return settled.ok;
+  } catch {
+    return false;
+  }
+}
+
+function pilotUsage(evidence: { inputTokens: number | null; outputTokens: number | null }): LLMUsage {
+  return { inputTokens: evidence.inputTokens, outputTokens: evidence.outputTokens };
 }
 
 /**
@@ -438,15 +703,17 @@ export async function llmCompleteDetailed(prompt: string, opts: LLMOptions = {})
     return { ok: false, code: "provider_unconfigured", retryable: false };
   }
 
-  if (goPreviewLimited() && !await allowGoPreviewCall(baseUrl, model, [{ content: prompt }], opts.maxTokens)) {
-    return { ok: false, code: "ai_paused", retryable: false };
+  let admission: PilotAdmission = { state: "inactive" };
+  if (pilotAiPolicy().state !== "inactive") {
+    admission = await admitPilotAttempt(opts, prompt);
+    if (admission.state === "blocked") return admission.outcome;
   }
   const request = (signal: AbortSignal) => fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", "HTTP-Referer": REFERER,
       "User-Agent": USER_AGENT,
-      ...(usingOpenCodeBase ? { "x-opencode-session": opts.sessionId ?? crypto.randomUUID() } : {}),
+      ...(usingOpenCodeBase ? { "x-opencode-session": pilotSessionId(opts) } : {}),
     },
     body: JSON.stringify({
       model, messages: [{ role: "user", content: prompt }], max_tokens: opts.maxTokens ?? 1000,
@@ -459,6 +726,7 @@ export async function llmCompleteDetailed(prompt: string, opts: LLMOptions = {})
     }),
     signal,
   });
+  if (admission.state === "active") return trackedCompletion(request, opts, admission.gate);
   if (opts.onUsageObservation) return trackedCompletion(request, opts);
 
   const controller = requestDeadline(opts.timeoutMs ?? 20000, opts.executionBudget);
@@ -538,8 +806,12 @@ function chatHeaders(apiKey: string, usingOpenCodeBase: boolean, opts: LLMOption
     "Content-Type": "application/json",
     "HTTP-Referer": REFERER,
     "User-Agent": USER_AGENT,
-    ...(usingOpenCodeBase ? { "x-opencode-session": opts.sessionId ?? crypto.randomUUID() } : {}),
+    ...(usingOpenCodeBase ? { "x-opencode-session": pilotSessionId(opts) } : {}),
   };
+}
+
+function pilotSessionId(opts: LLMOptions): string {
+  return opts.sessionId ?? opts.pilotAi?.providerSessionId ?? crypto.randomUUID();
 }
 
 function chatBody(model: string, messages: LLMChatMessage[], opts: LLMOptions, usingOpenCodeBase: boolean, stream: boolean) {
@@ -572,8 +844,10 @@ export async function llmChatDetailed(messages: LLMChatMessage[], opts: LLMOptio
     return { ok: false, code: "provider_unconfigured", retryable: false };
   }
 
-  if (goPreviewLimited() && !await allowGoPreviewCall(baseUrl, model, messages, opts.maxTokens)) {
-    return { ok: false, code: "ai_paused", retryable: false };
+  let admission: PilotAdmission = { state: "inactive" };
+  if (pilotAiPolicy().state !== "inactive") {
+    admission = await admitPilotAttempt(opts, messages);
+    if (admission.state === "blocked") return admission.outcome;
   }
   const request = (signal: AbortSignal) => fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
@@ -581,6 +855,7 @@ export async function llmChatDetailed(messages: LLMChatMessage[], opts: LLMOptio
     body: JSON.stringify(chatBody(model, messages, opts, usingOpenCodeBase, false)),
     signal,
   });
+  if (admission.state === "active") return trackedCompletion(request, opts, admission.gate);
   if (opts.onUsageObservation) return trackedCompletion(request, opts);
 
   const controller = requestDeadline(opts.timeoutMs ?? 20000, opts.executionBudget);
@@ -645,12 +920,14 @@ export type LLMStreamOutcome =
       /** What arrived before the stream broke; the orchestrator stores it visibly. */
       text?: string;
       streamed?: boolean;
+      providerFailure?: PilotAiFailureCategory;
     };
 
 interface StreamFrame {
   done: boolean;
   text: string | null;
   usage: LLMUsage | null;
+  payload: Record<string, unknown> | null;
 }
 
 /**
@@ -663,7 +940,7 @@ function parseStreamFrame(line: string): StreamFrame | null {
   if (!trimmed.startsWith("data:")) return null;
   const data = trimmed.slice(5).trim();
   if (!data) return null;
-  if (data === "[DONE]") return { done: true, text: null, usage: null };
+  if (data === "[DONE]") return { done: true, text: null, usage: null, payload: null };
   let payload: unknown;
   try { payload = JSON.parse(data); } catch { return null; }
   if (!payload || typeof payload !== "object") return null;
@@ -676,8 +953,135 @@ function parseStreamFrame(line: string): StreamFrame | null {
   const content = typeof deltaContent === "string" ? deltaContent : typeof messageContent === "string" ? messageContent : null;
   const usageRaw = (payload as { usage?: unknown }).usage;
   const usage = usageRaw && typeof usageRaw === "object" ? readUsage(payload) : null;
-  if (content === null && usage === null) return null;
-  return { done: false, text: content, usage };
+  const hasId = typeof (payload as { id?: unknown }).id === "string";
+  if (content === null && usage === null && !hasId) return null;
+  return { done: false, text: content, usage, payload: payload as Record<string, unknown> };
+}
+
+async function pilotChatStreamDetailed(
+  messages: LLMChatMessage[],
+  opts: LLMOptions,
+  onDelta: (text: string) => void,
+  gate: PilotGate,
+  config: { apiKey: string; baseUrl: string; model: string; usingOpenCodeBase: boolean },
+  timeoutMs: number,
+): Promise<LLMStreamOutcome> {
+  const { apiKey, baseUrl, model, usingOpenCodeBase } = config;
+  const controller = requestDeadline(timeoutMs, opts.executionBudget);
+  let response: Response | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let text = "";
+  let sawToken = false;
+  let transportClosed = false;
+  const closeTransport = () => {
+    if (transportClosed) return;
+    transportClosed = true;
+    controller.abort();
+    if (reader) { try { void reader.cancel().catch(() => {}); } catch { /* best-effort cleanup */ } }
+    else cancelBody(response?.body);
+  };
+  const blocked = (
+    evidence: { inputTokens: number | null; outputTokens: number | null },
+    partial = text,
+    providerFailure?: PilotAiFailureCategory,
+  ): LLMStreamOutcome => ({
+    ok: false, code: "ai_accounting_pending", retryable: false, usagePending: true, streamed: true,
+    ...(partial ? { text: partial } : {}), usage: pilotUsage(evidence),
+    ...(providerFailure ? { providerFailure } : {}),
+  });
+  try {
+    let resp: Response;
+    try {
+      const request = (signal: AbortSignal) => fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: chatHeaders(apiKey, usingOpenCodeBase, opts),
+        body: JSON.stringify(chatBody(model, messages, opts, usingOpenCodeBase, true)),
+        signal,
+      });
+      resp = response = opts.executionBudget ? await deadlineFetch(request, controller) : await request(controller.signal);
+    } catch {
+      const reason = controller.signal.aborted ? "timeout" : "network_error";
+      await reportPilotAttempt(opts, gate, pilotObservation(gate.reservation.attemptId, "unknown", null, null, reason));
+      return blocked({ inputTokens: null, outputTokens: null }, "", "provider_unavailable");
+    }
+    if (!resp.ok) {
+      const failure = await pilotProviderHttpError(resp);
+      logPilotProviderHttpError(resp, failure);
+      await reportPilotAttempt(opts, gate, pilotObservation(gate.reservation.attemptId, "unknown", null, null, "provider_http_error", pilotHeaderId(resp), failure));
+      return blocked({ inputTokens: null, outputTokens: null }, "", classifyPilotAiFailure(failure));
+    }
+    if (!resp.body) {
+      await reportPilotAttempt(opts, gate, pilotObservation(gate.reservation.attemptId, "unknown", null, null, "invalid_provider_response", pilotHeaderId(resp)));
+      return blocked({ inputTokens: null, outputTokens: null }, "", "provider_unavailable");
+    }
+
+    reader = resp.body.getReader();
+    const evidence = createPilotAiStreamEvidence(pilotHeaderId(resp));
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finished = false;
+    const consume = (line: string) => {
+      if (opts.executionBudget) controller.check();
+      const frame = parseStreamFrame(line);
+      if (!frame) return;
+      if (frame.payload) evidence.observe(frame.payload);
+      if (frame.done) { finished = true; return; }
+      if (frame.text !== null && frame.text !== "") {
+        sawToken = true;
+        text += frame.text;
+        try { onDelta(frame.text); } catch { /* the reader went away; keep the text */ }
+      }
+    };
+    try {
+      while (!finished) {
+        if (opts.executionBudget) controller.check();
+        const { done, value } = opts.executionBudget ? await controller.wait(reader.read()) : await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let index = buffer.indexOf("\n");
+        while (index >= 0) {
+          consume(buffer.slice(0, index).replace(/\r$/, ""));
+          buffer = buffer.slice(index + 1);
+          if (finished) break;
+          index = buffer.indexOf("\n");
+        }
+      }
+      if (!finished && buffer.trim()) consume(buffer);
+    } catch {
+      const reason = controller.signal.aborted ? "timeout" : sawToken ? "stream_interrupted" : "network_error";
+      const result = evidence.finish(false);
+      await reportPilotAttempt(opts, gate, observationFromEvidence(gate.reservation.attemptId, { ...result, reason, complete: false }));
+      return blocked(result, undefined, "provider_unavailable");
+    }
+
+    const result = evidence.finish(finished);
+    const recorded = await reportPilotAttempt(opts, gate, observationFromEvidence(gate.reservation.attemptId, result));
+    if (!result.complete || !recorded) return blocked(result);
+    const trimmed = text.trim();
+    if (!trimmed) {
+      const remaining = opts.executionBudget?.remainingMs();
+      if (opts.executionBudget && (opts.executionBudget.signal.aborted || (remaining ?? 0) <= 0)) {
+        return { ok: false, code: "timeout", retryable: false, streamed: true };
+      }
+      const { attemptId: _attemptId, ...scope } = opts.pilotAi!;
+      const outcome = await llmChatDetailed(messages, {
+        ...opts, timeoutMs: remaining === undefined ? timeoutMs : Math.min(timeoutMs, remaining),
+        pilotAi: scope,
+      });
+      return outcome.ok
+        ? { ok: true, result: outcome.result, streamed: false }
+        : { ...outcome, streamed: false };
+    }
+    return { ok: true, result: { text: trimmed, usage: pilotUsage(result) }, streamed: true };
+  } catch {
+    try {
+      await reportPilotAttempt(opts, gate, pilotObservation(gate.reservation.attemptId, "unknown", null, null, "network_error"));
+    } catch { /* reservation stays blocking */ }
+    return blocked({ inputTokens: null, outputTokens: null }, "", "provider_unavailable");
+  } finally {
+    controller.dispose();
+    if (opts.executionBudget) closeTransport();
+  }
 }
 
 /**
@@ -704,11 +1108,18 @@ export async function llmChatStreamDetailed(
     console.error("[llm] unavailable", { category: "provider_unconfigured" });
     return { ok: false, code: "provider_unconfigured", retryable: false, streamed: true };
   }
-  if (goPreviewLimited() && !await allowGoPreviewCall(baseUrl, model, messages, opts.maxTokens)) {
-    return { ok: false, code: "ai_paused", retryable: false, streamed: true };
+  let admission: PilotAdmission = { state: "inactive" };
+  if (pilotAiPolicy().state !== "inactive") {
+    admission = await admitPilotAttempt(opts, messages);
+    if (admission.state === "blocked") {
+      return { ...(admission.outcome as Extract<LLMOutcome, { ok: false }>), streamed: true } as LLMStreamOutcome;
+    }
   }
 
   const timeoutMs = Math.min(opts.timeoutMs ?? 20_000, MAX_TIMEOUT_MS);
+  if (admission.state === "active") {
+    return pilotChatStreamDetailed(messages, opts, onDelta, admission.gate, { apiKey, baseUrl, model, usingOpenCodeBase }, timeoutMs);
+  }
   const controller = requestDeadline(timeoutMs, opts.executionBudget);
   let response: Response | undefined;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;

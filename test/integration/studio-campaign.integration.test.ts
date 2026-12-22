@@ -4,7 +4,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { applyMigrations } from "../../scripts/neon/migrations";
 import { startNeonDatabaseFixture, type NeonDatabaseFixture } from "./neon-database";
 import { withTransaction } from "../../lib/db/transaction";
-import { reservePreviewAttempt } from "../../lib/budgets/preview-ai";
+import { pilotAiLedger, recordPilotAiBaseline } from "../../lib/repositories/pilot-ai-ledger";
+import { pilotAiBucketKey, pilotAiBudgetDigest } from "../../lib/studio/pilot-ai";
 import { actionRunRepository, artifactRepository, type QueueActionRunInput } from "../../lib/repositories/artifacts";
 import { actionMutationRepository } from "../../lib/repositories/action-mutations";
 import { studioRepository } from "../../lib/repositories/studio";
@@ -45,18 +46,34 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     fixture?.stop();
   });
 
-  it("atomically limits the entire protected preview across concurrent calls, age and restarts", async () => {
+  it("retains the protected preview counter and enforces its 20-attempt ceiling", async () => {
     const id = randomUUID();
-    const reserve = () => reservePreviewAttempt(runtime, id);
-    const decisions = await Promise.all(Array.from({ length: 24 }, reserve));
-    expect(decisions.filter(Boolean)).toHaveLength(20);
-    const key = "studio-preview-ai:" + id;
+    const key = pilotAiBucketKey(id);
+    const workspaceId = (await runtime.query("INSERT INTO workspaces(slug,market,timezone) VALUES($1,'hk','Asia/Hong_Kong') RETURNING id", [randomUUID()])).rows[0].id as string;
+    await runtime.query(
+      "INSERT INTO rate_limit_buckets(bucket_key, window_started_at, request_count, updated_at, expires_at) VALUES($1, now(), 19, now(), 'infinity')", [key],
+    );
+    expect(await recordPilotAiBaseline(runtime, { bucketKey: key, expectedCount: 19, evidenceDigest: "c".repeat(64), operatorCode: "IT-01" })).toEqual({ ok: true });
+    const ledger = pilotAiLedger(runtime);
+    const policy = {
+      state: "active" as const,
+      bucketKey: key,
+      budgetDigest: pilotAiBudgetDigest(key),
+      allowedWorkspaceIds: [workspaceId],
+      ownerMaxReservations: 20,
+      sessionId: randomUUID(),
+      sessionMaxReservations: 3,
+    };
+    const scope = { workspaceId, actorId, purpose: "studio_answer" as const, conversationId: randomUUID(), providerSessionId: randomUUID() };
+    const reserved = await ledger.reserve({ policy, scope, attemptId: randomUUID() });
+    expect(reserved).toMatchObject({ ok: true, reservation: { slot: 20 } });
+    if (!reserved.ok) throw new Error("expected slot 20");
+    expect(await ledger.settle({ reservation: reserved.reservation, observation: { attemptId: reserved.reservation.attemptId, state: "rejected", inputTokens: 0, outputTokens: 0, reason: "deadline_before_dispatch" } })).toEqual({ ok: true });
+    expect(await ledger.reserve({ policy, scope, attemptId: randomUUID() })).toEqual({ ok: false, code: "ai_budget_reached" });
     const aged = await runtime.query(
       "UPDATE rate_limit_buckets SET window_started_at=now()-interval '2 days' WHERE bucket_key=$1 RETURNING request_count, expires_at > now()+interval '1 year' AS retained", [key],
     );
     expect(aged.rows).toEqual([{ request_count: 20, retained: true }]);
-    expect(await reserve()).toBe(false);
-    expect(await reservePreviewAttempt(runtime, randomUUID())).toBe(true);
   });
 
   async function example(atShop = false) {
@@ -686,6 +703,40 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Guided campaign transactio
     expect((await runtime.query("SELECT id FROM output_versions WHERE action_id=$1", [actionId])).rows).toEqual([{ id: first.versionId }]);
     const run = (await runtime.query("SELECT output,input_tokens,output_tokens FROM action_runs WHERE id=$1", [result.runId])).rows[0];
     expect(run).toMatchObject({ output: null, input_tokens: 30, output_tokens: 24 });
+    const { rows } = await runtime.query(
+      "SELECT payload FROM audit_events WHERE entity_id=$1 AND event='run.failed'", [result.runId],
+    );
+    expect(rows).toEqual([{ payload: {
+      locale: "zh-HK", agent_key: "promotion_copy", action_id: actionId, reason: "campaign_too_long",
+      length_correction: { limit: 20, original: 34, final: 34, corrected: false },
+    } }]);
+  });
+
+  it("audits a dispatched length correction on success without storing campaign wording in the payload", async () => {
+    const { actionId, submit, llm } = await scenario();
+    const first = await submit();
+    const original = await llm.mock.results[0].value;
+    const body = JSON.parse(original.text).body;
+    llm.mockResolvedValueOnce({ ...original, text: JSON.stringify({ title: "Lunch", body: `${body} 😋` }) });
+    const result = await submit({
+      requestId: randomUUID(), baseVersionId: first.versionId, refinement: "At most 34 characters",
+    });
+    expect(result).toMatchObject({ state: "succeeded", versionNo: 2 });
+    expect(llm).toHaveBeenCalledTimes(3);
+    const { rows } = await runtime.query(
+      "SELECT payload FROM audit_events WHERE entity_id IN ($1,$2) AND event='run.succeeded' ORDER BY entity_id=$1 DESC",
+      [first.runId, result.runId],
+    );
+    expect(rows).toEqual([
+      { payload: {
+        locale: "zh-HK", agent_key: "promotion_copy", action_id: actionId,
+        version_id: first.versionId, version_no: 1,
+      } },
+      { payload: {
+        locale: "zh-HK", agent_key: "promotion_copy", action_id: actionId, version_id: result.versionId, version_no: 2,
+        length_correction: { limit: 34, original: 36, final: 34, corrected: true },
+      } },
+    ]);
   });
 
   it("recovers an empty completion from the audit reason before and after a successful retry", async () => {

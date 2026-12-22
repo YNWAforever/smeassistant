@@ -7,7 +7,9 @@ import { observePageReads, prepareFixtureDocument } from "./page-readiness";
 export async function restrictToLoopback(context: BrowserContext) {
   await context.route("**/*", route => {
     const url = new URL(route.request().url());
-    return ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ? route.continue() : route.abort("blockedbyclient");
+    // fallback lets a test route handle the same request. continue() claims it
+    // and a later abort or fulfill then fails with "Route is already handled".
+    return ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ? route.fallback() : route.abort("blockedbyclient");
   });
 }
 

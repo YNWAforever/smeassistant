@@ -43,6 +43,21 @@ export default async function OffersMode(props: OwnerPageProps) {
     .filter((asset) => asset.location_id === null || scope === null || scope.includes(asset.location_id))
     .map((asset) => ({ id: asset.id, filename: asset.filename, locationId: asset.location_id }));
 
+  const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+  const requestedEdit = page.query?.editOffer;
+  const editTarget = requestedEdit && uuid.test(requestedEdit)
+    ? offers.find((offer) => offer.id === requestedEdit.toLowerCase())
+    : undefined;
+  const initialEditOfferId = editTarget && canManageOffer(membership, editTarget.locationId) ? editTarget.id : null;
+  const requestedLocation = page.query?.location;
+  const locationSlug = requestedLocation === "all" || ctx.locations.some((location) => location.slug === requestedLocation)
+    ? requestedLocation
+    : "all";
+  const chat = page.query?.chat && uuid.test(page.query.chat) ? page.query.chat.toLowerCase() : null;
+  const studioReturnHref = page.query?.fromStudio === "1"
+    ? `/${page.locale}/owner/${page.workspaceSlug}/conversation?location=${encodeURIComponent(locationSlug ?? "all")}${chat ? `&chat=${chat}` : "&new=1&ask=promote_offer"}`
+    : null;
+
   return (
     <OffersView
       locale={page.locale}
@@ -56,6 +71,8 @@ export default async function OffersMode(props: OwnerPageProps) {
       locations={ctx.locations.map((location) => ({ id: location.id, slug: location.slug, name: location.name }))}
       assets={assets}
       selectedLocationId={selectedLocationId}
+      initialEditOfferId={initialEditOfferId}
+      studioReturnHref={studioReturnHref}
     />
   );
 }

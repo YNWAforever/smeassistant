@@ -1,3 +1,5 @@
+import type { Market } from "@sme-scanner/region"
+import { resolveMarketParam, withMarket } from "@/lib/funnel/pricing"
 import Link from "next/link"
 import { ArrowRight } from "lucide-react"
 
@@ -11,7 +13,7 @@ import { t } from "@/lib/i18n"
  * never claim it again), so this replaces the stalled card's Resume button
  * with the honest outcome and a new scan. Reuses .partial-result-card.
  */
-export function ScanStuckCard({ locale, reference }: { locale: PrototypeLocale; reference: string }) {
+export function ScanStuckCard({ locale, reference, market = resolveMarketParam(null, locale) }: { locale: PrototypeLocale; reference: string; market?: Market }) {
   return (
     <div className="partial-result-card" role="status">
       <div>
@@ -21,7 +23,7 @@ export function ScanStuckCard({ locale, reference }: { locale: PrototypeLocale; 
         <small>{t(locale, "problems.reference", { reference })}</small>
       </div>
       <Button asChild>
-        <Link href={`/${locale}/scan`}>
+        <Link href={withMarket(`/${locale}/scan`, market)}>
           {t(locale, "problems.scanStuck.button")} <ArrowRight />
         </Link>
       </Button>

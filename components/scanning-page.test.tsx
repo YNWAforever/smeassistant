@@ -153,14 +153,14 @@ describe("ScanningPage bounded polling", () => {
     expect(screen.getByText(/Elapsed 1[0-9]m/)).toBeTruthy();
   });
 
-  it("treats an unknown scan reference as permanent and offers a new scan", async () => {
+  it.each(["hk", "tw"] as const)("treats an unknown scan reference as permanent and offers a new scan in %s", async (market) => {
     statusReplies = [{ ok: false, status: 404 }];
-    render(<ScanningPage locale="en" jobId={JOB} />);
+    render(<ScanningPage locale="en" jobId={JOB} market={market} />);
     await advance(5_000);
 
     expect(screen.getByText(c.stalledTitle)).toBeTruthy();
     expect(screen.getByText(new RegExp(c.stalledReason.missing.slice(0, 20)))).toBeTruthy();
-    expect(screen.getByRole("link", { name: new RegExp(c.retry) }).getAttribute("href")).toBe("/en/scan");
+    expect(screen.getByRole("link", { name: new RegExp(c.retry) }).getAttribute("href")).toBe(`/en/scan?market=${market}`);
     expect(screen.queryByText(c.stalledResume)).toBeNull();
 
     const spent = statusCalls();
@@ -252,17 +252,17 @@ describe("ScanningPage while scans are paused (P3.5d)", () => {
 });
 
 describe("ScanningPage dead-lettered state", () => {
-  it("shows the stuck card with a new-scan link, no Resume button, and stops polling", async () => {
+  it.each(["hk", "tw"] as const)("shows the stuck card with a new-scan link in %s, no Resume button, and stops polling", async (market) => {
     statusReplies = [{
       ok: true,
       status: 200,
       body: { status: "collecting", processingStage: "collecting_aeo", shareSlug: null, coverage: null, failureCorrelationId: null, deadLettered: true },
     }];
-    render(<ScanningPage locale="en" jobId={JOB} />);
+    render(<ScanningPage locale="en" jobId={JOB} market={market} />);
     await advance(1_000);
 
     expect(screen.getByText("This scan stopped responding")).toBeTruthy();
-    expect(screen.getByRole("link", { name: /Start a new scan/ }).getAttribute("href")).toBe("/en/scan");
+    expect(screen.getByRole("link", { name: /Start a new scan/ }).getAttribute("href")).toBe(`/en/scan?market=${market}`);
     expect(screen.queryByText(c.stalledResume)).toBeNull();
     expect(screen.queryByText(c.stalledCheck)).toBeNull();
 

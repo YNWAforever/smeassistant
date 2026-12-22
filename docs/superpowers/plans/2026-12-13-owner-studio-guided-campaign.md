@@ -1,5 +1,7 @@
 # Owner Studio guided campaign implementation plan
 
+> **Status note (2026-12-22):** the guided-campaign implementation and follow-ups merged to main through PRs #223–#227. The checkboxes below remain the original planning log and are not all updated. Hosted and real-device acceptance remain separate gates.
+
 > **For agentic workers**
 >
 > Once the owner authorizes implementation, use `superpowers:subagent-driven-development` or `superpowers:executing-plans`. Steps use checkboxes for tracking. This plan authorizes no implementation, deployment, external communication or provider spending.

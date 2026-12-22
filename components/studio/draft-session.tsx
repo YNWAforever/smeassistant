@@ -139,8 +139,9 @@ function historyEntry() {
   return { href: window.location.href, state: window.history.state, index: navigation?.currentEntry?.index }
 }
 
-export function StudioDraftProvider({ locale, workspaceSlug, userId, workspaceId, children }: {
-  locale: PrototypeLocale; workspaceSlug: string; userId?: string; workspaceId?: string; children: ReactNode
+export function StudioDraftProvider({ locale, workspaceSlug, userId, workspaceId, refreshServerState, children }: {
+  locale: PrototypeLocale; workspaceSlug: string; userId?: string; workspaceId?: string
+  refreshServerState?: () => void; children: ReactNode
 }) {
   const [session] = useState(createSession)
   const [revoked, setRevoked] = useState(false)
@@ -153,6 +154,7 @@ export function StudioDraftProvider({ locale, workspaceSlug, userId, workspaceId
     const headers = { [EXPECTED_ACTOR]: userId }
     const url = `/api/studio/conversations?workspaceId=${encodeURIComponent(workspaceId)}`
     let activeCheck: AbortController | undefined
+    let lastRefresh = 0
     async function revalidate() {
       if (document.visibilityState === "hidden") return
       // A previous request may have been authenticated before another tab
@@ -164,6 +166,15 @@ export function StudioDraftProvider({ locale, workspaceSlug, userId, workspaceId
         const response = await fetch(url, { method: "HEAD", cache: "no-store", credentials: "same-origin",
           headers, signal: controller.signal })
         if (!controller.signal.aborted && [401, 403, 404].includes(response.status)) revoke()
+        if (!controller.signal.aborted && response.status === 204 &&
+            response.headers.get("X-Sme-Campaign-Enabled") === "false" &&
+            Date.now() - lastRefresh > 250) {
+          // The identity is unchanged, but the server no longer offers this
+          // feature to the workspace. Refresh the server projection so an old
+          // enabled tab cannot retain the campaign entry.
+          lastRefresh = Date.now()
+          refreshServerState?.()
+        }
       } catch {
         // A network outage does not prove a change of account. Mutations
         // still require the mounted member to match the authenticated actor.
@@ -178,7 +189,7 @@ export function StudioDraftProvider({ locale, workspaceSlug, userId, workspaceId
       window.removeEventListener("focus", revalidate)
       document.removeEventListener("visibilitychange", revalidate)
     }
-  }, [revoke, revoked, userId, workspaceId])
+  }, [refreshServerState, revoke, revoked, userId, workspaceId])
 
   // The shell renders again on App Router path/query changes. Remember each
   // committed entry, including chat changes made with replaceState.

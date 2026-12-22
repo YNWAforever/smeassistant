@@ -25,7 +25,7 @@ describe("scoped campaign inputs", () => {
       { ...offer, status: "archived" as const }, { ...offer, confirmedAt: null }, { ...offer, currency: "TWD" as const },
     ];
     const result = selectCampaignOffers(args, rows);
-    expect(result.offers).toEqual([expect.objectContaining({ id: "a", price: "HK$88", revision: 2, terms: "Dine in" })]);
+    expect(result.offers).toEqual([expect.objectContaining({ id: "a", price: "HK$88", revision: 2, terms: "Dine in", canEdit: true })]);
     expect(result.offers[0]).not.toHaveProperty("prohibitedTerms");
     expect(result.otherScopes).toBe(true);
     expect(selectCampaignOffers({ ...args, membership: { ...membership, role: "viewer" } }, rows).offers).toHaveLength(0);
@@ -36,6 +36,13 @@ describe("scoped campaign inputs", () => {
     const manager = { ...membership, role: "manager" as const, locationScope: ["shop"] };
     expect(selectCampaignOffers({ ...args, membership: manager }, rows)).toMatchObject({ offers: [], otherScopes: false });
     expect(selectCampaignOffers({ ...args, scope: { ...scope, locationId: null, locationSlug: "all" } }, rows).offers).toHaveLength(1);
+  });
+
+  it("lets a manager use a workspace-wide offer without marking it editable", () => {
+    const manager = { ...membership, role: "manager" as const, locationScope: null };
+    const rows = [{ ...offer, locationId: null }];
+    const result = selectCampaignOffers({ ...args, membership: manager, scope: { ...scope, locationId: null, locationSlug: "all" } }, rows);
+    expect(result.offers).toEqual([expect.objectContaining({ id: "a", canEdit: false })]);
   });
 
   it("keeps currency independent of language and does not manufacture missing prices", () => {

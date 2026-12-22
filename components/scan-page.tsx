@@ -23,9 +23,9 @@ export function ScanPage(props: ScanWizardProps) {
   const { hydrated, c, step, setStep, error, submitting, next, errorBanner, stepHeading } = w
 
   return (
-    <PublicPageFrame locale={locale}>
+    <PublicPageFrame locale={locale} market={w.draft.market}>
       <main className="flow-page">
-        <Link className="back-link" href={`/${locale}`}>
+        <Link className="back-link" href={`/${locale}?market=${w.draft.market}`}>
           <ChevronLeft /> {c.backHome}
         </Link>
         <div className="flow-layout">

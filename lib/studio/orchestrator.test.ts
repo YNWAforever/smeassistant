@@ -7,6 +7,7 @@ import type { StudioBriefing } from "./context";
 import type { StudioBriefingResult } from "./context";
 import { studioText } from "./copy";
 import type {
+  StudioCitationRef,
   StudioConversation,
   StudioMessage,
   StudioStreamEvent,
@@ -70,6 +71,7 @@ const briefingBody: StudioBriefing = {
   waitingVersions: [{ id: VERSION_ID, actionId: ACTION_ID, versionNo: 2, approvalState: "draft", createdAt: "2026-11-07T00:00:00Z" }],
   google: "active",
   brand: { revisionId: "rev-1", voice: "warm", approvedClaims: [], prohibitedTerms: [], languages: [], facts: [] },
+  confirmedOffer: null,
   usage: { period: "2026-11", approvedDeliveries: 0, allowance: 20 },
   evidenceCatalogue: [{ id: "ev:1", ref: evidenceRef }],
 };
@@ -96,7 +98,7 @@ interface CallLog {
   appends: StudioAppendMessageInput[];
   order: string[];
   /** Filled only by tests that assert the first-turn title rename. */
-  renames?: Array<{ title: string }>;
+  renames?: Array<{ title: string; expectedTitle?: string }>;
 }
 
 function makeStore(log: CallLog, overrides: Partial<StudioTurnStore> = {}): StudioTurnStore {
@@ -105,7 +107,7 @@ function makeStore(log: CallLog, overrides: Partial<StudioTurnStore> = {}): Stud
     getConversation: async () => conversation,
     listMessages: async () => [],
     renameConversation: async (args) => {
-      log.renames?.push({ title: args.title });
+      log.renames?.push({ title: args.title, ...(args.expectedTitle !== undefined ? { expectedTitle: args.expectedTitle } : {}) });
       return { ...conversation, title: args.title };
     },
     appendMessage: async (args) => {
@@ -272,7 +274,18 @@ describe("first-turn conversation title (v1.1)", () => {
       llm: makeLlm(log, { classification: { intent: "answer", title: "Review replies first" } }),
     }));
     expect(result.ok).toBe(true);
-    expect(log.renames).toEqual([{ title: "Review replies first" }]);
+    expect(log.renames).toEqual([{ title: "Review replies first", expectedTitle: "What should I do first?" }]);
+  });
+
+  it("never replaces a title the conversation already had, even one equal to the generated title", async () => {
+    const log: CallLog = { events: [], appends: [], order: [], renames: [] };
+    const titled = { ...conversation, title: "What should I do first?" };
+    const result = await runStudioTurn(baseInput(log, {
+      db: makeStore(log, { getConversation: async () => titled }),
+      llm: makeLlm(log, { classification: { intent: "answer", title: "A different model title" } }),
+    }));
+    expect(result.ok).toBe(true);
+    expect(log.renames).toEqual([]);
   });
 
   it("ignores a title after the first turn", async () => {
@@ -416,6 +429,75 @@ describe("runStudioTurn", () => {
     expect(log.appends[1].parts[0]).toEqual({ kind: "text", text: "Hello owner" });
   });
 
+  it("loads the current turn's attached evidence before older thread citations when the budget is full", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const oldRefs: StudioCitationRef[] = Array.from({ length: 8 }, (_, index) => ({
+      source: "document" as const,
+      documentVersionId: `old-doc-${index}`,
+      title: `Old ${index}`,
+      truncated: false,
+    }));
+    const currentRef: StudioCitationRef = {
+      source: "document",
+      documentVersionId: "current-doc",
+      title: "Current",
+      truncated: false,
+    };
+    const history: StudioMessage[] = [{
+      id: "m1",
+      conversationId: CONVERSATION_ID,
+      seq: 1,
+      role: "assistant",
+      content: "Earlier answer",
+      parts: [{ kind: "citation", refs: oldRefs }],
+      intent: null,
+      createdAt: "2026-11-07T00:00:00Z",
+    }];
+    let loaded: StudioCitationRef[] = [];
+    const store = makeStore(log, {
+      listMessages: async () => history,
+    });
+    await runStudioTurn(baseInput(log, {
+      db: store,
+      evidenceRefs: [currentRef],
+      loadEvidence: async (refs) => {
+        loaded = refs;
+        return [];
+      },
+    }));
+    expect(loaded[0]).toEqual(currentRef);
+    expect(loaded).toHaveLength(8);
+    expect(loaded.map((ref) => ref.source === "document" ? ref.documentVersionId : ref.searchBriefId)).not.toContain("old-doc-7");
+  });
+
+  it("puts every current-turn document in the final answer prompt even when five are long", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const currentRefs: StudioCitationRef[] = Array.from({ length: 5 }, (_, index) => ({
+      source: "document" as const,
+      documentVersionId: `current-doc-${index}`,
+      title: `Current doc ${index}`,
+      truncated: false,
+    }));
+    const contexts = currentRefs.map((ref, index) => ref.source === "document" ? {
+      source: "document" as const,
+      id: ref.documentVersionId,
+      title: ref.title,
+      text: `DOC_${index} ${"x".repeat(4_000)}`,
+      truncated: false,
+    } : null).filter((item) => item !== null);
+    let seen: Array<{ role: string; content: string }> = [];
+    const llm = makeLlm(log);
+    llm.answer = async (messages: Array<{ role: string; content: string }>, onDelta?: (delta: string) => void) => {
+      seen = messages;
+      onDelta?.("ok");
+      return { ok: true, streamed: true, result: { text: "ok", usage: { inputTokens: 1, outputTokens: 1 } } };
+    };
+    const store = makeStore(log);
+    await runStudioTurn(baseInput(log, { db: store, llm, evidenceRefs: currentRefs, loadEvidence: async () => contexts }));
+    const system = seen[0]?.content ?? "";
+    for (let index = 0; index < 5; index += 1) expect(system).toContain(`Current doc ${index}`);
+  });
+
   it("stores the classification's allowlisted evidence and next step, dropping ids outside the briefing", async () => {
     const log: CallLog = { events: [], appends: [], order: [] };
     const llm = makeLlm(log, { classification: { intent: "answer", evidenceIds: ["ev:1", "ev:999", "ev:1"], nextStep: { kind: "review_version", actionId: ACTION_ID, versionId: VERSION_ID } } });
@@ -487,6 +569,121 @@ describe("runStudioTurn", () => {
     expect(log.appends.at(-1)?.content).toBe("Hello owner");
   });
 
+  it("counts a classifier retry against the reservation cap and refuses the answer before provider dispatch", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const llm = makeLlm(log);
+    let remaining = 2;
+    const reserve = () => {
+      if (remaining <= 0) return false;
+      remaining -= 1;
+      return true;
+    };
+    let classifierProviderCalls = 0;
+    let answerProviderCalls = 0;
+    llm.classify = async () => {
+      if (!reserve()) return { ok: false, code: "ai_budget_reached", retryable: false };
+      classifierProviderCalls += 1;
+      if (classifierProviderCalls === 1) return { ok: false, code: "timeout", retryable: true };
+      return {
+        ok: true,
+        result: { text: jsonClassification({ intent: "answer" }), usage: { inputTokens: 20, outputTokens: 8 } },
+      };
+    };
+    llm.answer = async () => {
+      if (!reserve()) return { ok: false, code: "ai_budget_reached", retryable: false };
+      answerProviderCalls += 1;
+      return { ok: true, streamed: true, result: { text: "Should not be sent", usage: { inputTokens: 20, outputTokens: 8 } } };
+    };
+    const result = await runStudioTurn(baseInput(log, { llm }));
+    expect(classifierProviderCalls).toBe(2);
+    expect(answerProviderCalls).toBe(0);
+    expect(result).toMatchObject({ ok: false, code: "ai_budget_reached", persisted: true });
+    expect(log.appends.at(-1)?.parts.at(-1)).toMatchObject({ kind: "warning", code: "ai_budget_reached" });
+  });
+
+  it("stops before title and answer when classifier accounting is pending", async () => {
+    const log: CallLog = { events: [], appends: [], order: [], renames: [] };
+    const llm = makeLlm(log);
+    let calls = 0;
+    llm.classify = async () => {
+      calls += 1;
+      return { ok: false, code: "ai_accounting_pending", retryable: false, usagePending: true };
+    };
+    const result = await runStudioTurn(baseInput(log, { llm, db: makeStore(log) }));
+    expect(calls).toBe(1);
+    expect(log.order).not.toContain("llm:answer");
+    expect(log.renames).toEqual([]);
+    expect(result).toMatchObject({ ok: false, code: "ai_accounting_pending", persisted: true });
+    expect(log.appends.at(-1)?.parts.at(-1)).toMatchObject({
+      kind: "warning", code: "ai_accounting_pending", text: studioText("en").errors.ai_accounting_pending,
+    });
+  });
+
+  it("stores partial answer text with a non-retryable accounting-pending warning", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const llm = makeLlm(log);
+    llm.answer = async () => ({
+      ok: false as const, code: "ai_accounting_pending" as const, retryable: false, usagePending: true,
+      text: "Partial answer", usage: { inputTokens: 12, outputTokens: 3 },
+    });
+    const result = await runStudioTurn(baseInput(log, { llm }));
+    expect(result).toMatchObject({ ok: false, code: "ai_accounting_pending", persisted: true });
+    const assistant = log.appends.at(-1);
+    expect(assistant?.content).toContain("Partial answer");
+    expect(assistant?.parts.at(-1)).toMatchObject({
+      kind: "warning", code: "ai_accounting_pending", text: studioText("en").errors.ai_accounting_pending,
+    });
+  });
+
+  it.each([
+    ["allowance_exhausted", "ai_allowance_exhausted"],
+    ["rate_limited", "ai_rate_limited"],
+    ["configuration", "ai_configuration"],
+    ["provider_unavailable", "ai_unavailable"],
+  ] as const)("maps a durable %s provider failure to a specific localized owner notice", async (providerFailure, expectedCode) => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const llm = makeLlm(log);
+    llm.answer = async () => ({
+      ok: false as const, code: "ai_accounting_pending" as const, retryable: false, usagePending: true, providerFailure,
+    });
+    const result = await runStudioTurn(baseInput(log, { llm }));
+    expect(result).toMatchObject({ ok: false, code: expectedCode, persisted: true });
+    const assistant = log.appends.at(-1);
+    expect(assistant?.parts.at(-1)).toEqual({
+      kind: "warning", code: expectedCode, text: studioText("en").errors[expectedCode],
+    });
+    expect(assistant?.content).toContain(studioText("en").errors[expectedCode]);
+  });
+
+  it("maps a classifier provider category without starting the answer or losing the accounting block", async () => {
+    const log: CallLog = { events: [], appends: [], order: [], renames: [] };
+    const llm = makeLlm(log);
+    llm.classify = async () => ({
+      ok: false as const, code: "ai_accounting_pending" as const, retryable: false, usagePending: true,
+      providerFailure: "allowance_exhausted" as const,
+    });
+    const result = await runStudioTurn(baseInput(log, { llm }));
+    expect(log.order).not.toContain("llm:answer");
+    expect(result).toMatchObject({ ok: false, code: "ai_allowance_exhausted", persisted: true });
+    expect(log.appends.at(-1)?.parts.at(-1)).toEqual({
+      kind: "warning", code: "ai_allowance_exhausted", text: studioText("en").errors.ai_allowance_exhausted,
+    });
+  });
+
+  it("does not start an answer after a classifier timeout with pending usage", async () => {
+    const log: CallLog = { events: [], appends: [], order: [], renames: [] };
+    const llm = makeLlm(log);
+    let calls = 0;
+    llm.classify = async () => {
+      calls += 1;
+      return { ok: false, code: "timeout", retryable: false, usagePending: true };
+    };
+    const result = await runStudioTurn(baseInput(log, { llm, db: makeStore(log) }));
+    expect(calls).toBe(1);
+    expect(log.order).not.toContain("llm:answer");
+    expect(result).toMatchObject({ ok: false, code: "ai_unavailable", persisted: true });
+  });
+
   it.each([
     ["failure", "failure"],
     ["failure", "throw"],
@@ -500,7 +697,7 @@ describe("runStudioTurn", () => {
     llm.classify = async () => {
       const outcome = outcomes[calls++];
       if (outcome === "throw") throw new Error("classifier unavailable");
-      return { ok: false, code: "provider_unavailable" };
+      return { ok: false, code: "provider_unavailable", retryable: true };
     };
 
     const result = await runStudioTurn(baseInput(log, { llm }));
@@ -699,7 +896,7 @@ describe("Stop (server-side cancel)", () => {
     const store = makeStore(log, { listMessages: async () => { cancel.abort(); return []; } });
     let classified = false;
     const llm = makeLlm(log);
-    llm.classify = async () => { classified = true; return { ok: false, code: "timeout" }; };
+    llm.classify = async () => { classified = true; return { ok: false, code: "timeout", retryable: false }; };
     const result = await runStudioTurn(baseInput(log, { ...overrides, db: store, llm }));
     expect(result).toEqual({ ok: false, stopped: true, persisted: false });
     expect(log.appends).toHaveLength(0);
@@ -752,7 +949,7 @@ describe("Stop (server-side cancel)", () => {
     const { cancel, overrides } = cancellable();
     const llm = makeLlm(log);
     let attempts = 0;
-    llm.classify = async () => { attempts += 1; cancel.abort(); return { ok: false, code: "timeout" }; };
+    llm.classify = async () => { attempts += 1; cancel.abort(); return { ok: false, code: "timeout", retryable: false }; };
     const result = await runStudioTurn(baseInput(log, { ...overrides, llm }));
     expect(attempts).toBe(1);
     expect(log.order).not.toContain("llm:answer");

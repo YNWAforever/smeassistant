@@ -36,6 +36,7 @@ export function ReportPage(props: ReportProps) {
   return (
     <PublicPageFrame
       locale={locale}
+      market={sample ? undefined : props.market}
       demo={sample}
       // Same condition as the claim hand-off in DashboardSummary: only an unlocked
       // viewer of a real report signs in with this report's claim (F-20).

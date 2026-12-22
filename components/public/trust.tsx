@@ -4,6 +4,8 @@ import Link from "next/link"
 import { PublicPageFrame } from "@/components/product-ui"
 import { ApprovalFlow } from "@/components/visual/steps"
 import { copy, type PrototypeLocale } from "@/lib/copy"
+import { CONSENT_POLICY_VERSION } from "@/lib/leads/consent"
+import { interpolate } from "@/lib/share"
 
 const PILLAR_ICONS: LucideIcon[] = [ShieldCheck, UserCheck, LockKeyhole, FileCheck2]
 
@@ -13,7 +15,7 @@ const PILLAR_ICONS: LucideIcon[] = [ShieldCheck, UserCheck, LockKeyhole, FileChe
  * boundary rows are the existing, reviewed copy (copy.funnel.trust): no
  * retention period is published that nothing enforces.
  */
-export function TrustPage({ locale }: { locale: PrototypeLocale }) {
+export function TrustPage({ locale, consentPolicyVersion = CONSENT_POLICY_VERSION }: { locale: PrototypeLocale; consentPolicyVersion?: string }) {
   const c = copy[locale]
   const t = c.siteInfo.trust
   const boundary = c.funnel.trust
@@ -64,7 +66,7 @@ export function TrustPage({ locale }: { locale: PrototypeLocale }) {
             ))}
           </dl>
           <p className="pl-aside">{boundary.retentionNote}</p>
-          <Link className="pl-link inline-flex items-center gap-1" href={`/${locale}/legal/privacy`}>{boundary.policyLink}<ArrowRight aria-hidden="true" className="size-4" /></Link>
+          <Link className="pl-link inline-flex items-center gap-1" href={`/${locale}/legal/privacy`}>{interpolate(boundary.policyLink, { version: consentPolicyVersion })}<ArrowRight aria-hidden="true" className="size-4" /></Link>
         </section>
 
         <aside className="pl-limits" aria-labelledby="pl-retention-title">

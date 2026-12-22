@@ -1,3 +1,4 @@
+import { LEGAL_POLICY_VERSION } from "@/lib/legal/policy";
 import { randomBytes, randomUUID } from "node:crypto";
 import { test, expect, requestSignInLink, signIn } from "../../test/e2e/fixtures";
 import { sql, type AcceptanceEnvironment } from "../../test/e2e/environment";
@@ -153,7 +154,7 @@ test("TW workspace switched to Hong Kong locale retains TWD and LINE contact beh
   await expect(page.locator("body")).toContainText(/TWD|NT\$/);
   await page.goto(`/zh-HK/unlock/${job.slug}?market=tw`);
   await expect(page.getByText("LINE", { exact: true }).first()).toBeVisible();
-  const payload = { slug: job.slug, market: "tw", locale: "zh-HK", objective: "understand_performance", preferred_contact_channel: "line", contact_identifier: "acceptance_tw", recovery_email: merchant.emails.owner, report_delivery: true, scan_discussion: false, marketing: false, idempotency_key: randomBytes(32).toString("base64url") };
+  const payload = { slug: job.slug, market: "tw", locale: "zh-HK", objective: "understand_performance", preferred_contact_channel: "line", contact_identifier: "acceptance_tw", recovery_email: merchant.emails.owner, report_delivery: true, consent_policy_version: LEGAL_POLICY_VERSION, scan_discussion: false, marketing: false, idempotency_key: randomBytes(32).toString("base64url") };
   const unlocked = await page.request.post("/api/report-access/unlock", { data: payload });
   expect(unlocked.status()).toBe(200);
   expect((await page.request.post("/api/report-access/unlock", { data: payload })).status()).toBe(200);

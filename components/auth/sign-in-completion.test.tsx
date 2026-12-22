@@ -2,9 +2,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-const mocks = vi.hoisted(() => ({ replace: vi.fn(), fetch: vi.fn(), social: vi.fn(), signOut: vi.fn() }));
+const mocks = vi.hoisted(() => ({ replace: vi.fn(), fetch: vi.fn(), social: vi.fn(), signOut: vi.fn(), announce: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: mocks.replace }) }));
 vi.mock("@/lib/identity/client", () => ({ authClient: { signIn: { social: mocks.social }, signOut: mocks.signOut } }));
+vi.mock("@/lib/identity/session-events", () => ({ announceAuthSessionChange: mocks.announce }));
 
 import { SignInCompletion } from "./sign-in-completion";
 import { noWorkspaceCopy } from "@/lib/workspace/no-workspace-copy";
@@ -17,6 +18,7 @@ it("posts completion once under StrictMode and replaces only a local server dest
   mocks.fetch.mockResolvedValue(Response.json({ kind: "redirect", destination: "/en/owner/select-workspace" })); vi.stubGlobal("fetch", mocks.fetch);
   render(<SignInCompletion flow={flow} />, { reactStrictMode: true });
   await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(1)); await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith("/en/owner/select-workspace"));
+  expect(mocks.announce).toHaveBeenCalled();
   expect(mocks.fetch).toHaveBeenCalledWith("/api/owner/sign-in/complete", expect.objectContaining({ credentials: "same-origin" }));
 });
 
@@ -85,6 +87,7 @@ it("waits for successful sign-out before returning to a fresh start state", asyn
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: /sign in to your kinnso\sos workspace/i })));
   fireEvent.click(screen.getByRole("button", { name: /change account/i }));
   await waitFor(() => expect(mocks.signOut).toHaveBeenCalledTimes(1));
+  expect(mocks.announce).toHaveBeenCalledTimes(2);
   expect(mocks.replace).toHaveBeenCalledWith(expect.stringContaining("/en/owner/sign-in?returnTo="));
 });
 

@@ -15,24 +15,8 @@ import { getPool } from "@/lib/db/client";
  * app_users has no role column (neon/migrations/0001_identity.sql), so the role
  * lives in configuration, not schema.
  */
-export function normalizeOperatorEmail(email: string): string {
-  return email.trim().toLowerCase();
-}
-
-/**
- * Fails closed on an absent, empty or separator-only allowlist, which is the
- * shipped default: OPERATOR_EMAILS is not set in .env.example.
- */
-export function isAllowedOperatorEmail(email: string, allowlist = process.env.OPERATOR_EMAILS): boolean {
-  const candidate = normalizeOperatorEmail(email ?? "");
-  if (!candidate) return false;
-  const allowed = (allowlist ?? "")
-    .split(/[,;\s]+/)
-    .map(normalizeOperatorEmail)
-    .filter(Boolean);
-  if (allowed.length === 0) return false;
-  return allowed.includes(candidate);
-}
+export { normalizeOperatorEmail, isAllowedOperatorEmail } from "./operator-allowlist";
+import { normalizeOperatorEmail, isAllowedOperatorEmail } from "./operator-allowlist";
 
 export interface OperatorIdentity {
   /** app_users.id -- required by the FK on workspace_access_requests.resolved_by_staff_user_id. */
@@ -41,21 +25,24 @@ export interface OperatorIdentity {
 }
 
 /**
- * Returns the operator, or null. Fails closed at every step: no session, not on
- * the allowlist, allowlist unset, or no app_users row for the address.
+ * Requires a verified session, an allowlisted address and a unique app_users
+ * match for the application ID mapped by getUser().
  *
  * Being an operator grants nothing else. It is not a membership: an operator
  * cannot open /owner/* and holds no workspace role.
  */
 export async function resolveOperator(): Promise<OperatorIdentity | null> {
   const user = await getUser();
-  if (!user?.email) return null;
+  if (!user?.id || user.verified !== true || !user.email) return null;
   const email = normalizeOperatorEmail(user.email);
   if (!isAllowedOperatorEmail(email)) return null;
-  const row = (
-    await getPool().query<{ id: string }>("SELECT id FROM app_users WHERE lower(email)=$1 LIMIT 1", [email])
-  ).rows[0];
-  return row ? { userId: row.id, email } : null;
+
+  // Email authorizes access, while the mapped application ID identifies the actor.
+  const { rows } = await getPool().query<{ id: string }>(
+    "SELECT id FROM app_users WHERE lower(btrim(email))=$1 LIMIT 2",
+    [email],
+  );
+  return rows.length === 1 && rows[0].id === user.id ? { userId: user.id, email } : null;
 }
 
 /**
