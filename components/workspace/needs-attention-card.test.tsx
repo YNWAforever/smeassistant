@@ -7,7 +7,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), refresh: 
 const problem: OwnerProblem = { kind: "draft_failed", id: "r1", reference: "RUN-123ABC", correlationId: null, occurredAt: "2026-10-01T00:00:00Z", workspace: { id: "ws", slug: "shop", name: "Shop" }, locationId: "loc", actionId: "a1", businessName: "Shop", reason: "invalid_output", attempts: null, operatorAction: "none", ownerAction: "open_action", contactHref: null };
 function view(overrides: Partial<OwnerProblem> = {}, tier: "lite" | "paid" = "paid", role: "owner" | "viewer" = "owner") {
   const root = document.createElement("div");
-  root.innerHTML = renderToStaticMarkup(<NeedsAttentionCard locale="zh-HK" workspaceSlug="shop" workspaceId="ws" tier={tier} role={role} consentPolicyVersion="2026-07-28" problems={[{ ...problem, ...overrides }, { ...problem, id: "second" }]} />);
+  root.innerHTML = renderToStaticMarkup(<NeedsAttentionCard market="hk" locale="zh-HK" workspaceSlug="shop" workspaceId="ws" tier={tier} role={role} consentPolicyVersion="2026-07-28" problems={[{ ...problem, ...overrides }, { ...problem, id: "second" }]} />);
   return root;
 }
 describe("one shop recovery line", () => {

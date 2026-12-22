@@ -13,6 +13,8 @@ export type StudioCopy = {
   transcript: { export: string; exporting: string; failed: string; empty: string }
   nav: { label: string; aria: string }
   rail: {
+    loadFailed: string
+    noMatches: string
     title: string
     newChat: string
     search: string
@@ -113,6 +115,7 @@ export type StudioCopy = {
     historyLoadFailed: string
   }
   context: {
+    unavailable: string
     title: string
     location: string
     latestScan: string
@@ -138,8 +141,17 @@ export type StudioCopy = {
     ai_paused: string
     ai_budget_reached: string
     ai_unavailable: string
+    ai_allowance_exhausted: string
+    ai_rate_limited: string
+    ai_configuration: string
+    ai_accounting_pending: string
     archived: string
     conversation_busy: string
+    // Action-version refusals the owner can resolve on the task page.
+    offer_changed: string
+    offer_expired: string
+    version_conflict: string
+    assistant_draft_not_found: string
     unavailable: string
     network: string
     stream: string
@@ -157,6 +169,8 @@ export type StudioCopy = {
     remove: string
     loading: string
     failed: string
+    /** A failed initial read or post-mutation reload; unlike `failed`, this is retryable in place. */
+    loadFailed: string
     empty: string
     close: string
     owner: string
@@ -197,6 +211,7 @@ const en: StudioCopy = {
     remove: "Remove",
     loading: "Loading…",
     failed: "Could not update sharing.",
+    loadFailed: "Could not load sharing settings.",
     empty: "Not shared yet.",
     close: "Close",
     owner: "Owner",
@@ -222,6 +237,8 @@ const en: StudioCopy = {
 
   nav: { label: "Kinnso", aria: "Kinnso conversation" },
   rail: {
+    loadFailed: "Could not load conversations for this location.",
+    noMatches: "No matching conversations.",
     title: "Conversations",
     newChat: "New conversation",
     search: "Search conversations",
@@ -326,6 +343,7 @@ const en: StudioCopy = {
     historyLoadFailed: "The answer is saved, but the earlier messages between turns could not be loaded. Choose Check response to try again.",
   },
   context: {
+    unavailable: "Workspace context could not be loaded. Refresh to try again.",
     title: "Workspace context",
     location: "Location",
     latestScan: "Latest scan",
@@ -350,9 +368,17 @@ const en: StudioCopy = {
     rate_limited: "You're sending messages quickly. Wait a moment and try again.",
     ai_paused: "AI drafting is paused for maintenance. Your conversation is unchanged.",
     ai_budget_reached: "The AI budget for this period is used up. Your conversation is unchanged.",
-    ai_unavailable: "The AI provider is unavailable right now. Your conversation is unchanged.",
+    ai_unavailable: "The AI provider is unavailable right now. Your conversation is unchanged. Try again shortly.",
+    ai_allowance_exhausted: "The AI service's usage allowance is exhausted. Your conversation is unchanged. Try again later or ask an administrator to review the allowance.",
+    ai_rate_limited: "The AI service is handling too many requests right now. Your conversation is unchanged. Wait a moment and try again.",
+    ai_configuration: "AI drafting is unavailable because the service configuration needs attention. Your conversation is unchanged. Ask an administrator to check it.",
+    ai_accounting_pending: "AI drafting is paused while we check the last request. You can still open saved work.",
     archived: "This conversation is archived. Start a new one to continue.",
     conversation_busy: "An answer is already being written for this conversation.",
+    offer_changed: "This offer changed after the draft was written. Reload the task, review the current confirmed offer, then save again.",
+    offer_expired: "This offer has ended. Review the task before saving this draft.",
+    version_conflict: "A newer draft now exists for this task. Reload the task before saving this version.",
+    assistant_draft_not_found: "This draft is no longer available. Ask again for a new draft.",
     unavailable: "Something went wrong. Nothing was changed.",
     network: "You appear to be offline. Check the connection and try again.",
     stream: "The answer stopped before it finished. Try again.",
@@ -385,6 +411,7 @@ const zhHK: StudioCopy = {
     remove: "移除",
     loading: "載入中…",
     failed: "未能更新分享。",
+    loadFailed: "未能載入分享設定。",
     empty: "未分享。",
     close: "關閉",
     owner: "建立者",
@@ -410,6 +437,8 @@ const zhHK: StudioCopy = {
 
   nav: { label: "Kinnso", aria: "Kinnso 對話" },
   rail: {
+    loadFailed: "暫時載入唔到呢個地點嘅對話。",
+    noMatches: "搵唔到符合嘅對話。",
     title: "對話",
     newChat: "新對話",
     search: "搜尋對話",
@@ -514,6 +543,7 @@ const zhHK: StudioCopy = {
     historyLoadFailed: "答案已經儲存，但中間嘅訊息暫時載入唔到。請揀「查看回答」再試。",
   },
   context: {
+    unavailable: "暫時載入唔到工作空間資料，請重新整理再試。",
     title: "工作台資料",
     location: "分店",
     latestScan: "最新掃描",
@@ -538,9 +568,17 @@ const zhHK: StudioCopy = {
     rate_limited: "你傳送得太快了，請稍後再試。",
     ai_paused: "AI 草稿功能正在維護中，對話內容沒有改變。",
     ai_budget_reached: "本期的 AI 額度已用完，對話內容沒有改變。",
-    ai_unavailable: "AI 供應商暫時無法使用，對話內容沒有改變。",
+    ai_unavailable: "AI 供應商暫時無法使用，對話內容沒有改變。請稍後再試。",
+    ai_allowance_exhausted: "AI 服務嘅用量額度已用完，對話內容沒有改變。請稍後再試，或者請管理員檢查額度。",
+    ai_rate_limited: "AI 服務而家收到太多請求，對話內容沒有改變。請稍等片刻再試。",
+    ai_configuration: "AI 服務設定需要處理，暫時未能起草，對話內容沒有改變。請管理員檢查設定。",
+    ai_accounting_pending: "AI 草稿暫時停用，等我哋核對上一次請求。你仍然可以開啟已儲存的內容。",
     archived: "這個對話已封存，請開始新對話。",
     conversation_busy: "這個對話正在產生回答，請稍等。",
+    offer_changed: "草稿寫好之後，優惠已經改過。請重新載入任務，睇返最新已確認優惠再儲存。",
+    offer_expired: "呢個優惠已經完結。儲存草稿前請先審核任務。",
+    version_conflict: "呢個任務已經有更新嘅草稿。儲存呢個版本前請重新載入任務。",
+    assistant_draft_not_found: "呢份草稿已經冇得再儲存。請重新要求一份新草稿。",
     unavailable: "出了點問題，沒有改動任何內容。",
     network: "似乎離線了，請檢查網絡後再試。",
     stream: "回答中途中斷，請再試一次。",
@@ -573,6 +611,7 @@ const zhTW: StudioCopy = {
     remove: "移除",
     loading: "載入中…",
     failed: "未能更新分享。",
+    loadFailed: "未能載入分享設定。",
     empty: "未分享。",
     close: "關閉",
     owner: "建立者",
@@ -598,6 +637,8 @@ const zhTW: StudioCopy = {
 
   nav: { label: "Kinnso", aria: "Kinnso 對話" },
   rail: {
+    loadFailed: "暫時無法載入這個地點的對話。",
+    noMatches: "找不到相符的對話。",
     title: "對話",
     newChat: "新對話",
     search: "搜尋對話",
@@ -702,6 +743,7 @@ const zhTW: StudioCopy = {
     historyLoadFailed: "答案已儲存，但中間的訊息暫時無法載入。請選擇「查看回答」再試。",
   },
   context: {
+    unavailable: "暫時無法載入工作區資料，請重新整理後再試。",
     title: "工作區資料",
     location: "分店",
     latestScan: "最新掃描",
@@ -726,9 +768,17 @@ const zhTW: StudioCopy = {
     rate_limited: "你傳送得太快了，請稍後再試。",
     ai_paused: "AI 草稿功能正在維護中，對話內容沒有改變。",
     ai_budget_reached: "本期的 AI 額度已用完，對話內容沒有改變。",
-    ai_unavailable: "AI 供應商暫時無法使用，對話內容沒有改變。",
+    ai_unavailable: "AI 供應商暫時無法使用，對話內容沒有改變。請稍後再試。",
+    ai_allowance_exhausted: "AI 服務的使用額度已用完，對話內容沒有改變。請稍後再試，或請管理員檢查額度。",
+    ai_rate_limited: "AI 服務目前收到太多請求，對話內容沒有改變。請稍等片刻再試。",
+    ai_configuration: "AI 服務設定需要處理，暫時無法起草，對話內容沒有改變。請管理員檢查設定。",
+    ai_accounting_pending: "AI 草稿暫時停用，我們正在核對上一次請求。您仍然可以開啟已儲存的內容。",
     archived: "這個對話已封存，請開始新對話。",
     conversation_busy: "這個對話正在產生回答，請稍等。",
+    offer_changed: "草稿寫好之後，優惠已經變更。請重新載入任務，查看最新已確認優惠後再儲存。",
+    offer_expired: "這個優惠已經結束。儲存草稿前請先審核任務。",
+    version_conflict: "這個任務已有更新的草稿。儲存這個版本前請重新載入任務。",
+    assistant_draft_not_found: "這份草稿已無法再儲存。請重新要求一份新草稿。",
     unavailable: "出了點問題，沒有改動任何內容。",
     network: "似乎離線了，請檢查網路後再試。",
     stream: "回答中途中斷，請再試一次。",

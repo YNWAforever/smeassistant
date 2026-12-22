@@ -155,3 +155,12 @@ On production (deploy 3a24d6b2, which includes #212 to #217), in the English UAT
 - **Chat to task in one step.** When Kinnso writes a draft in chat, "Save as task draft" puts it on the task page as a version, ready to confirm (the Make-this-a-task step from #206 is the start).
 - **What you did this month.** A Results section of owner effort only (replies written, posts confirmed, facts added) — counts of what the owner did, never claimed results, per the 2026-10-26 decision.
 - **Coverage builder.** Each missing source (Instagram, website, Google) as a one-step card with how much more Kinnso could check after connecting it, then an automatic rescan.
+
+## Later local follow-up — 2026-12-22
+
+Both items left open after the #219 production re-check are addressed in the local prelaunch candidate:
+
+- Kinnso's follow-up questions survive a reload. The task reads `facts_needed` from the latest successful run when its state is `needs_input`, then falls back to the required missing inputs as before.
+- Saved answers stay visible while a draft waits for confirmation or has been approved. The confirm and approved steps show the read-only answers section without the edit or save controls; the existing change-draft action remains the way back to Edit.
+
+These are local code and test results only; hosted UX acceptance has not been re-run.

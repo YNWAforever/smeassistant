@@ -1,3 +1,6 @@
+import { LEGAL_POLICY_VERSION } from "@/lib/legal/policy";
+import { randomUUID } from "node:crypto";
+import { unlockConsentCopy } from "@/lib/copy-unlock-consent";
 import { type Locator, type Page } from "@playwright/test";
 import { test, expect } from "../../test/e2e/fixtures";
 import { sql } from "../../test/e2e/environment";
@@ -129,7 +132,7 @@ test.describe(`${MARKET} public funnel`, () => {
     const start = await started;
     expect(start.status(), "the scan should start").toBe(200);
     const { jobId } = (await start.json()) as { jobId: string };
-    await arriveOrLoad(page, new RegExp(`/scanning/${jobId}`), `/${LOCALE}/scanning/${jobId}`);
+    await arriveOrLoad(page, new RegExp(`/scanning/${jobId}`), `/${LOCALE}/scanning/${jobId}?market=${MARKET}`);
     await expect(page.getByRole("heading", { name: c.scanning.title })).toBeVisible();
 
     // The page auto-navigates ~1.5s after the job reaches done|partial; the
@@ -183,6 +186,7 @@ test.describe(`${MARKET} public funnel`, () => {
     const unlocked = await unlockResponse;
     expect(unlocked.status(), "the unlock request should succeed").toBe(200);
     const payload = unlocked.request().postDataJSON();
+    expect(payload.consent_policy_version).toBe(LEGAL_POLICY_VERSION);
 
     // --- Full report --- (loaded directly: the page's own redirect after unlock
     // is the same dev-server client navigation followLink describes)
@@ -204,8 +208,37 @@ test.describe(`${MARKET} public funnel`, () => {
     expect(sql(environment.db, `select count(*) from consent_records where job_id='${job.id}' and consent_type='marketing' and granted;`)).toBe("0");
   });
 });
-
-
-
-
 }
+
+test("stale unlock consent re-prompts without creating grants or consent records", async ({ page, merchant, environment }) => {
+  const id = randomUUID(), slug = `policy-${id}`;
+  sql(environment.db, `insert into audit_jobs(id,share_slug,business_name,region,status,workspace_id,location_id) values ('${id}','${slug}','Consent fixture','hk','done','${merchant.workspaceId}','${merchant.locationId}');`);
+  await page.goto(`/en/unlock/${slug}?market=hk`);
+  await expect(page.locator('a[href="/en/legal/privacy"]')).toContainText(LEGAL_POLICY_VERSION);
+  await page.locator("#unlock-channel-email").check();
+  await page.locator("#unlock-contact").fill("consent@example.com");
+  for (const selector of ["#delivery-consent", "#discussion-consent", "#marketing-consent"]) await page.locator(selector).check();
+  // Reproduce an old-tab submission at the actual API, retaining the real server/DB.
+  await page.route("**/api/report-access/unlock", async route => {
+    await route.continue({ postData: JSON.stringify({ ...route.request().postDataJSON(), consent_policy_version: "superseded-policy" }) });
+  }, { times: 1 });
+  const staleResponse = page.waitForResponse(response => response.url().endsWith("/api/report-access/unlock") && response.request().method() === "POST");
+  await page.getByRole("button", { name: copy.en.funnel.unlock.submit, exact: true }).click();
+  expect((await staleResponse).status()).toBe(409);
+  await expect(page.locator("main .form-error")).toContainText(unlockConsentCopy.en.stale);
+  for (const selector of ["#delivery-consent", "#discussion-consent", "#marketing-consent"]) await expect(page.locator(selector)).not.toBeChecked();
+  await expect(page.locator("#unlock-contact")).toHaveValue("consent@example.com");
+  for (const table of ["leads", "report_access_grants", "consent_records"]) expect(sql(environment.db, `select count(*) from ${table} where job_id='${id}';`)).toBe("0");
+  await expect(page.locator('a[href="/en/legal/privacy"]')).toContainText(LEGAL_POLICY_VERSION);
+  await page.locator("#delivery-consent").check();
+  const acceptedResponse = page.waitForResponse(response => response.url().endsWith("/api/report-access/unlock") && response.request().method() === "POST");
+  await page.getByRole("button", { name: copy.en.funnel.unlock.submit, exact: true }).click();
+  const accepted = await acceptedResponse;
+  expect(accepted.status()).toBe(200);
+  expect(accepted.request().postDataJSON()).toMatchObject({ consent_policy_version: LEGAL_POLICY_VERSION, report_delivery: true, scan_discussion: false, marketing: false });
+  expect(sql(environment.db, `select count(*) from leads where job_id='${id}';`)).toBe("1");
+  expect(sql(environment.db, `select count(*) from report_access_grants where job_id='${id}';`)).toBe("1");
+  expect(sql(environment.db, `select count(*) from consent_records where job_id='${id}' and policy_version='${LEGAL_POLICY_VERSION}';`)).toBe("3");
+  expect(sql(environment.db, `select count(*) from consent_records where job_id='${id}' and consent_type='report_delivery' and granted;`)).toBe("1");
+  expect(sql(environment.db, `select count(*) from consent_records where job_id='${id}' and consent_type in ('scan_discussion','marketing') and granted;`)).toBe("0");
+});

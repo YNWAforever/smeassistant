@@ -28,12 +28,12 @@ describe("ScanStuckCard", () => {
     expect(root.textContent).toContain("This scan stopped responding");
     expect(root.textContent).toContain("within 24 hours");
     expect(root.textContent).toContain("Reference SCAN-3FA85F");
-    expect(root.querySelector("a")?.getAttribute("href")).toBe("/en/scan");
+    expect(root.querySelector("a")?.getAttribute("href")).toBe("/en/scan?market=hk");
     expect(root.textContent).not.toMatch(/resume/i);
   });
 
   it("is localized", () => {
     expect(render("zh-HK").textContent).toContain("這次掃描停止回應");
-    expect(render("zh-TW").querySelector("a")?.getAttribute("href")).toBe("/zh-TW/scan");
+    expect(render("zh-TW").querySelector("a")?.getAttribute("href")).toBe("/zh-TW/scan?market=tw");
   });
 });

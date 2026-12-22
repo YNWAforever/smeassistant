@@ -21,6 +21,7 @@ import { notificationRepository } from "../../lib/repositories/notifications";
 const state = vi.hoisted(() => ({
   pool: null as Pool | null,
   subscription: {} as Record<string, unknown>,
+  subscriptions: null as Array<Record<string, unknown>> | null,
 }));
 vi.mock("../../lib/db/client", () => ({ getPool: () => state.pool }));
 vi.mock("../../lib/stripe", async (importOriginal) => {
@@ -38,6 +39,9 @@ vi.mock("../../lib/stripe", async (importOriginal) => {
       stripe.subscriptions.retrieve = vi.fn(
         async () => state.subscription,
       ) as never;
+      stripe.subscriptions.list = vi.fn(async () => ({ data: (state.subscriptions ?? [state.subscription]).map((subscription) => ({ ...subscription, metadata: subscription.metadata ?? {} })), has_more: false })) as never;
+      stripe.checkout.sessions.list = vi.fn(async () => ({ data: [], has_more: false })) as never;
+      stripe.checkout.sessions.expire = vi.fn(async () => { throw new Error("unexpected_checkout_expire"); }) as never;
       return stripe;
     },
   };
@@ -90,6 +94,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")(
           "INSERT INTO workspaces(stripe_customer_id) VALUES('cus_fixture') RETURNING id",
         )
       ).rows[0].id;
+      state.subscriptions = null;
       state.subscription = {
         id: "sub_fixture",
         customer: "cus_fixture",
@@ -129,13 +134,28 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")(
         ).rows[0].tier,
       ).toBe("lite");
     });
+    it("keeps the authoritative active subscription when an older duplicate is canceled", async () => {
+      await runtime.query("UPDATE workspaces SET tier='paid',stripe_subscription_id='sub_current' WHERE id=$1", [workspaceId]);
+      state.subscription = { id: "sub_old", customer: "cus_fixture", status: "canceled", metadata: { workspace_id: workspaceId } };
+      state.subscriptions = [state.subscription, { id: "sub_current", customer: "cus_fixture", status: "active", metadata: { workspace_id: workspaceId } }];
+      expect((await POST(request("evt_old_duplicate", "customer.subscription.deleted", { id: "sub_old" }))).status).toBe(200);
+      expect((await runtime.query("SELECT tier,stripe_subscription_id FROM workspaces WHERE id=$1", [workspaceId])).rows[0]).toEqual({ tier: "paid", stripe_subscription_id: "sub_current" });
+      expect((await runtime.query("SELECT id FROM workspace_tier_events WHERE workspace_id=$1", [workspaceId])).rows).toHaveLength(0);
+    });
+    it("preserves a staff grant against an unrelated canceled subscription with real tier history", async () => {
+      await runtime.query("WITH changed AS (UPDATE workspaces SET tier='paid' WHERE id=$1 RETURNING id) INSERT INTO workspace_tier_events(workspace_id,tier,source) SELECT id,'paid','staff_grant' FROM changed", [workspaceId]);
+      state.subscription.status = "canceled";
+      expect((await POST(request("evt_after_staff_grant"))).status).toBe(200);
+      expect((await runtime.query("SELECT tier,stripe_subscription_id FROM workspaces WHERE id=$1", [workspaceId])).rows[0]).toEqual({ tier: "paid", stripe_subscription_id: null });
+      expect((await runtime.query("SELECT source FROM workspace_tier_events WHERE workspace_id=$1", [workspaceId])).rows).toEqual([{ source: "staff_grant" }]);
+    });
     it("applies signed concurrent replay exactly once and re-reads authoritative out-of-order state", async () => {
-      expect(
-        await Promise.all([
-          POST(request("evt_1")),
-          POST(request("evt_1")),
-        ]).then((rows) => rows.map((r) => r.status)),
-      ).toEqual([200, 200]);
+      const statuses = await Promise.all([POST(request("evt_1")), POST(request("evt_1"))]).then((rows) => rows.map((row) => row.status));
+      expect(statuses).toContain(200);
+      expect(statuses.every((status) => status === 200 || status === 500)).toBe(true);
+      // A simultaneous delivery may be told to retry while the first holds the
+      // workspace lock. Stripe's retry then sees the already-applied state.
+      expect((await POST(request("evt_1"))).status).toBe(200);
       expect(
         (
           await runtime.query("SELECT tier FROM workspaces WHERE id=$1", [

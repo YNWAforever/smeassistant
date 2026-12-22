@@ -82,7 +82,10 @@ async function workspace(review: boolean) {
 
 async function openReview() {
   const status = Promise.withResolvers<Response>();
-  const fetch = vi.fn(async (url: string) => {
+  const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === "HEAD" && url.startsWith("/api/studio/conversations?workspaceId=")) {
+      return new Response(null, { status: 204 });
+    }
     if (url.includes("/campaigns?")) return status.promise;
     if (url === `/api/versions/${query.version}/approve`) return forbidden();
     throw new Error("Unexpected request");

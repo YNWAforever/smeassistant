@@ -223,8 +223,11 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
   const latestRun = runs[0]
   const needsRunReconciliation = localRunReconciliation || Boolean(latestRun?.usage_pending)
   const runStateKey = latestRun?.state
+  const restoredFacts = action.actionState === "needs_input" && latestRun?.state === "succeeded"
+    ? (latestRun.facts_needed ?? []).filter((key) => typeof key === "string" && key.trim() && key !== "offer_id")
+    : []
   // R3: the offer is bound by the action's offer_id column, so the owner is never asked for it.
-  const neededKeys = (factsNeeded ?? (action.actionState === "needs_input" ? action.missingInputs : [])).filter((key) => key !== "offer_id")
+  const neededKeys = (factsNeeded ?? (restoredFacts.length ? restoredFacts : action.actionState === "needs_input" ? action.missingInputs : [])).filter((key) => key !== "offer_id")
   const showInputForm = !campaignReview && neededKeys.length > 0 && effectiveRole !== "viewer" && inScope
   const canGenerate = !campaignReview && canEdit && !dirty && !needsRunReconciliation && agentBacked && action.capability !== "Requires connection" && runStateKey !== "running" && runStateKey !== "queued"
   const relatedAudit = auditRows.slice(0, 12)

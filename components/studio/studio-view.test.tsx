@@ -22,6 +22,8 @@ import { copy } from "@/lib/copy"
 import type { StudioCampaignInputs } from "@/lib/studio/campaign"
 import { resolveStudioStarters } from "@/lib/studio/chips"
 import { studioText } from "@/lib/studio/copy"
+import { STUDIO_MESSAGE_MAX } from "@/lib/studio/types"
+import { writeConversationThreads } from "@/lib/workspace/conversation-store"
 import type {
   CampaignCommand,
   StudioContextSummary,
@@ -130,6 +132,7 @@ const chips: StudioPromptChip[] = [
   { id: "starter_changed", label: "What changed?", message: "What changed since the last comparable scan?" },
 ]
 
+
 function baseProps(overrides: Partial<StudioViewProps> = {}): StudioViewProps {
   return {
     locale: "en",
@@ -226,7 +229,7 @@ describe("Studio promotion entry", () => {
   const campaignInputs: StudioCampaignInputs = {
     status: "ready", aiStatus: "ready", locationSlug: "all", voice: "warm", otherScopes: true, offerCount: 1,
     offers: [{ id: "cccccccc-1111-4111-8111-111111111111", title: "Lunch", price: "HK$88", details: "Rice and tea", terms: "Dine in",
-      revision: 2, validFrom: "2026-12-01", validUntil: "2026-12-20" }],
+      revision: 2, validFrom: "2026-12-01", validUntil: "2026-12-20", canEdit: true }],
   }
 
   it.each([
@@ -864,12 +867,36 @@ describe("Studio promotion entry", () => {
     expect(screen.queryByDisplayValue("Bring back lunch")).toBeNull()
     selectChat(conversationA)
     await screen.findByText("Refreshed details")
+    expect(screen.getByText("Price")).toBeInTheDocument()
+    expect(screen.getByText("HK$88")).toBeInTheDocument()
+    expect(screen.getByText("Valid")).toBeInTheDocument()
+    expect(screen.getByText("What the offer includes")).toBeInTheDocument()
+    expect(screen.getByText("Terms")).toBeInTheDocument()
+    expect(screen.queryByText("Rice and tea")).toBeNull()
     expect(screen.getByLabelText(/What should this promotion achieve/)).toHaveValue("Bring back lunch")
     expect(screen.getByRole("radio", { name: /Google Business/ })).toBeChecked()
     expect(button("Prepare draft")).toBeEnabled()
     expect(composer()).not.toHaveFocus()
     expect(fetchMock.mock.calls.filter(([url]) => url.includes("/campaign-inputs?"))).toHaveLength(1)
     expect(fetchMock.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(2)
+  })
+
+  it("reloads confirmed facts when a higher-revision campaign input returns from Offers", () => {
+    const refreshed = {
+      ...campaignInputs,
+      offers: [{ ...campaignInputs.offers[0], revision: 3, details: "Refreshed details" }],
+    }
+    const view = render(<StudioView {...baseProps({ campaignInputs })} />)
+    expect(screen.getByText("Rice and tea")).toBeInTheDocument()
+    view.rerender(<StudioView {...baseProps({ campaignInputs: refreshed })} />)
+    expect(screen.getByText("Refreshed details")).toBeInTheDocument()
+    expect(screen.queryByText("Rice and tea")).toBeNull()
+    expect(screen.getByText("Price")).toBeInTheDocument()
+    expect(screen.getByText("HK$88")).toBeInTheDocument()
+    expect(screen.getByText("Valid")).toBeInTheDocument()
+    expect(screen.getByText("What the offer includes")).toBeInTheDocument()
+    expect(screen.getByText("Terms")).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Edit this offer" })).toBeInTheDocument()
   })
 
   it.each(["authorized", "offline", "revoked"] as const)("a pilot 404 for a cancelled preview rechecks chat access (%s)", async outcome => {
@@ -1429,7 +1456,7 @@ describe("StudioView ??rail and continuity", () => {
     render(<StudioDraftProvider locale="en" workspaceSlug={WORKSPACE_SLUG}>
       <StudioView {...baseProps()} />
       <RescanButton locale="en" workspaceId={WORKSPACE_ID} workspaceSlug={WORKSPACE_SLUG} locationId="loc-1"
-        tier="paid" role="owner" consentPolicyVersion="test" />
+        market="hk" tier="paid" role="owner" consentPolicyVersion="test" />
     </StudioDraftProvider>)
     fireEvent.change(composer(), { target: { value: "Unsent question" } })
     fireEvent.click(screen.getByRole("button", { name: "Rescan" }))
@@ -1859,6 +1886,49 @@ describe("StudioView ??honest failures", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
 
+  it("keeps a saved provider warning actionable without losing a separate unsent draft", async () => {
+    const bodies: Array<{ text: string }> = []
+    let stored: StudioMessage[] = []
+    installFetch((url, init) => {
+      if (url.includes("/messages") && init.method === "POST") {
+        const body = JSON.parse(String(init.body)) as { text: string }
+        bodies.push(body)
+        if (bodies.length === 1) {
+          const question = userMessage(1, body.text)
+          const warning = assistantMessage(2, t.notices.failed, [{
+            kind: "warning", code: "ai_rate_limited", text: t.errors.ai_rate_limited,
+          }])
+          stored = [question, warning]
+          return sseResponse([
+            { type: "user", message: question },
+            { type: "message", message: warning, conversation: conversationA },
+          ])
+        }
+        const question = userMessage(3, body.text)
+        const answer = assistantMessage(4, "Retried answer.")
+        stored = [...stored, question, answer]
+        return sseResponse([
+          { type: "user", message: question },
+          { type: "message", message: answer, conversation: conversationA },
+          { type: "done" },
+        ])
+      }
+      if (init.method === "GET") return jsonResponse({ conversation: conversationA, messages: stored, hasMore: false })
+      return jsonResponse({ error: "unavailable" }, 500)
+    })
+    render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id })} />)
+    fireEvent.change(composer(), { target: { value: "Original question" } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    const retry = await screen.findByRole("button", { name: t.message.retry })
+    expect(screen.getAllByText(t.errors.ai_rate_limited).length).toBeGreaterThan(0)
+    fireEvent.change(composer(), { target: { value: "Keep this separate draft" } })
+    fireEvent.click(retry)
+    await screen.findByText("Retried answer.")
+    expect(bodies.map(body => body.text)).toEqual(["Original question", "Original question"])
+    expect(composer()).toHaveValue("Keep this separate draft")
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  })
+
   it("does not offer a retry button when another turn is still running", async () => {
     installFetch((url, init) => {
       if (url.includes("/messages") && init.method === "POST") return jsonResponse({ error: "conversation_busy" }, 409)
@@ -2035,6 +2105,146 @@ describe("StudioView ??honest failures", () => {
     expect(screen.queryByText(t.message.stoppedPending)).toBeNull()
     expect(composer()).not.toBeDisabled()
     expect(composer().value).toBe("Next question")
+  })
+})
+
+describe("StudioView scope and failure handling", () => {
+  it.each(["ai_paused", "ai_unavailable"] as const)("restores the question after a pre-stream %s refusal", async code => {
+    installFetch(() => jsonResponse({ error: code }, 503))
+    render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id })} />)
+    fireEvent.change(composer(), { target: { value: "Plan a lunch promotion" } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(t.errors[code])
+    expect(screen.queryByRole("button", { name: t.message.checkResponse })).not.toBeInTheDocument()
+    expect(composer()).toHaveValue("Plan a lunch promotion")
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("retries a failed create with the corrected question and respects composer limits", async () => {
+    let creates = 0
+    const posted: string[] = []
+    installFetch((url, init) => {
+      if (url.includes("/messages")) {
+        const { text } = JSON.parse(String(init.body))
+        posted.push(text)
+        return sseResponse([{ type: "user", message: userMessage(1, text) }, { type: "message", conversation: conversationA, message: assistantMessage(2, "Saved answer") }, { type: "done" }])
+      }
+      return ++creates === 1 ? jsonResponse({ error: "unavailable" }, 503) : jsonResponse({ conversation: conversationA }, 201)
+    })
+    render(<StudioView {...baseProps()} />)
+    fireEvent.change(composer(), { target: { value: "Original question" } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    const retry = await screen.findByRole("button", { name: t.message.retry })
+    for (const value of ["", "x".repeat(STUDIO_MESSAGE_MAX + 1)]) {
+      fireEvent.change(composer(), { target: { value } })
+      expect(retry).toBeDisabled()
+      fireEvent.click(retry)
+      expect(creates).toBe(1)
+    }
+    fireEvent.change(composer(), { target: { value: "Corrected question" } })
+    fireEvent.click(retry)
+    await screen.findByText("Saved answer")
+    expect(posted).toEqual(["Corrected question"])
+  })
+
+  it("keeps the original title and recency when the first turn is refused", async () => {
+    installFetch(() => jsonResponse({ error: "ai_paused" }, 503))
+    render(<StudioView {...baseProps({ conversations: [{ ...conversationA, title: "" }], activeConversationId: conversationA.id })} />)
+    const row = within(screen.getByRole("navigation", { name: t.rail.listLabel })).getByRole("button", { name: t.rail.untitled })
+    const group = row.closest("section")!.querySelector("h3")!.textContent
+    fireEvent.change(composer(), { target: { value: "Unsent campaign idea" } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    await screen.findByRole("alert")
+    const savedRow = within(screen.getByRole("navigation", { name: t.rail.listLabel })).getByRole("button", { name: t.rail.untitled })
+    expect(savedRow.closest("section")!.querySelector("h3")!.textContent).toBe(group)
+    expect(screen.queryByRole("button", { name: "Unsent campaign idea" })).not.toBeInTheDocument()
+  })
+
+  it.each([true, false])("isolates export errors when navigation precedes completion (%s)", async pending => {
+    let finish!: (response: Response) => void
+    installFetch(() => new Promise(resolve => { finish = resolve }))
+    render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id })} />)
+    fireEvent.click(screen.getByText(t.transcript.export))
+    const failExport = () => act(async () => finish(jsonResponse({ error: "unavailable" }, 503)))
+    if (!pending) {
+      await failExport()
+      expect(screen.getByText(t.transcript.failed)).toBeVisible()
+    }
+    fireEvent.click(screen.getAllByRole("button", { name: t.header.newChat })[0])
+    if (pending) await failExport()
+    expect(screen.getByText(t.empty.title)).toBeInTheDocument()
+    expect(screen.queryByText(t.transcript.failed)).not.toBeInTheDocument()
+  })
+
+  it("offers workspace-wide conversations when entering through a branch link", async () => {
+    installFetch(() => jsonResponse({ conversations: [conversationB] }))
+    render(<StudioView {...baseProps({ locationSlug: "yik-yam" })} />)
+    const picker = screen.getByRole("combobox", { name: t.context.location })
+    expect(within(picker).getByRole("option", { name: "Kam Man House" })).toHaveValue("all")
+    fireEvent.change(picker, { target: { value: "all" } })
+    await screen.findByRole("button", { name: conversationB.title })
+    expect(new URL(fetchMock.mock.calls[0][0], window.location.href).searchParams.has("locationId")).toBe(false)
+    expect(new URL(window.location.href).searchParams.get("new")).toBe("1")
+    fetchMock.mockResolvedValueOnce(jsonResponse({ conversation: conversationB, messages: [], hasMore: false }))
+    fireEvent.click(screen.getByRole("button", { name: conversationB.title }))
+    await waitFor(() => expect(new URL(window.location.href).searchParams.get("chat")).toBe(conversationB.id))
+    expect(new URL(window.location.href).searchParams.has("new")).toBe(false)
+  })
+
+  it("adds imported conversations to the current sidebar immediately", async () => {
+    const scope = { userId: "user-1", workspaceId: WORKSPACE_ID, locationId: "all" }
+    const title = "Supplier renewal"
+    const createdAt = "2026-11-13T00:00:00Z"
+    writeConversationThreads(localStorage, scope, [{ id: "old-note", title, notes: [title], actionIds: [], createdAt, updatedAt: createdAt }])
+    try {
+      installFetch(() => jsonResponse({ conversations: [{ ...conversationA, title }], messageCount: 1 }, 201))
+      render(<StudioView {...baseProps()} />)
+      fireEvent.click(await screen.findByRole("button", { name: "Bring notes into Kinnso" }))
+      expect(await screen.findByRole("button", { name: title })).toBeVisible()
+      expect(screen.queryByText(t.rail.emptyTitle)).not.toBeInTheDocument()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      localStorage.clear()
+    }
+  })
+
+  it.each([503, 200])("clears the previous rail and retries a failed or malformed branch list (HTTP %s)", async status => {
+    installFetch(() => jsonResponse({ error: "unavailable" }, status))
+    render(<StudioView {...baseProps({ conversations: [{ ...conversationA, title: "Previous branch discussion" }] })} />)
+    fireEvent.change(screen.getByRole("combobox", { name: t.context.location }), { target: { value: "yik-yam" } })
+    await screen.findByText(t.rail.loadFailed)
+    expect(screen.queryByRole("button", { name: "Previous branch discussion" })).not.toBeInTheDocument()
+    fetchMock.mockResolvedValueOnce(jsonResponse({ conversations: [conversationB] }))
+    fireEvent.click(screen.getByRole("button", { name: t.message.retry }))
+    await screen.findByRole("button", { name: conversationB.title })
+    expect(screen.queryByText(t.rail.loadFailed)).not.toBeInTheDocument()
+  })
+
+  it("shows unavailable context without reporting zero drafts", () => {
+    render(<StudioView {...baseProps({ contextSummary: null })} />)
+    fireEvent.click(screen.getByRole("button", { name: t.header.context }))
+    expect(screen.getByText(t.context.unavailable)).toBeVisible()
+    expect(screen.queryByText(t.context.waitingReview)).not.toBeInTheDocument()
+  })
+
+  it("starts a new chat without the previous chat's selected documents", async () => {
+    const scopedConversationA = { ...conversationA, locationId: "loc-1" }
+    installFetch((url, init) => {
+      if (url.includes("/documents")) return jsonResponse({ versions: [{ id: "menu", title: "Branch menu", truncated: false }] })
+      if (init.method === "POST" && url.endsWith("/conversations")) return jsonResponse({ conversation: conversationB }, 201)
+      if (url.includes("/messages")) return jsonResponse({ error: "ai_paused" }, 503)
+      return jsonResponse({ records: [] })
+    })
+    render(<StudioView {...baseProps({ locationSlug: "yik-yam", conversations: [scopedConversationA], activeConversationId: scopedConversationA.id })} />)
+    fireEvent.click(screen.getByRole("button", { name: t.evidence.title }))
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Branch menu" }))
+    expect(screen.getByRole("button", { name: `${t.evidence.remove}: Branch menu` })).toBeVisible()
+    fireEvent.click(screen.getAllByRole("button", { name: t.header.newChat })[0])
+    expect(screen.queryByRole("button", { name: `${t.evidence.remove}: Branch menu` })).not.toBeInTheDocument()
+    fireEvent.change(composer(), { target: { value: "Fresh question" } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    expect((await screen.findAllByText(t.errors.ai_paused)).length).toBeGreaterThan(0)
+    expect(messagesPostCall().body).not.toHaveProperty("documentVersionIds")
   })
 })
 
@@ -2358,7 +2568,20 @@ describe("StudioView recovery operations", () => {
   })
 })
 
-describe("StudioView interrupted-stream navigation", () => {
+describe("StudioView starters and recovery history", () => {
+  it("replaces the previous shop's starters while the new briefing loads", () => {
+    installFetch(() => jsonResponse({ conversations: [] }))
+    const oldAction = { id: "action:old", label: "Yik Yam launch", message: "Plan the Yik Yam launch" }
+    const props = baseProps({ locationSlug: "yik-yam", chips: [oldAction] })
+    const { rerender } = render(<StudioView {...props} />)
+    expect(screen.getByRole("button", { name: oldAction.label })).toBeEnabled()
+    fireEvent.change(screen.getByRole("combobox", { name: t.context.location }), { target: { value: "all" } })
+    expect(screen.queryByRole("button", { name: oldAction.label })).toBeNull()
+    const newAction = { id: "action:new", label: "All shops launch", message: "Plan the workspace launch" }
+    rerender(<StudioView {...props} locationSlug="all" chips={[newAction]} />)
+    expect(screen.getByRole("button", { name: newAction.label })).toBeEnabled()
+  })
+
   it.each([{ status: "archived" }, { accessRole: "viewer" }] as const)("disables all starters for a read-only empty thread (%o)", overrides => {
     installFetch(() => jsonResponse({ conversations: [] }))
     render(<StudioView {...baseProps({ conversations: [{ ...conversationA, ...overrides }], activeConversationId: conversationA.id })} />)
@@ -2413,6 +2636,28 @@ describe("StudioView interrupted-stream navigation", () => {
     expect(screen.queryByRole("button", { name: t.thread.loadEarlier })).toBeNull()
   })
 
+  it("retains the older page after recovery and merges overlapping messages once", async () => {
+    const old = assistantMessage(1, "Previously loaded answer")
+    const recent = assistantMessage(2, "Latest answer before disconnect")
+    const question = userMessage(3, "Continue this thread")
+    installFetch(url => {
+      if (url.includes("/messages")) return sseResponse([{ type: "user", message: question }])
+      if (url.includes("beforeSeq=2")) return jsonResponse({ conversation: conversationA, messages: [old], hasMore: false })
+      return jsonResponse({ conversation: conversationA, messages: [recent, question], hasMore: true })
+    })
+    render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id, initialMessages: [recent], initialHasMore: true })} />)
+    fireEvent.click(screen.getByRole("button", { name: t.thread.loadEarlier }))
+    await screen.findByText(old.content)
+    fireEvent.change(composer(), { target: { value: question.content } })
+    fireEvent.click(screen.getByRole("button", { name: t.composer.send }))
+    await screen.findByRole("button", { name: t.message.checkResponse })
+    expect(screen.getByText(old.content)).toBeVisible()
+    expect(screen.getAllByText(recent.content)).toHaveLength(1)
+    expect(screen.queryByRole("button", { name: t.thread.loadEarlier })).toBeNull()
+  })
+})
+
+describe("StudioView interrupted-stream navigation", () => {
   it("does not replace a selected discussion with late recovery from a stopped stream", async () => {
     const stream = controlledSse()
     let finishRecovery!: (response: Response) => void
@@ -2487,6 +2732,22 @@ describe("StudioView dictation context ownership", () => {
   })
 })
 
+it("clears a history error when Load earlier succeeds on the next attempt", async () => {
+  let reads = 0
+  installFetch(() => ++reads === 1
+    ? jsonResponse({ error: "unavailable" }, 503)
+    : jsonResponse({ conversation: conversationA, messages: [userMessage(1, "Earlier question")], hasMore: false }))
+  render(<StudioView {...baseProps({ conversations: [conversationA], activeConversationId: conversationA.id,
+    initialMessages: [assistantMessage(2, "Current answer")], initialHasMore: true })} />)
+  const earlier = screen.getByRole("button", { name: t.thread.loadEarlier })
+  fireEvent.click(earlier)
+  await screen.findByRole("alert")
+  fireEvent.click(earlier)
+  await screen.findByText("Earlier question")
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(screen.queryByRole("button", { name: t.message.retry })).toBeNull()
+})
+
 describe("StudioView terminal progress", () => {
   it.each(["en", "zh-HK", "zh-TW"] as const)("does not restart reading after the final message while done is held (%s)", async (locale) => {
     const copy = studioText(locale)
@@ -2519,6 +2780,7 @@ describe("StudioView ??accessibility", () => {
     expect(screen.getByRole("navigation", { name: t.rail.listLabel })).toBeInTheDocument()
   })
 })
+
 
 it.each(["editor", "viewer"] as const)("shows the shared chat without creator controls for a %s", accessRole => {
   render(<StudioView {...baseProps({ conversations: [{ ...conversationB, accessRole, shared: true }] })} />)

@@ -51,7 +51,7 @@ it.each(["en", "zh-HK", "zh-TW"] as const)("retries a lost start with the same s
   fireEvent.click(screen.getByRole("button", { name: c.start }));
   await screen.findByText(c.errors.network);
   fireEvent.click(screen.getByRole("button", { name: c.start }));
-  await waitFor(() => expect(nav.push).toHaveBeenCalledWith(`/${locale}/scanning/${JOB}`));
+  await waitFor(() => expect(nav.push).toHaveBeenCalledWith(`/${locale}/scanning/${JOB}?market=hk`));
   const [first, retry] = startBodies(fetch);
   expect(first.submission_key).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(retry.submission_key).toBe(first.submission_key);

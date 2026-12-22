@@ -345,3 +345,22 @@ it("loads the conversation page only when both flags are exactly true", async ()
   expect(mocks.notFound).not.toHaveBeenCalled();
   expect(mocks.load).toHaveBeenCalledWith(props);
 });
+
+it("marks the selected branch context unavailable when its briefing fails", async () => {
+  vi.stubEnv("CONVERSATION_HOME_ENABLED", "true");
+  vi.stubEnv("CONVERSATION_STUDIO_ENABLED", "true");
+  const fixture = {
+    locale: "en",
+    workspaceSlug: "shop",
+    locationSlug: a.slug,
+    query: {},
+    ctx: { workspace: { id: workspaceId, name: "Shop", market: "hk" }, locations: [a, b] },
+    membership: { workspaceId, userId: "actor", role: "manager", locationScope: null },
+  };
+  mocks.load.mockResolvedValueOnce(fixture).mockResolvedValueOnce(fixture);
+  mocks.list.mockResolvedValue([]);
+  mocks.briefing.mockRejectedValue(new Error("fixture read failure"));
+  const page = await Page({ ...props, searchParams: Promise.resolve({ location: a.slug }) });
+  expect(page.props.contextSummary).toBeNull();
+  expect(mocks.briefing).toHaveBeenCalledTimes(1);
+});

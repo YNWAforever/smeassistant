@@ -172,6 +172,7 @@ function deps(overrides: Partial<StudioBriefingDeps> = {}): StudioBriefingDeps {
     getHomeBrief: async () => homeBrief(),
     loadSignalRows: async () => signalRows,
     assistantBrand: async () => brand,
+    activeConfirmedOffer: async () => null,
     loadSnapshots: async () => [snapshot(), snapshot({ id: "snapshot-0", jobId: "job-0", overallScore: 68 })],
     loadDiff: async () => diff,
     buildEvidenceRefs: () => [
@@ -368,5 +369,37 @@ describe("buildStudioBriefing", () => {
     expect(rendered).toContain("WAITING VERSIONS (2)");
     expect(rendered).toContain("GOOGLE CONNECTION: expired");
     expect(rendered).toContain("USAGE: period 2026-08");
+    expect(rendered).toContain("CONFIRMED OFFER: none recorded for this location");
+  });
+
+  it("copies the selected location's current confirmed offer into the briefing", async () => {
+    const activeConfirmedOffer = vi.fn(async () => ({
+      title: "Weekday lunch for one",
+      details: "Set lunch for one.\nDine in.",
+      terms: "Dine in only. Book at the counter.",
+      currency: "HKD",
+      priceAmount: "88",
+      validFrom: "2026-12-13",
+      validUntil: "2027-01-12",
+    }));
+    const result = await buildStudioBriefing(input({ deps: deps({ activeConfirmedOffer }) }));
+    expect(activeConfirmedOffer).toHaveBeenCalledWith(WORKSPACE_ID, LOCATION_ID);
+    expect(result.briefing.confirmedOffer?.title).toBe("Weekday lunch for one");
+    expect(result.systemBriefing).toContain("CONFIRMED OFFER: Weekday lunch for one. Price: HKD 88. Dates: 2026-12-13 to 2027-01-12. Details: Set lunch for one. Dine in. Terms: Dine in only. Book at the counter.");
+  });
+
+  it("treats a missing or expired offer as unconfirmed", async () => {
+    const result = await buildStudioBriefing(input());
+    expect(result.briefing.confirmedOffer).toBeNull();
+    expect(result.systemBriefing).toContain("CONFIRMED OFFER: none recorded for this location. Do not state a price, date or term.");
+    expect(result.systemBriefing).not.toContain("HKD 88");
+  });
+
+  it("does not choose an offer when the chat covers every location", async () => {
+    const activeConfirmedOffer = vi.fn(async () => null);
+    const result = await buildStudioBriefing(input({ locationSlug: "all", deps: deps({ activeConfirmedOffer }) }));
+    expect(activeConfirmedOffer).not.toHaveBeenCalled();
+    expect(result.briefing.confirmedOffer).toBeNull();
+    expect(result.systemBriefing).toContain("CONFIRMED OFFER: unavailable until one location is selected");
   });
 });

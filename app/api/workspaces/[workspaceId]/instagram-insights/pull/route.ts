@@ -20,8 +20,10 @@ const LOG = "api/workspaces/instagram-insights/pull";
  * unavailable rows with a reason, never as zero.
  *
  * Refused before any Meta call: 400 invalid id | 404 not_enabled (flag off,
- * before any SQL) | 403 auth | 409 connection_missing/connection_expired |
- * 429 (Retry-After) | 503 limiter or read failure. One audit event
+ * before any SQL) | 403 auth | 409 connection_missing/connection_expired (ask
+ * the owner to reconnect) or connection_changed (a reconnect replaced the
+ * generation while this pull ran; nothing was written, retry) | 429
+ * (Retry-After) | 503 limiter or read failure. One audit event
  * (`insights.pulled`) records only counts, never metric values.
  */
 export const runtime = "nodejs";

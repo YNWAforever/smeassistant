@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getStripeClient, stripeConfigured } from "@/lib/stripe";
 import { loadWorkspaceBillingContext } from "@/lib/owner/billing-authorization";
-import { billingAvailability } from "@/lib/commercial/availability";
+import { readJsonObject } from "@/lib/http/json-object";
 
 const WORKSPACE_ID_RE = /^[0-9a-f-]{36}$/i;
 const LOCALES = new Set(["en", "zh-HK", "zh-TW"]);
@@ -23,12 +23,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ workspa
     return NextResponse.json({ error: "workspaceId is invalid" }, { status: 400 });
   }
 
-  let body: { locale?: unknown };
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
-  }
+  const body = await readJsonObject(req);
+  if (!body) return NextResponse.json({ error: "Invalid JSON object" }, { status: 400 });
   const locale = typeof body.locale === "string" && LOCALES.has(body.locale) ? body.locale : null;
   if (!locale) {
     return NextResponse.json({ error: "locale is invalid" }, { status: 400 });
@@ -39,9 +35,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ workspa
   if (!workspace) {
     return NextResponse.json({ error: "Not authorized" }, { status: 403 });
   }
-  if (!billingAvailability().open) {
-    return NextResponse.json({ error: "billing_unavailable" }, { status: 503 });
-  }
+  // Closing new sales must not remove an existing customer's cancellation or
+  // payment-management path. The portal needs a secret key, not sale approval.
 
   if (!stripeConfigured()) {
     return NextResponse.json({ error: "Stripe is not configured" }, { status: 500 });

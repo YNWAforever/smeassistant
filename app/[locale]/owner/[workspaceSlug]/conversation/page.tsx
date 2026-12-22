@@ -106,15 +106,7 @@ export default async function StudioPage(props: OwnerPageProps) {
     membership, locale, locationSlug: scope.locationSlug,
   }).catch(() => null);
   const text = studioText(locale);
-  const contextSummary: StudioContextSummary = briefing?.contextSummary ?? {
-    locationName: null,
-    latestScan: null,
-    openActions: [],
-    waitingVersions: 0,
-    google: null,
-    pendingInputs: 0,
-    brandFactCount: 0,
-  };
+  const contextSummary: StudioContextSummary | null = briefing?.contextSummary ?? null;
 
   // A workbench action can deep-link here as `?action=`. The id is only used to
   // find an action the briefing already authorises at this location; the new
@@ -203,6 +195,7 @@ export default async function StudioPage(props: OwnerPageProps) {
       initialHasMore={hasMore}
       contextSummary={contextSummary}
       chips={chips}
+      timezone={page.ctx.workspace.timezone}
       initialGoalId={studioGoalId(askKey)}
       campaignInputs={campaignInputs}
       campaignResume={campaignInputs ? campaignResume : undefined}
@@ -227,7 +220,8 @@ export default async function StudioPage(props: OwnerPageProps) {
   return <StudioReviewBoundary key={`${workspaceId}:${actorId}:${conversation.id}`} locale={locale} workspaceSlug={page.workspaceSlug}>
     {studio}
     <CampaignReview key={requestId}
-      locale={locale} workspaceSlug={page.workspaceSlug} locationSlug={scope.locationSlug}
+      locale={locale} workspaceSlug={page.workspaceSlug} workspaceId={workspaceId} userId={membership.userId}
+      locationSlug={scope.locationSlug}
       conversationId={conversation.id} requestId={requestId} review={review} />
   </StudioReviewBoundary>;
 }

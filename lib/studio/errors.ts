@@ -24,6 +24,10 @@ export const STUDIO_ERROR_STATUS: Readonly<Record<StudioErrorCode, StudioErrorSt
   ai_paused: 503,
   ai_budget_reached: 429,
   ai_unavailable: 503,
+  ai_allowance_exhausted: 503,
+  ai_rate_limited: 429,
+  ai_configuration: 503,
+  ai_accounting_pending: 503,
   archived: 409,
   conversation_busy: 409,
   unavailable: 503,
@@ -43,8 +47,8 @@ export function studioErrorMessage(locale: PrototypeLocale, code: StudioErrorCod
  * a pause, a role refusal or an archived conversation will fail the same way
  * again until something outside the retry changes.
  */
-export function isRetryableStudioError(code: StudioErrorCode): boolean {
-  return code === "ai_unavailable" || code === "unavailable" || code === "rate_limited";
+export function isRetryableStudioError(code: string): boolean {
+  return code === "ai_unavailable" || code === "ai_rate_limited" || code === "unavailable" || code === "rate_limited";
 }
 
 /** JSON body used by every Studio route for a pre-stream failure. */

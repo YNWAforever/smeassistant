@@ -175,6 +175,8 @@ export interface RunRow {
   created_at: string;
   finished_at: string | null;
   usage_pending?: boolean;
+  /** Model follow-up keys from the finished run, kept so a reload can reopen the questions. */
+  facts_needed?: string[] | null;
 }
 
 export interface MeasurementRow {

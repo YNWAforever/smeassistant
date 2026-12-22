@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { readJsonObject } from "@/lib/http/json-object";
 import { sendEmailCode, sendMagicLink } from "@/lib/identity/composition";
 import { providerErrorDetail } from "@/lib/identity/provider-error";
 import { membershipRepository } from "@/lib/repositories/membership";
@@ -30,13 +31,9 @@ function safeAppOrigin(raw: string | undefined): string | null {
   }
 }
 
-type InviteLinkBody = { email?: unknown; locale?: unknown; returnTo?: unknown; method?: unknown; delivery?: unknown };
-
 export async function POST(req: Request) {
-  let body: InviteLinkBody;
-  try {
-    body = (await req.json()) as InviteLinkBody;
-  } catch {
+  const body = await readJsonObject(req);
+  if (!body) {
     return NextResponse.json({ error: "invalid_json" }, { status: 400 });
   }
 

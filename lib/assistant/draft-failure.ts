@@ -8,6 +8,8 @@ import { t } from "@/lib/i18n";
  */
 const DRAFT_FAILURE_KEYS: Record<string, string> = {
   provider_usage_pending: "draftFailure.statusUnconfirmed",
+  ai_accounting_pending: "draftFailure.accountingPending",
+  ai_budget_reached: "draftFailure.providerLimited",
   usage_record_failed: "draftFailure.statusUnconfirmed",
   facts_needed: "draftFailure.factsNeeded",
   unconfirmed_business_fact: "draftFailure.unconfirmedBusinessFact",

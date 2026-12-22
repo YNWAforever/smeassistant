@@ -232,6 +232,47 @@ describe("StudioShareDialog", () => {
 
     fetchMock.mockResolvedValueOnce(json({ error: "unavailable" }, 503));
     fireEvent.click(screen.getByRole("button", { name: "Remove: editor@example.test" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Could not update sharing.");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not update sharing.");
+    // Only a failed initial read is retryable from this dialog; a mutation can be
+    // retried with the same Remove/Share control.
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  });
+
+  it("labels an initial load failure separately and retries it without closing", async () => {
+    let reads = 0;
+    fetchMock.mockImplementation(async () => {
+      reads += 1;
+      return reads === 1 ? json({ error: "unavailable" }, 503) : json(membersPayload);
+    });
+    render(<StudioShareDialog locale="en" workspaceId={WORKSPACE} conversationId={CONVERSATION} onClose={vi.fn()} />);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not load sharing settings.");
+    expect(alert).not.toHaveTextContent("Could not update sharing.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("editor@example.test")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("retries the reload that follows a successful removal when that read fails", async () => {
+    let reads = 0;
+    fetchMock.mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "DELETE") return json({ removed: true });
+      reads += 1;
+      if (reads === 1) return json(membersPayload);
+      if (reads === 2) return json({ error: "unavailable" }, 503);
+      return json({ members: [], candidates: [] });
+    });
+    render(<StudioShareDialog locale="en" workspaceId={WORKSPACE} conversationId={CONVERSATION} onClose={vi.fn()} />);
+    await screen.findByText("editor@example.test");
+    fireEvent.click(screen.getByRole("button", { name: "Remove: editor@example.test" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not load sharing settings.");
+    expect(alert).not.toHaveTextContent("Could not update sharing.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Not shared yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

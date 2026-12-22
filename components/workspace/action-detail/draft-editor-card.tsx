@@ -110,6 +110,7 @@ export function DraftEditorCard({ ed }: { ed: ActionEditor }) {
         </div>
       )}
       {step === 0 && <DraftInputs ed={ed} />}
+      {step !== 0 && !checklistSteps && <DraftInputs ed={ed} answersOnly />}
       {!checklistSteps && (<>
       {draft}
       {draftFirst && context}

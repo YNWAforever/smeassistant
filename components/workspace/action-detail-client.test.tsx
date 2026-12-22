@@ -404,6 +404,13 @@ describe("Studio campaign review", () => {
   }
   beforeEach(() => {
     vi.clearAllMocks();
+    write.mockReset();
+    write.mockImplementation(async (input, init) => {
+      if (init?.method === "HEAD" && String(input).startsWith("/api/studio/conversations?workspaceId=")) {
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected fetch ${String(input)} ${init?.method ?? "GET"}`);
+    });
     vi.stubGlobal("fetch", write);
     clientMocks.approveVersion.mockReset();
     clientMocks.exportVersion.mockReset();
@@ -414,14 +421,14 @@ describe("Studio campaign review", () => {
 
   function overlay() {
     return <><article id="studio-campaign-request" tabIndex={-1} />
-      <CampaignReview locale="en" workspaceSlug="shop" locationSlug="central" conversationId="chat"
+      <CampaignReview locale="en" workspaceSlug="shop" workspaceId="ws" userId="owner" locationSlug="central" conversationId="chat"
         requestId="request" review={campaign()} /></>;
   }
 
   it("counts the UAT lunch caption by Unicode code point in review and after editing", async () => {
     const body = "今日晏晝食咩好？😋平日限定午市套餐：自選主菜一款、餐湯及飲品各一份，HK$88。2026年12月14日至2027年1月12日。只限星期一至五午市堂食，每人限享一份，不可與其他優惠同時使用。歡迎親臨門市向店員查詢。🍽️#午市套餐#中西區#午餐";
     const data = campaign({ ...original, body });
-    renderLive(<CampaignReview locale="en" workspaceSlug="shop" locationSlug="central" conversationId="chat"
+    renderLive(<CampaignReview locale="en" workspaceSlug="shop" workspaceId="ws" userId="owner" locationSlug="central" conversationId="chat"
       requestId="request" review={data} />);
     expect(await screen.findByText("120 characters")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Edit text" }));
@@ -431,7 +438,7 @@ describe("Studio campaign review", () => {
 
   it("translates saved technical notes in review", async () => {
     const data = campaign({ ...original, agentNotes: ["No photo_alt_text was supplied, so no alt_text is included.", "Check opening days"] });
-    renderLive(<CampaignReview locale="en" workspaceSlug="shop" locationSlug="central" conversationId="chat"
+    renderLive(<CampaignReview locale="en" workspaceSlug="shop" workspaceId="ws" userId="owner" locationSlug="central" conversationId="chat"
       requestId="request" review={data} />);
     await screen.findByText("Check opening days");
     expect(screen.queryByText(/alt_text/)).toBeNull();
@@ -446,7 +453,7 @@ describe("Studio campaign review", () => {
     expect(card).toHaveAttribute("inert");
     const close = screen.getByRole("button", { name: "Close" });
     expect(close).toHaveFocus();
-    expect(screen.getByRole("link", { name: "Open task" })).toHaveAttribute("href",
+    expect(await screen.findByRole("link", { name: "Open task" })).toHaveAttribute("href",
       "/en/owner/shop/actions/act-1?location=central&chat=chat&from=studio&version=v2");
     fireEvent.click(await screen.findByRole("button", { name: "Edit text" }));
     fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "Keep this text" } });
@@ -688,7 +695,7 @@ describe("Studio campaign review", () => {
 
   it.each([["Copy", "Text copied."], ["Download text", "Download started."]] as const)(
     "keeps the %s receipt without a warning when a prior report retired the reminder", async (label, outcome) => {
-      renderLive(<CampaignReview locale="en" workspaceSlug="shop" locationSlug="central" conversationId="chat"
+      renderLive(<CampaignReview locale="en" workspaceSlug="shop" workspaceId="ws" userId="owner" locationSlug="central" conversationId="chat"
         requestId="request" review={campaign({ ...edit, approval_state: "approved" })} />);
       clientMocks.exportVersion.mockResolvedValueOnce({ ok: true, data: { counted: false, usage: { approved_deliveries: 2, allowance: 3 } } });
       clientMocks.recordCopyFollowUp.mockResolvedValueOnce({ ok: false, status: 409, error: "follow_up_changed" });
@@ -702,7 +709,7 @@ describe("Studio campaign review", () => {
 
   it.each([[503, "unavailable"], [409, "version_not_applicable"]] as const)(
     "keeps the exact task fallback after a failed reminder (%i %s) without repeating delivery", async (status, error) => {
-      renderLive(<CampaignReview locale="en" workspaceSlug="shop" locationSlug="central" conversationId="chat"
+      renderLive(<CampaignReview locale="en" workspaceSlug="shop" workspaceId="ws" userId="owner" locationSlug="central" conversationId="chat"
         requestId="request" review={campaign({ ...edit, approval_state: "approved" })} />);
       clientMocks.exportVersion.mockResolvedValueOnce({ ok: true, data: { counted: true, usage: { approved_deliveries: 4, allowance: 12 } } });
       clientMocks.recordCopyFollowUp.mockResolvedValueOnce({ ok: false, status, error });
@@ -2162,11 +2169,15 @@ describe("offer promotion actions (P4.1)", () => {
     }
   });
 
-  it("keeps Export enabled for an approved version of a current, confirmed offer", () => {
+  it("shows Download beside Copy after confirming a current offer draft", () => {
     mountOffer({ latestVersionOfferRevision: 2, versions: [versionRow({ id: "ver-1", version_no: 1, approval_state: "approved", offerRevision: 2 })] });
     expect(screen.queryByTestId("offer-stale-banner")).toBeNull();
+    const download = screen.getByRole("button", { name: "Download text file" });
+    expect(download).toBeEnabled();
+    expect(download.closest("details")).toBeNull();
+    expect(within(download.closest(".delivery-card")! as HTMLElement).getByRole("button", { name: "Copy text" })).toBeEnabled();
     openWhy();
-    expect(screen.getAllByRole("button", { name: /^Download text file/ }).some((button) => !(button as HTMLButtonElement).disabled)).toBe(true);
+    expect(screen.getAllByRole("button", { name: "Download text file" })).toHaveLength(1);
   });
 
   it("maps an approve answering 409 offer_changed to the owner copy, never the code", async () => {
@@ -2460,5 +2471,37 @@ describe("saved answers beyond the scan's FAQ questions (QA F-09 re-test, 2026-1
     typed("ig-bio", [{ key: "cta_link", saved: "https://example.test/book", profileFactKey: "booking_contact" }]);
     fireEvent.click(screen.getByRole("button", { name: "Edit answers" }));
     expect((screen.getByLabelText("CTA link") as HTMLInputElement).value).toBe("https://example.test/book");
+  });
+});
+
+describe("task answers after reload and confirm", () => {
+  afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+  it("reopens Kinnso's follow-up questions from the saved run after a reload", () => {
+    const value = detail("website-basics");
+    value.action = { ...value.action, actionState: "needs_input", missingInputs: [] };
+    value.ownerAnswers = [{ key: "approved_claim", saved: "Handmade noodles since 1998", profileFactKey: null }];
+    value.runs = [{
+      id: "facts-run", action_id: "act-1", agent_key: "website_basics", state: "succeeded", error: null,
+      created_at: "2026-12-12T08:00:00Z", finished_at: "2026-12-12T08:00:20Z",
+      facts_needed: ["What the business does"],
+    }];
+    renderLive(<ActionDetailClient locale="en" workspaceSlug="kam-man-house" workspaceId="ws-1"
+      timezone="Asia/Hong_Kong" role="owner" inScope location="yik-yam" detail={value}
+      auditRows={[]} locations={[]} approvedAssets={[]} />);
+    expect(screen.getByLabelText("What the business does")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Write a draft$/ })).toBeNull();
+    expect(screen.getByRole("region", { name: "Your answers" }).textContent).toContain("Handmade noodles since 1998");
+  });
+
+  it("keeps saved answers visible while a draft is waiting to be confirmed", () => {
+    const value = detail("ig-bio");
+    value.versions = [versionRow({ id: "v1", version_no: 1, approval_state: "draft" })];
+    value.ownerAnswers = [{ key: "approved_claim", saved: "Handmade noodles since 1998", profileFactKey: null }];
+    renderLive(<ActionDetailClient locale="en" workspaceSlug="kam-man-house" workspaceId="ws-1"
+      timezone="Asia/Hong_Kong" role="owner" inScope location="yik-yam" detail={value}
+      auditRows={[]} locations={[]} approvedAssets={[]} />);
+    expect(screen.getByRole("region", { name: "Your answers" }).textContent).toContain("Handmade noodles since 1998");
+    expect(screen.queryByRole("button", { name: "Edit answers" })).toBeNull();
   });
 });

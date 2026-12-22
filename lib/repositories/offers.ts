@@ -119,6 +119,22 @@ export function offerRepository(client?: Pick<Pool, "query">) {
       return rows.map(toOffer);
     },
 
+    /** The current confirmed offer for one location. Expired, draft and archived rows are excluded. */
+    async activeConfirmed(workspaceId: string, locationId: string): Promise<Offer | null> {
+      const { rows } = await db().query<OfferRow>(
+        `SELECT ${columns("o")} FROM offers o
+          WHERE o.workspace_id=$1
+            AND o.status='confirmed'
+            AND o.confirmed_at IS NOT NULL
+            AND NOT public.offer_is_expired(o.valid_until, o.workspace_id)
+            AND (o.location_id=$2 OR o.location_id IS NULL)
+          ORDER BY (o.location_id IS NOT DISTINCT FROM $2::uuid) DESC, o.confirmed_at DESC, o.valid_from DESC, o.id DESC
+          LIMIT 1`,
+        [workspaceId, locationId],
+      );
+      return rows[0] ? toOffer(rows[0]) : null;
+    },
+
     async get(workspaceId: string, offerId: string): Promise<Offer | null> {
       const { rows } = await db().query<OfferRow>(`SELECT ${columns("")} FROM offers WHERE workspace_id=$1 AND id=$2`, [workspaceId, offerId]);
       return rows[0] ? toOffer(rows[0]) : null;

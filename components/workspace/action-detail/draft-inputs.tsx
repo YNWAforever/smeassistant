@@ -15,15 +15,17 @@ import { sourceLabel } from "@/lib/workspace/source-label"
 import type { ActionEditor } from "@/components/workspace/action-detail/use-action-editor"
 
 /** The scanned reviews the next draft uses and the form for owner facts the agent asked for; it never guesses them. */
-export function DraftInputs({ ed }: { ed: ActionEditor }) {
+export function DraftInputs({ ed, answersOnly = false }: { ed: ActionEditor; answersOnly?: boolean }) {
   const {
     ac, action, addOwnerReviewNote, answersNotInProfile, approvedAssets, base, busy, editAnswers, profile, role, saveAnswersToProfile, savedAnswers, canEdit, checklistCopy, checklistSteps, dirty,
     faqQuestionByKey, hydrated, inputs, inputValues, locale, neededKeys, reviewEvidence, scanInputCopy, selectedReviews,
     setInputValues, showInputForm, submitInputs, timezone, toggleReview
   } = ed
   const visibleAnswers = showInputForm ? savedAnswers.filter((answer) => !neededKeys.includes(answer.key)) : savedAnswers
+  if (answersOnly && visibleAnswers.length === 0) return null
   return (
     <>
+      {!answersOnly && <>
       {/* The scan already collected these; showing them is what replaces
           the blank "retype your reviews" form. Owner-typed text stays a
           clearly-labelled fallback below, never collected evidence. */}
@@ -113,6 +115,7 @@ export function DraftInputs({ ed }: { ed: ActionEditor }) {
           <div className="draft-editor-actions"><Button type="submit" disabled={!canEdit || (!checklistSteps && dirty)}>{busy === "inputs" || busy === "run" ? <LoaderCircle className="animate-spin" /> : checklistSteps ? <Save /> : <WandSparkles />} {checklistSteps ? checklistCopy.saveInputs : ac.editor.saveAndGenerate}</Button></div>
         </form>
       )}
+      </>}
       {/* QA F-09: saved answers stay visible; F-04: and can join the shop profile.
           While Kinnso asks follow-up questions they stay visible too, minus any
           answer being asked again (website-basics run, 2026-12-12). */}
@@ -137,7 +140,7 @@ export function DraftInputs({ ed }: { ed: ActionEditor }) {
           {canEdit && (
             <div className="draft-editor-actions">
               {/* Editing swaps the open follow-up questions for these answers, so it waits until they're answered. */}
-              {!showInputForm && <Button variant="outline" onClick={editAnswers}><Pencil /> {ac.editor.editAnswers}</Button>}
+              {!showInputForm && !answersOnly && <Button variant="outline" onClick={editAnswers}><Pencil /> {ac.editor.editAnswers}</Button>}
               {role === "owner" && answersNotInProfile.length > 0 && profile.ready && (
                 <Button variant="outline" onClick={() => void saveAnswersToProfile()}>
                   {busy === "profile" ? <LoaderCircle className="animate-spin" /> : <BookmarkPlus />} {ac.editor.saveToProfile}

@@ -1,10 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import { expect, restrictToLoopback, signIn, test, waitForHydration } from "../../test/e2e/fixtures";
 import { seedMerchant, type MerchantSeed } from "../../test/e2e/seed";
 import { studioCampaignCopy } from "../../lib/copy-studio-campaign";
 import { studioText } from "../../lib/studio/copy";
-import { sql, type AcceptanceEnvironment } from "../../test/e2e/environment";
+import { sql, startEnvironment, type AcceptanceEnvironment } from "../../test/e2e/environment";
 
 const markets = {
   hk: { price: 88, amount: "HK$88", currency: "HKD", timeZone: "Asia/Hong_Kong", channel: "google", label: "Google Business" },
@@ -90,16 +91,38 @@ async function fillLunchBrief(page: Page, merchant: MerchantSeed, market: keyof 
   return { goal, prepare, brief };
 }
 
-async function openHongKongBrief(page: Page, env: AcceptanceEnvironment, branch: Branch = "primary") {
+async function openHongKongBrief(page: Page, env: AcceptanceEnvironment, branch: Branch = "primary",
+  beforeFill?: (merchant: MerchantSeed) => Promise<void>) {
   const merchant = await seedMerchant(env, "hk", "campaign");
   await signIn(page, env, merchant);
   const lunch = await confirmLunch(page, merchant, "hk", branch);
+  if (beforeFill) await beforeFill(merchant);
   const fields = await fillLunchBrief(page, merchant, "hk", branch);
   return { merchant, lunch, ...fields };
 }
 
 const waitForRun = (page: Page) => page.waitForResponse(r => r.request().method() === "POST" &&
   /\/api\/actions\/[^/]+\/run$/.test(new URL(r.url()).pathname), { timeout: 60_000 });
+
+async function warmRoutes(page: Page, paths: string[]): Promise<void> {
+  if (!paths.length) return;
+  const warm = await page.context().newPage();
+  try {
+    for (const path of paths) {
+      await warm.goto(path, { waitUntil: "domcontentloaded", timeout: 90_000 });
+      await waitForHydration(warm);
+    }
+  } finally {
+    await warm.close();
+  }
+}
+
+async function warmApiRoutes(page: Page, headers: Record<string, string>, paths: string[]): Promise<void> {
+  for (const path of paths) {
+    const response = await page.request.get(path, { headers, failOnStatusCode: false, timeout: 90_000 });
+    if (response.status() >= 500) throw new Error(`Acceptance warmup failed: ${response.status()} ${path}`);
+  }
+}
 
 async function firstDraft(page: Page, env: AcceptanceEnvironment, branch: Branch = "primary") {
   const { merchant, lunch, prepare } = await openHongKongBrief(page, env, branch);
@@ -116,7 +139,7 @@ async function firstDraft(page: Page, env: AcceptanceEnvironment, branch: Branch
     expect(chat).toMatch(/^[0-9a-f-]{36}$/);
     const review = page.getByRole("link", { name: "Review version 1", exact: true });
     await expect(review).toHaveAttribute("href", new RegExp(draft.versionId));
-    return { merchant, lunch, review, versionId: draft.versionId as string, chat };
+    return { merchant, lunch, review, versionId: draft.versionId as string, chat, runRequest: response.request() };
   } finally {
     await setLunchOutput(env.llm, null);
   }
@@ -399,7 +422,7 @@ test.describe("Owner Studio guided promotion", () => {
         expect(count("deliveries")).toBe("0");
         expect(count("action_applications")).toBe("0");
         const reminders = new Set<string>();
-        const modes = market === "hk" ? ["copy", "copy", "export"] : ["export", "export", "copy"];
+        const modes = ["copy", "export", "copy"];
         for (const [index, mode] of modes.entries()) {
           const receipt = page.waitForResponse(r => r.url().endsWith(`/api/versions/${revised.versionId}/export`));
           const pending = page.waitForResponse(r => r.url().endsWith("/copy-follow-up") && r.request().method() === "POST");
@@ -489,6 +512,8 @@ test.describe("Owner Studio guided promotion", () => {
           const confirm = panel.getByRole("button", { name: "Approve version 1", exact: true });
           await expect(confirm).toBeEnabled({ timeout: 30_000 });
           await expect(panel.locator("#draft-content")).toHaveValue(lunch.body);
+          await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: environment.app });
+          await manager.evaluate(() => navigator.clipboard.writeText("Revocation fixture sentinel"));
           const savedLink = manager.url();
           const revoke = await page.request.delete(`${members}?workspaceId=${workspaceId}&userId=${userId}`);
           expect(revoke.status()).toBe(200);
@@ -500,6 +525,7 @@ test.describe("Owner Studio guided promotion", () => {
           await expect(panel).toHaveCount(0);
           await expect(manager.getByText(lunch.body, { exact: true })).toHaveCount(0);
           await expect(manager.locator("#draft-content")).toHaveCount(0);
+          expect(await manager.evaluate(() => navigator.clipboard.readText())).toBe("Revocation fixture sentinel");
           const read = await manager.request.get(`/api/studio/conversations/${chat}?workspaceId=${workspaceId}`);
           expect(read.status()).toBe(404);
           expect(await read.text()).not.toContain(lunch.body);
@@ -524,14 +550,10 @@ test.describe("Owner Studio guided promotion", () => {
       const { merchant, lunch, prepare } = await openHongKongBrief(page, environment);
       const attempts = (await modelRequests(environment.llm)).length;
       if (change === "reconfirmed") {
-        const second = await page.context().newPage();
-        try {
-          await second.goto(`/en/owner/${merchant.slug}/actions/new?mode=offer&location=primary`);
-          await expect(second.getByText("Weekday lunch", { exact: true })).toBeVisible();
-          await changeOffer(second, lunch);
-        } finally {
-          await second.close();
-        }
+        // Change the disposable offer through the authenticated API while the
+        // brief stays open. This isolates stale-submission refusal from tab
+        // lifecycle behavior.
+        await changeOffer(page, lunch);
       } else {
         // Move only the disposable offer's window into the past. Preserve the
         // confirmed revision to isolate expiry from the optimistic edit lock.
@@ -561,12 +583,18 @@ test.describe("Owner Studio guided promotion", () => {
   }
 
   test("HK · Primary · owner reconfirms the offer in a second tab during generation", async ({ page, environment }) => {
-    const { merchant, lunch, prepare } = await openHongKongBrief(page, environment);
-    const second = await page.context().newPage();
-    try {
+    let second: Page | null = null;
+    const { merchant, lunch, prepare } = await openHongKongBrief(page, environment, "primary", async merchant => {
+      second = await page.context().newPage();
       await second.goto(`/en/owner/${merchant.slug}/actions/new?mode=offer&location=primary`);
       await expect(second.getByText("Weekday lunch", { exact: true })).toBeVisible();
-      const result = await holdDuringRun(page, environment, lunch.body, prepare, () => changeOffer(second, lunch));
+      await page.bringToFront();
+    });
+    if (!second) throw new Error("Expected the second offer tab");
+    const secondTab: Page = second;
+    try {
+      await expect(prepare).toBeEnabled();
+      const result = await holdDuringRun(page, environment, lunch.body, prepare, () => changeOffer(secondTab, lunch));
       expect(result).toMatchObject({ state: "failed", error: "offer_changed" });
       await expect(page.getByText(studioCampaignCopy.en.changedWork)).toBeVisible();
       await page.reload();
@@ -578,7 +606,7 @@ test.describe("Owner Studio guided promotion", () => {
         WHERE workspace_id='${merchant.workspaceId}'`)).toBe("failed|offer_changed|t|t");
       expectNoDelivery(environment, merchant);
     } finally {
-      await second.close();
+      await secondTab.close();
     }
   });
 
@@ -1040,4 +1068,157 @@ test.describe("Owner Studio guided promotion", () => {
       expect(mutations).toEqual([]);
     });
   }
+
+  test("HK · Primary · accounting-pending notice keeps the saved brief and offers no retry", async ({ page, environment }) => {
+    const { merchant, lunch, goal, prepare, brief } = await openHongKongBrief(page, environment);
+    const t = studioCampaignCopy.en;
+    const before = (await modelRequests(environment.llm)).length;
+    let calls = 0;
+    await page.route(`**/api/offers/${lunch.offerId}/promotions`, route => {
+      calls += 1;
+      return route.fulfill({ status: 503, json: { error: "ai_accounting_pending" } });
+    });
+    await prepare.click();
+    await expect(brief).toContainText(t.accountingPending);
+    await expect(brief.getByRole("button", { name: t.prepare })).toBeDisabled();
+    await expect(brief.getByLabel(t.goal)).toHaveValue(goal);
+    await expect(brief.getByLabel(t.bookingInstruction)).toHaveValue(booking);
+    await expect(page.getByRole("button", { name: t.retry, exact: true })).toHaveCount(0);
+    expect(calls).toBe(1);
+    expect((await modelRequests(environment.llm)).length).toBe(before);
+    expectNoDraft(environment, merchant);
+  });
+});
+
+const rollbackTest = test.extend<object, { environment: AcceptanceEnvironment }>({
+  // A dedicated worker fixture keeps the disabled process away from other journeys.
+  environment: [async ({}, runFixture) => {
+    const environment = await startEnvironment();
+    try {
+      await runFixture(environment);
+    } finally {
+      await environment.stop();
+    }
+  }, { scope: "worker", timeout: 240_000 }],
+});
+
+rollbackTest.describe("Owner Studio campaign rollback", () => {
+  rollbackTest.skip(process.env.CONVERSATION_STUDIO_ENABLED !== "true", "Requires enabled Studio on an isolated local fixture");
+
+  rollbackTest("flag-off rollback preserves campaign history and Tasks", async ({ page, environment }) => {
+    rollbackTest.setTimeout(300_000);
+    const { merchant, lunch, review, versionId, chat, runRequest } = await firstDraft(page, environment);
+    const base = `/en/owner/${merchant.slug}`;
+    const scope = `workspace_id='${merchant.workspaceId}'`;
+    const history = () => {
+      const tables = ["actions", "action_runs", "output_versions", "deliveries",
+        "workspace_usage", "action_applications", "audit_events", "studio_conversations", "studio_messages"] as const;
+      const queries = tables.map(table => {
+        return `SELECT '${table}', coalesce(jsonb_agg(to_jsonb(saved) ORDER BY to_jsonb(saved)), '[]')
+          FROM ${table} saved WHERE ${scope}`;
+      });
+      return sql(environment.db, queries.join("\nUNION ALL\n") + "\nORDER BY 1");
+    };
+    const taskPath = new URL(runRequest.url()).pathname.replace(/^\/api(.*)\/run$/, "$1");
+    const actor = runRequest.headers()["x-sme-expected-actor"];
+    expect(actor).toMatch(/^[0-9a-f-]{36}$/);
+
+    await review.click();
+    const panel = page.getByRole("dialog");
+    await panel.getByRole("button", { name: "Approve version 1" }).click();
+    const firstFile = page.waitForEvent("download");
+    const firstExport = page.waitForResponse(r =>
+      r.url().endsWith(`/api/versions/${versionId}/export`) && r.request().method() === "POST");
+    const followUp = page.waitForResponse(r => r.url().endsWith("/copy-follow-up") && r.request().method() === "POST");
+    await panel.getByRole("button", { name: "Download text", exact: true }).click();
+    expect(await readFile(await (await firstFile).path(), "utf8")).toBe(lunch.body);
+    const initialReceipt = await firstExport;
+    expect(initialReceipt.status()).toBe(200);
+    const originalReceipt = await initialReceipt.json();
+    expect(originalReceipt).toMatchObject({ counted: true, usage: { approved_deliveries: 1 } });
+    const reminder = await followUp;
+    expect(reminder.status()).toBe(200);
+    await panel.getByRole("button", { name: "Close", exact: true }).click();
+    const posting = page.getByTestId("studio-campaign-posting");
+    const report = page.waitForResponse(r => r.url().endsWith("/applied") && r.request().method() === "POST");
+    await posting.getByRole("button", { name: "I posted it", exact: true }).click();
+    expect((await report).status()).toBe(201);
+    await expect(posting.getByText("Posted · reported by you", { exact: true })).toBeVisible();
+
+    const baseline = history();
+    const providerRequests = (await modelRequests(environment.llm)).length;
+    expect(providerRequests).toBe(1);
+    // Disconnect Next's development reload socket before switching servers. Retain
+    // the same authenticated browser context and commands across the restart.
+    await page.goto("about:blank");
+    await environment.restartWithCampaignDisabled();
+    const headers = { "x-sme-expected-actor": actor };
+    const taskUrl = `${base}${taskPath}?location=primary`;
+    await warmRoutes(page, [
+      `${base}?location=primary`,
+      `${base}/actions?location=primary`,
+      `${base}/conversation?new=1&ask=promote_offer&location=primary`,
+      taskUrl,
+    ]);
+    await warmApiRoutes(page, headers, [
+      `/api/workspaces/${merchant.workspaceId}/offers`,
+      `/api/offers/${lunch.offerId}/promotions`,
+      new URL(runRequest.url()).pathname,
+      new URL(reminder.url()).pathname,
+    ]);
+
+    // Use the same browser session with fresh commands from the enabled flow.
+    // The first request targets an unused channel and the second has a new request ID.
+    const promotion = await page.request.post(`/api/offers/${lunch.offerId}/promotions`, {
+      headers, data: { channels: ["instagram"], conversationId: chat, expectedOfferRevision: lunch.revision },
+    });
+    expect(promotion.status()).toBe(404);
+    expect(await promotion.json()).toEqual({ error: "not_found" });
+    const previousRun = runRequest.postDataJSON();
+    const run = await page.request.post(runRequest.url(), {
+      headers, data: { campaign: { ...previousRun.campaign, requestId: randomUUID() } },
+    });
+    expect(run.status()).toBe(404);
+    expect(await run.json()).toEqual({ error: "not_found" });
+    const disabledReminder = await page.request.post(reminder.url(), { headers, data: reminder.request().postDataJSON() });
+    expect(disabledReminder.status()).toBe(409);
+    expect(await disabledReminder.json()).toEqual({ error: "version_not_applicable" });
+    expect((await page.request.get(`/api/workspaces/${merchant.workspaceId}/offers`)).status()).toBe(200);
+    expect((await page.request.get(`/api/studio/conversations/${chat}?workspaceId=${merchant.workspaceId}`)).status()).toBe(200);
+    expect(history()).toBe(baseline);
+
+    await page.goto(`${base}?location=primary`);
+    await expect(page.locator(".workspace-shell")).toBeVisible();
+    await expect(page.getByRole("link", { name: studioCampaignCopy.en.starter, exact: true })).toHaveCount(0);
+    await page.goto(`${base}/conversation?new=1&ask=promote_offer&location=primary`);
+    await expect(page.getByLabel(studioText("en").composer.label, { exact: true })).toBeEnabled();
+    await expect(page.getByRole("region", { name: studioCampaignCopy.en.title })).toHaveCount(0);
+
+    await page.goto(`${base}/actions?location=primary`);
+    // Reporting the post moved this fixture task from the open queue to Completed.
+    await page.locator("a.queue-done-link").click({ timeout: 15_000 });
+    const task = page.locator(`a[href="${base}${taskPath}?location=primary"]`);
+    await expect(task).toBeVisible();
+    await task.click();
+    await expect(page.locator("#draft-content")).toHaveValue(lunch.body, { timeout: 60_000 });
+    await page.locator(".owner-workflow-disclosure > summary").click();
+    const repeatFile = page.waitForEvent("download");
+    const exportResponse = page.waitForResponse(r =>
+      r.url().endsWith(`/api/versions/${versionId}/export`) && r.request().method() === "POST");
+    const download = page.getByRole("button", { name: /^(Download again|Download text file)/ });
+    await download.click();
+    expect(await readFile(await (await repeatFile).path(), "utf8")).toBe(lunch.body);
+    await expect(download).toBeEnabled();
+    const exported = await exportResponse;
+    expect(exported.status()).toBe(200);
+    const receipt = await exported.json();
+    expect(receipt.counted).toBe(false);
+    // The same tab reuses its idempotency key. Its original counted receipt remains
+    // immutable while this replay returns counted=false and produces no new row.
+    expect(receipt.deliveryId).toBe(originalReceipt.deliveryId);
+    expect(sql(environment.db, `SELECT version_id, mode, counted FROM deliveries WHERE ${scope}`))
+      .toBe(`${versionId}|export|t`);
+    expect(history()).toBe(baseline);
+    expect((await modelRequests(environment.llm)).length).toBe(providerRequests);
+  });
 });

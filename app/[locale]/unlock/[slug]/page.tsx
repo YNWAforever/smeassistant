@@ -2,12 +2,12 @@ import type { Metadata } from "next";
 
 import { UnlockPage } from "@/components/unlock-page";
 import { copy, normaliseLocale } from "@/lib/copy";
-import { resolveUnlockMarket } from "@/lib/funnel/unlock";
+import { notFound } from "next/navigation";
+import { createReportStore } from "@/lib/report/store";
 import { recoveryAvailable } from "@/lib/mail/feature-flags";
+import { resolveConsentPolicyVersion } from "@/lib/leads/consent";
 
-import { firstParam } from "../../_params";
-
-/** Reads `?market=` (the report's own market, carried on the unlock link). */
+/** The persisted public job owns the market, including for direct or translated links. */
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }): Promise<Metadata> {
@@ -22,19 +22,20 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
 
 export default async function Unlock({
   params,
-  searchParams,
 }: {
   params: Promise<{ locale: string; slug: string }>;
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { locale, slug } = await params;
-  const query = await searchParams;
+  const job = await createReportStore().readPublicJobBySlug(slug);
+  if (!job) notFound();
   return (
     <UnlockPage
       locale={normaliseLocale(locale)}
       slug={slug}
-      market={resolveUnlockMarket(firstParam(query.market), locale)}
+      market={job.region === "tw" ? "tw" : "hk"}
       recoveryAvailable={recoveryAvailable()}
+      consentPolicyVersion={resolveConsentPolicyVersion(process.env.REPORT_CONSENT_POLICY_VERSION)}
     />
   );
 }

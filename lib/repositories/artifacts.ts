@@ -16,7 +16,7 @@ import { bindOfferMeta } from '../workspace/offer-binding';
 import { RUN_STALE_AFTER_MS } from '../workspace/run-stale';
 import { CampaignError, parseCampaignCommand } from '../studio/campaign-command';
 import { admitCampaign, appendCampaignMarker, CampaignReplay, checkCampaignFinish, prepareCampaign, type RunTarget } from './studio-campaign-run';
-import { beginProviderUsage, providerUsageFromInput, settleProviderUsage, type ProviderUsageObservation, type ProviderUsageRecord } from '../workspace/provider-usage';
+import { beginProviderUsage, providerUsageFromInput, settleProviderUsage, type ProviderAttempt, type ProviderUsageObservation, type ProviderUsageRecord } from '../workspace/provider-usage';
 
 type Executor = Pick<Pool | PoolClient, 'query'>;
 const EXPECTED_ERRORS = new Set(['version_conflict','not_approved','allowance_exceeded','version_closed','version_not_found','invalid_decision','invalid_mode','artifact_scope_mismatch','offer_changed','offer_inactive','offer_expired']);
@@ -416,6 +416,7 @@ export interface FinishActionRunInput extends RunAttribution {
  factsNeeded?: string[];
  error?: string;
  reason?: string;
+ lengthCorrection?: { limit: number; original: number; final: number | null; corrected: boolean };
  offerIssue?: "offer_price_mismatch" | "offer_dates_missing" | "offer_prohibited_term";
  finishedAt: Date;
  /** The offer revision the run read (P4.1); bound onto the version by createOutputVersion. */
@@ -560,12 +561,14 @@ export function actionRunRepository(transaction: RunTransaction = withTransactio
     await audit(client,row,input,'run.started',{});
    });
   },
-  beginProviderAttempt(input:ProviderUsageAttribution & {model:string|null;startedAt:Date}):Promise<void> {
+  beginProviderAttempt(input:ProviderUsageAttribution & Pick<ProviderAttempt,'model'|'provider'|'sessionId'> & {startedAt:Date}):Promise<void> {
    return atomic(async client=>{
+    const {provider,sessionId}=input;
+    if(sessionId!==undefined && sessionId!==input.runId) throw new Error('invalid_provider_attempt');
     const row=await usageRun(client,input);
     if(row.state!=='running') throw new Error('invalid_provider_transition');
     const previous=providerUsageFromInput(asRecord(row.input));
-    const usage=beginProviderUsage(previous,{id:input.attemptId,model:input.model,startedAt:input.startedAt.toISOString()});
+    const usage=beginProviderUsage(previous,{id:input.attemptId,model:input.model,startedAt:input.startedAt.toISOString(),provider,sessionId});
     if(usage===previous) return;
     await writeUsage(client,row,usage);
     await audit(client,row,{...input,locale:input.locale ?? 'en'},'run.provider_reserved',{attempt_id:input.attemptId});
@@ -652,7 +655,13 @@ export function actionRunRepository(transaction: RunTransaction = withTransactio
      : version ? { version_id: version.version_id, version_no: version.version_no,
         ...(campaign ? {} : { warnings: input.output?.warnings ?? [] }) }
      : campaign ? { facts_needed_count: factsNeeded.length } : { facts_needed: factsNeeded };
-    await audit(client,row,input,input.error?'run.failed':'run.succeeded',payload);
+    const correction = input.lengthCorrection;
+    await audit(client,row,input,input.error?'run.failed':'run.succeeded',{
+     ...payload,
+     ...(correction && { length_correction: {
+      limit: correction.limit, original: correction.original, final: correction.final, corrected: correction.corrected,
+     } }),
+    });
     const usageStatus=providerUsageFromInput(asRecord(row.input))?.status;
     if(input.error) return {runId:row.id,state:'failed',error:input.error,
      ...(['pending','unknown','partial'].includes(usageStatus ?? '')?{usagePending:true}:{})};

@@ -4,13 +4,14 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 
 const clientMocks = vi.hoisted(() => ({ createOffer: vi.fn(), updateOffer: vi.fn(), confirmOffer: vi.fn(), archiveOffer: vi.fn(), getUsage: vi.fn(), createPromotions: vi.fn(), runAction: vi.fn() }));
 const toastMocks = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), message: vi.fn() }));
-const routerMocks = vi.hoisted(() => ({ refresh: vi.fn(), push: vi.fn() }));
+const routerMocks = vi.hoisted(() => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }));
+const searchMocks = vi.hoisted(() => ({ value: "" }));
 vi.mock("@/lib/workspace/client", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...clientMocks }));
 vi.mock("sonner", () => ({ toast: toastMocks }));
 vi.mock("next/navigation", () => ({
   useRouter: () => routerMocks,
   usePathname: () => "/en/owner/kam-man-house/offers",
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(searchMocks.value),
 }));
 
 import { OffersView, type OffersViewProps } from "@/components/workspace/offers-view";
@@ -43,6 +44,7 @@ const queryButton = (name: string | RegExp) => screen.queryByRole("button", { na
 
 describe("OffersView", () => {
   beforeEach(() => { for (const mock of Object.values(clientMocks)) mock.mockReset(); toastMocks.error.mockReset(); toastMocks.success.mockReset(); routerMocks.refresh.mockReset(); });
+  beforeEach(() => { routerMocks.replace.mockReset(); searchMocks.value = ""; });
   afterEach(cleanup);
 
   it("gives a viewer the list read-only: no create, edit, confirm, archive or promotion control", () => {
@@ -291,6 +293,26 @@ describe("OffersView", () => {
     mount({ selectedLocationId: null });
     fireEvent.click(button(text.actions.newOffer));
     expect(screen.getByLabelText(text.fields.location)).toHaveValue("loc-1");
+  });
+
+  it("opens the existing edit form for a manageable initialEditOfferId", () => {
+    mount({ offers: [offer()], initialEditOfferId: "offer-1" });
+    expect(screen.getByRole("form", { name: text.actions.edit })).toBeInTheDocument();
+  });
+
+  it("shows Back to Studio only when a return link is provided", () => {
+    mount({ studioReturnHref: "/en/owner/kam-man-house/conversation?location=yik-yam&new=1&ask=promote_offer" });
+    expect(screen.getByRole("link", { name: "Back to Studio" })).toHaveAttribute(
+      "href",
+      "/en/owner/kam-man-house/conversation?location=yik-yam&new=1&ask=promote_offer",
+    );
+  });
+
+  it("clears editOffer from the address after the form closes", () => {
+    searchMocks.value = "mode=offer&location=yik-yam&editOffer=offer-1&fromStudio=1";
+    mount({ offers: [offer()], initialEditOfferId: "offer-1", workspaceSlug: "kam-man-house" });
+    fireEvent.click(button(text.actions.cancel));
+    expect(routerMocks.replace).toHaveBeenCalledWith(expect.not.stringContaining("editOffer"));
   });
 });
 

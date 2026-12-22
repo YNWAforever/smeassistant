@@ -1,7 +1,7 @@
 "use client"
 
 import { X } from "lucide-react"
-import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react"
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react"
 
 import { useStudioOverlay } from "./use-studio-overlay"
 
@@ -41,16 +41,18 @@ export function StudioShareDialog({
   const closeRef = useRef<HTMLButtonElement>(null)
   const [data, setData] = useState<StudioConversationMembersResponse | null>(null)
   const [loading, setLoading] = useState(true)
-  const [failed, setFailed] = useState(false)
+  // A failed initial read is a different story and a different recovery from a
+  // failed add/remove mutation; keep them apart so the alert can say which.
+  const [failure, setFailure] = useState<"load" | "mutation" | null>(null)
   const [busy, setBusy] = useState(false)
   const [candidateId, setCandidateId] = useState("")
   const [role, setRole] = useState<StudioConversationMemberRole>("editor")
 
   const dialogRef = useRef<HTMLElement>(null)
-  function handleFailure(status: number) {
+  const handleFailure = useCallback((status: number, kind: "load" | "mutation") => {
     if (dialogRef.current && [401, 403, 404].includes(status)) onAccessLost?.()
-    setFailed(true)
-  }
+    setFailure(kind)
+  }, [onAccessLost])
   const candidateRef = useRef<HTMLSelectElement>(null)
   const memberButtons = useRef(new Map<string, HTMLButtonElement>())
   const mutationFocus = useRef<{ trigger: HTMLButtonElement; kind: "add" | "remove"; index: number; accepted: boolean } | null>(null)
@@ -80,9 +82,9 @@ export function StudioShareDialog({
     const result = await listStudioConversationMembers(workspaceId, conversationId)
     if (result.ok) {
       setData(result.data)
-      setFailed(false)
+      setFailure(null)
     } else {
-      handleFailure(result.status)
+      handleFailure(result.status, "load")
     }
     setLoading(false)
   }
@@ -94,20 +96,26 @@ export function StudioShareDialog({
         if (!active) return
         if (result.ok) {
           setData(result.data)
-          setFailed(false)
+          setFailure(null)
         } else {
-          if ([401, 403, 404].includes(result.status)) onAccessLost?.()
-          setFailed(true)
+          handleFailure(result.status, "load")
         }
         setLoading(false)
       })
       .catch(() => {
         if (!active) return
-        setFailed(true)
+        setFailure("load")
         setLoading(false)
       })
     return () => { active = false }
-  }, [workspaceId, conversationId, onAccessLost])
+  }, [workspaceId, conversationId, handleFailure, onAccessLost])
+
+  /** Retry the initial read after a load failure; the close button stays usable. */
+  function retryLoad(): void {
+    setLoading(true)
+    setFailure(null)
+    void reload()
+  }
 
   async function add(trigger: HTMLButtonElement): Promise<void> {
     if (!candidateId || busy) return
@@ -117,7 +125,7 @@ export function StudioShareDialog({
     try {
       const result = await addStudioConversationMember(workspaceId, conversationId, candidateId, role)
       if (!result.ok) {
-        handleFailure(result.status)
+        handleFailure(result.status, "mutation")
         return
       }
       if (focus) focus.accepted = true
@@ -137,7 +145,7 @@ export function StudioShareDialog({
     try {
       const result = await removeStudioConversationMember(workspaceId, conversationId, userId)
       if (!result.ok) {
-        handleFailure(result.status)
+        handleFailure(result.status, "mutation")
         return
       }
       if (focus) focus.accepted = true
@@ -160,7 +168,14 @@ export function StudioShareDialog({
         </header>
         <p className="studio-share-hint">{t.share.hint}</p>
         {loading ? <p>{t.share.loading}</p> : null}
-        {failed ? <p role="alert">{t.share.failed}</p> : null}
+        {failure && (
+          <div className="studio-share-failed" role="alert">
+            <p>{failure === "load" ? t.share.loadFailed : t.share.failed}</p>
+            {failure === "load" && (
+              <Button type="button" size="sm" variant="outline" onClick={retryLoad} disabled={loading}>{t.message.retry}</Button>
+            )}
+          </div>
+        )}
         {!loading && (
           <>
             <section aria-label={t.share.members}>
