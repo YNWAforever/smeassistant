@@ -9,7 +9,8 @@
       "codex/neon-migration": false,
       "codex/smeassistant-audit-remediation-20261007": false,
       "fa04-home-today": false,
-      "codex/conversation-wave1-post-coach": false
+      "codex/conversation-wave1-post-coach": false,
+      "codex/owner-share-kinnso-places": false
     }
   }
 }

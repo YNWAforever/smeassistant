@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { LEGAL_POLICY_VERSION } from "@/lib/legal/policy";
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactNode } from "react";
@@ -18,9 +19,18 @@ const LOCALES: PrototypeLocale[] = ["en", "zh-HK", "zh-TW"];
 
 function render(locale: PrototypeLocale) {
   const root = document.createElement("div");
-  root.innerHTML = renderToStaticMarkup(<UnlockPage locale={locale} slug="fixture" market="hk" />);
+  root.innerHTML = renderToStaticMarkup(<UnlockPage locale={locale} slug="fixture" market="hk" consentPolicyVersion={LEGAL_POLICY_VERSION} />);
   return root;
 }
+
+describe("UnlockPage published policy", () => {
+  it.each(LOCALES)("shows the version beside a direct policy link (%s)", locale => {
+    const root = render(locale);
+    const policy = root.querySelector(`a[href="/${locale}/legal/privacy"]`);
+    expect(policy?.textContent).toContain(LEGAL_POLICY_VERSION);
+    for (const id of ["delivery-consent", "discussion-consent", "marketing-consent"]) expect(root.querySelector(`#${id}`)?.getAttribute("data-state")).toBe("unchecked");
+  });
+});
 
 describe("UnlockPage optional email field", () => {
   it.each(LOCALES)("labels it as a later sign-in address, not a report-recovery promise (%s)", (locale) => {
@@ -45,7 +55,7 @@ describe("UnlockPage recovery form", () => {
   const heading = "Already unlocked this report? Email me a new link";
   function renderWith(recoveryAvailable?: boolean) {
     const root = document.createElement("div");
-    root.innerHTML = renderToStaticMarkup(<UnlockPage locale="en" slug="fixture" market="hk" recoveryAvailable={recoveryAvailable} />);
+    root.innerHTML = renderToStaticMarkup(<UnlockPage locale="en" slug="fixture" market="hk" consentPolicyVersion={LEGAL_POLICY_VERSION} recoveryAvailable={recoveryAvailable} />);
     return root;
   }
 

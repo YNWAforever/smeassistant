@@ -67,6 +67,54 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("GET /api/studio/conversations", () => {
+  it("checks the mounted identity without reading conversations and denies stale creation", async () => {
+    const { HEAD, POST } = await import("./route");
+    const url = `https://app.test/api/studio/conversations?workspaceId=${WORKSPACE_ID}`;
+    const headers = { "x-sme-expected-actor": "user-2" };
+    const check = (id: string) => HEAD(new Request(url, { method: "HEAD", headers: { "x-sme-expected-actor": id } }));
+    expect((await check("user-1")).status).toBe(204);
+    expect((await check("user-2")).status).toBe(403);
+    const stale = await POST(new Request(url, { method: "POST", headers, body: JSON.stringify({ workspaceId: WORKSPACE_ID }) }));
+    expect(stale.status).toBe(403);
+    expect(mocks.listConversations).not.toHaveBeenCalled();
+    expect(mocks.createConversation).not.toHaveBeenCalled();
+  });
+
+  it("reports removed campaign capability to a returning tab without reading its chats", async () => {
+    vi.stubEnv("CONVERSATION_HOME_ENABLED", "true");
+    vi.stubEnv("OFFER_PROMOTIONS_ENABLED", "true");
+    vi.stubEnv("STUDIO_CAMPAIGN_ENABLED", "false");
+    vi.stubEnv("STUDIO_CAMPAIGN_WORKSPACE_IDS", WORKSPACE_ID);
+    const { HEAD } = await import("./route");
+    const request = () => new Request(
+      `https://app.test/api/studio/conversations?workspaceId=${WORKSPACE_ID}`,
+      { method: "HEAD", headers: { "x-sme-expected-actor": "user-1" } },
+    );
+
+    const disabled = await HEAD(request());
+    expect(disabled.status).toBe(204);
+    expect(disabled.headers.get("x-sme-campaign-enabled")).toBe("false");
+
+    vi.stubEnv("STUDIO_CAMPAIGN_ENABLED", "true");
+    const enabled = await HEAD(request());
+    expect(enabled.status).toBe(204);
+    expect(enabled.headers.get("x-sme-campaign-enabled")).toBe("true");
+    expect(mocks.listConversations).not.toHaveBeenCalled();
+  });
+
+  it("filters the entire rail for a scoped manager even without a location filter", async () => {
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", [LOCATION_ID]));
+    mocks.listConversations.mockResolvedValue([row, { ...row, location_id: null }, { ...row, location_id: "elsewhere" }]);
+    const res = await list(`workspaceId=${WORKSPACE_ID}`);
+    expect((await res.json()).conversations).toEqual([expect.objectContaining({ id: row.id, locationId: LOCATION_ID })]);
+  });
+
+  it("rejects workspace-wide creation by a scoped manager", async () => {
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", [LOCATION_ID]));
+    expect((await create({ workspaceId: WORKSPACE_ID })).status).toBe(404);
+    expect(mocks.createConversation).not.toHaveBeenCalled();
+  });
+
   it.each(["", "false", "TRUE", "1", " true"])("is absent with the flag %j: 404 before auth or SQL", async (value) => {
     vi.stubEnv("CONVERSATION_STUDIO_ENABLED", value);
     const res = await list(`workspaceId=${WORKSPACE_ID}`);
@@ -121,8 +169,34 @@ describe("GET /api/studio/conversations", () => {
       workspaceId: WORKSPACE_ID,
       actorId: auth("owner").membership.userId,
       locationId: LOCATION_ID,
+      locationIds: null,
+      query: null,
       limit: 40,
     });
+  });
+
+  it("passes a trimmed title search and keeps the manager's permitted ids before LIMIT", async () => {
+    const scope = ["33333333-3333-4333-8333-333333333333"];
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", scope));
+    const res = await list(`workspaceId=${WORKSPACE_ID}&q=${encodeURIComponent("  budget  ")}`);
+    expect(res.status).toBe(200);
+    expect(mocks.listConversations).toHaveBeenCalledWith({
+      workspaceId: WORKSPACE_ID,
+      actorId: auth("manager", scope).membership.userId,
+      locationId: null,
+      locationIds: scope,
+      query: "budget",
+      limit: 40,
+    });
+  });
+
+  it("rejects an over-long search before auth and treats blank q as absent", async () => {
+    const long = await list(`workspaceId=${WORKSPACE_ID}&q=${"x".repeat(141)}`);
+    expect(long.status).toBe(400);
+    expect(await long.json()).toEqual({ error: "invalid_input" });
+    expect(mocks.authorizeWorkspaceRequest).not.toHaveBeenCalled();
+    await list(`workspaceId=${WORKSPACE_ID}&q=${encodeURIComponent("   ")}`);
+    expect(mocks.listConversations).toHaveBeenCalledWith(expect.objectContaining({ query: null }));
   });
 
   it("treats an empty locationId as absent", async () => {
@@ -158,7 +232,7 @@ describe("POST /api/studio/conversations", () => {
     ["bad workspace", { workspaceId: "nope" }],
     ["bad location", { workspaceId: WORKSPACE_ID, locationId: "nope" }],
     ["bad title type", { workspaceId: WORKSPACE_ID, title: 5 }],
-    ["title too long", { workspaceId: WORKSPACE_ID, title: "x".repeat(81) }],
+    ["title too long", { workspaceId: WORKSPACE_ID, title: "x".repeat(141) }],
   ])("rejects %s with 400 before auth", async (_label, body) => {
     const request = new Request("https://app.test/api/studio/conversations", { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) });
     const { POST } = await import("./route");
@@ -166,6 +240,16 @@ describe("POST /api/studio/conversations", () => {
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: "invalid_input" });
     expect(mocks.authorizeWorkspaceRequest).not.toHaveBeenCalled();
+  });
+
+  it("accepts a 140-character search query and a 140-character create title", async () => {
+    const needle = "q".repeat(140);
+    const res = await list(`workspaceId=${WORKSPACE_ID}&q=${needle}`);
+    expect(res.status).toBe(200);
+    expect(mocks.listConversations).toHaveBeenCalledWith(expect.objectContaining({ query: needle }));
+    const created = await create({ workspaceId: WORKSPACE_ID, title: needle });
+    expect(created.status).toBe(201);
+    expect(mocks.createConversation).toHaveBeenCalledWith(expect.objectContaining({ title: needle }));
   });
 
   it("creates a conversation and returns 201 with the wire envelope", async () => {

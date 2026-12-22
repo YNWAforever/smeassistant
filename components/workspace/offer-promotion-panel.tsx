@@ -6,6 +6,7 @@ import { AlertTriangle, CheckCircle2, CircleDashed, LoaderCircle, RefreshCw, Wan
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { useMutationActorArgs } from "@/components/studio/draft-session"
 import { aiBudgetRefusal } from "@/lib/budgets/messages"
 import { copy, type PrototypeLocale } from "@/lib/copy"
 import { createPromotions, type ClientResult, type PromotionChannel } from "@/lib/workspace/client"
@@ -53,7 +54,8 @@ export function OfferPromotionPanel({ locale, offerId, offerTitle, usage, canCre
   const [entries, setEntries] = useState<Entry[]>([])
   const [problem, setProblem] = useState<string | null>(null)
   // A refused run (spend budget, kill switch) is that draft failing, in plain words; the other channel still runs.
-  const runs = useSequentialRuns({ stopOnRefusal: false })
+  const [actor] = useMutationActorArgs()
+  const runs = useSequentialRuns({ stopOnRefusal: false, actor })
 
   const channelNames = CHANNELS.map((channel) => text.promotion.channels[channel]).join(text.promotion.listSeparator)
   const disclosure =
@@ -88,7 +90,7 @@ export function OfferPromotionPanel({ locale, offerId, offerTitle, usage, canCre
     if (!canCreate || phase !== "idle") return
     setPhase("creating")
     setProblem(null)
-    const created = await createPromotions(offerId)
+    const created = actor ? await createPromotions(offerId, undefined, undefined, actor) : await createPromotions(offerId)
     if (!created.ok) {
       setPhase("idle")
       setProblem(created.status === 409 && isOfferStaleCode(created.error) ? text.stale[created.error] : created.status === 403 ? text.errors.forbidden : text.promotion.createFailed)

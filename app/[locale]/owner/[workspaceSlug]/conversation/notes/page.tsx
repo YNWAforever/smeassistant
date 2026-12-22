@@ -46,6 +46,7 @@ export default async function ConversationNotesRoute(props: OwnerPageProps) {
     scope={{ userId: page.membership.userId, workspaceId: page.ctx.workspace.id, locationId: location?.id ?? "all" }}
     connectionOutcome={page.query.connector === "gsc" ? page.query.connected : undefined}
     resources={{ canManage: page.membership.role === "owner" }}
+    canImport={page.membership.role !== "viewer"}
     studioEnabled={studioEnabled}
     studioConversations={studioConversations}
     initialThreadId={page.query.thread}

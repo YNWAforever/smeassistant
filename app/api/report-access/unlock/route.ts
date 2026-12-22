@@ -7,7 +7,8 @@ import { randomUUID } from "node:crypto";
 import { enforceCompositeIdentifierRateLimit, rateLimitUnavailableResponse, rateLimitedResponse } from "@/lib/security/rate-limit";
 
 import { isContactChannelForMarket, normalizeMarketContact } from "@/lib/leads/contact";
-import { resolveConsentPolicyVersion } from "@/lib/leads/consent";
+import { parseUnlockConsentPolicyVersion, resolveConsentPolicyVersion } from "@/lib/leads/consent";
+import { readJsonObject } from "@/lib/http/json-object";
 import { forwardEventToPostHog, parseScanEvent, resolveAnalyticsSession, setAnalyticsSessionCookie } from "@/lib/analytics/record-event";
 const MARKETS = new Set(["hk", "tw"]);
 const CHANNELS = new Set(["whatsapp", "line", "phone", "email"]);
@@ -23,6 +24,7 @@ type UnlockBody = {
   scan_discussion?: unknown; scanDiscussion?: unknown; consent_bd_contact?: unknown;
   marketing?: unknown; marketing_consent?: unknown; idempotency_key?: unknown; idempotencyKey?: unknown;
   anonymous_session_id?: unknown;
+  consent_policy_version?: unknown;
 };
 
 function stringValue(value: unknown): string | null {
@@ -41,9 +43,10 @@ function booleanValue(value: unknown): boolean | null {
 
 
 export async function POST(req: Request) {
-  let body: UnlockBody;
-  try { body = (await req.json()) as UnlockBody; }
-  catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+  const body: UnlockBody | null = await readJsonObject(req);
+  if (!body) return NextResponse.json({ error: "Invalid JSON object" }, { status: 400 });
+  const policy = parseUnlockConsentPolicyVersion(body.consent_policy_version, resolveConsentPolicyVersion(process.env.REPORT_CONSENT_POLICY_VERSION));
+  if (!policy.ok) return NextResponse.json({ error: policy.error }, { status: policy.status });
 
   const slug = stringValue(body.slug);
   const market = stringValue(body.market)?.toLowerCase() ?? null;
@@ -130,7 +133,7 @@ export async function POST(req: Request) {
     reportDeliveryConsent: reportDelivery,
     scanDiscussionConsent: scanDiscussion,
     marketingConsent: marketing,
-    policyVersion: resolveConsentPolicyVersion(process.env.REPORT_CONSENT_POLICY_VERSION),
+    policyVersion: policy.policyVersion,
     locale: locale,
     tokenHash: tokenHash,
     idempotencyKey: effectiveIdempotencyKey,

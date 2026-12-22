@@ -56,6 +56,9 @@ export interface OfferInput {
 export type OfferParse = { ok: true; offer: OfferInput } | { ok: false; error: string };
 
 export type OfferErrorCode =
+  | "forbidden"
+  | "offer_inactive"
+  | "offer_changed"
   | "offer_not_found"
   | "offer_archived"
   | "offer_revision_changed"

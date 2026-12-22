@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 //   mount()      -- @testing-library/react, for interaction tests that click.
 // Extend the one that matches what you are asserting; reaching for render()
 // and then wanting fireEvent is the mistake this note exists to prevent.
+import { StudioDraftProvider } from "@/components/studio/draft-session";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, cleanup, fireEvent, render as renderLive, screen, within } from "@testing-library/react";
 
@@ -30,7 +31,8 @@ async function confirmSavedVersion(name: string) {
   await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name })); });
 }
 
-const clientMocks = vi.hoisted(() => ({ markApplied: vi.fn(), retractApplied: vi.fn(), runAction: vi.fn(), approveVersion: vi.fn(), exportVersion: vi.fn(), recordCopyFollowUp: vi.fn(), saveBrandFacts: vi.fn() }));
+const clientMocks = vi.hoisted(() => ({ markApplied: vi.fn(), retractApplied: vi.fn(), runAction: vi.fn(), approveVersion: vi.fn(), exportVersion: vi.fn(), recordCopyFollowUp: vi.fn(), saveBrandFacts: vi.fn(), saveAssistantVersion: vi.fn() }));
+const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn(), replace: vi.fn() }));
 const toastMocks = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), message: vi.fn() }));
 
 vi.mock("@/lib/workspace/client", async (importOriginal) => ({
@@ -42,18 +44,20 @@ vi.mock("@/lib/workspace/client", async (importOriginal) => ({
   exportVersion: clientMocks.exportVersion,
   recordCopyFollowUp: clientMocks.recordCopyFollowUp,
   saveBrandFacts: clientMocks.saveBrandFacts,
+  saveAssistantVersion: clientMocks.saveAssistantVersion,
 }));
 vi.mock("sonner", () => ({ toast: toastMocks }));
-const downloadMocks = vi.hoisted(() => ({ copyToClipboard: vi.fn(async () => true), downloadText: vi.fn() }));
+const downloadMocks = vi.hoisted(() => ({ beginClipboardWrite: vi.fn(), copyToClipboard: vi.fn(async () => true), downloadText: vi.fn() }));
 vi.mock("@/lib/download", () => downloadMocks);
 
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
+  useRouter: () => router,
   usePathname: () => "/en/owner/kam-man-house/actions/act-1",
   useSearchParams: () => new URLSearchParams(),
 }));
 
 import { ActionDetailClient, ownerInputPatch, type OfferCardData } from "@/components/workspace/action-detail-client";
+import { CampaignReview } from "@/components/studio/campaign-review";
 import type { OwnerCheckContext } from "@/lib/workspace/owner-review-check";
 import { copy } from "@/lib/copy";
 import { getMessages } from "@/lib/i18n";
@@ -377,6 +381,362 @@ describe("focused draft review", () => {
     const link = root.querySelector('a[href="/en/owner/kam-man-house/actions/11111111-2222-4333-8444-555555555555?location=yik-yam"]');
     expect(link).not.toBeNull();
     expect(link?.textContent).toContain("Follow-up to completed work");
+  });
+});
+
+describe("Studio campaign review", () => {
+  const write = vi.fn<typeof fetch>();
+  const original = versionRow({ id: "v2", version_no: 2, body: "Afternoon tea", approval_state: "draft",
+    offerRevision: 2, agentNotes: ["Check opening days"] });
+  const edit = versionRow({ id: "v3", version_no: 3, body: "Tea for two", approval_state: "draft",
+    offerRevision: 2, author_type: "user", origin: "manual" });
+  const old = versionRow({ id: "v1", version_no: 1, approval_state: "approved", body: "Older approved tea" });
+  function campaign(version = original) {
+    return {
+      campaignReview: true, embedded: true, locale: "en" as const, workspaceSlug: "shop", workspaceId: "ws",
+      timezone: "Asia/Hong_Kong", role: "owner" as const, inScope: true, location: "central",
+      detail: { ...detail("offer-instagram-post"), offerId: "offer", versions: [version] },
+      campaignHistory: version.id === edit.id ? [edit, original, old] : [original, old],
+      initialVersionId: version.id, auditRows: [], locations: [], approvedAssets: [], offersEnabled: true,
+      offer: { title: "Tea", terms: "Dine in only", status: "confirmed" as const, priceText: "HK$80",
+        validFrom: "2026-12-01", validUntil: "2026-12-31", revision: 2, expired: false },
+    };
+  }
+  beforeEach(() => {
+    vi.clearAllMocks();
+    write.mockReset();
+    write.mockImplementation(async (input, init) => {
+      if (init?.method === "HEAD" && String(input).startsWith("/api/studio/conversations?workspaceId=")) {
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected fetch ${String(input)} ${init?.method ?? "GET"}`);
+    });
+    vi.stubGlobal("fetch", write);
+    clientMocks.approveVersion.mockReset();
+    clientMocks.exportVersion.mockReset();
+    clientMocks.recordCopyFollowUp.mockResolvedValue({ ok: true, data: { id: "record" } });
+    downloadMocks.copyToClipboard.mockResolvedValue(true);
+  });
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  function overlay() {
+    return <><article id="studio-campaign-request" tabIndex={-1} />
+      <CampaignReview locale="en" workspaceSlug="shop" workspaceId="ws" userId="owner" locationSlug="central" conversationId="chat"
+        requestId="request" review={campaign()} /></>;
+  }
+
+  it("counts the UAT lunch caption by Unicode code point in review and after editing", async () => {
+    const body = "今日晏晝食咩好？😋平日限定午市套餐：自選主菜一款、餐湯及飲品各一份，HK$88。2026年12月14日至2027年1月12日。只限星期一至五午市堂食，每人限享一份，不可與其他優惠同時使用。歡迎親臨門市向店員查詢。🍽️#午市套餐#中西區#午餐";
+    const data = campaign({ ...original, body });
+    renderLive(<CampaignReview locale="en" workspaceSlug="shop" workspaceId="ws" userId="owner" locationSlug="central" conversationId="chat"
+      requestId="request" review={data} />);
+    expect(await screen.findByText("120 characters")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Edit text" }));
+    fireEvent.change(screen.getByLabelText("Draft"), { target: { value: body + "😋" } });
+    expect(screen.getByText("121 characters")).toBeVisible();
+  });
+
+  it("translates saved technical notes in review", async () => {
+    const data = campaign({ ...original, agentNotes: ["No photo_alt_text was supplied, so no alt_text is included.", "Check opening days"] });
+    renderLive(<CampaignReview locale="en" workspaceSlug="shop" workspaceId="ws" userId="owner" locationSlug="central" conversationId="chat"
+      requestId="request" review={data} />);
+    await screen.findByText("Check opening days");
+    expect(screen.queryByText(/alt_text/)).toBeNull();
+    expect(screen.getByText(/photo/i)).toBeVisible();
+  });
+
+  it("traps focus, guards unsaved edits and returns to the originating chat and card", async () => {
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    const view = renderLive(overlay());
+    const card = document.getElementById("studio-campaign-request")!;
+    expect(card).toHaveAttribute("inert");
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(close).toHaveFocus();
+    expect(await screen.findByRole("link", { name: "Open task" })).toHaveAttribute("href",
+      "/en/owner/shop/actions/act-1?location=central&chat=chat&from=studio&version=v2");
+    fireEvent.click(await screen.findByRole("button", { name: "Edit text" }));
+    fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "Keep this text" } });
+    const current = window.location.href;
+    window.history.replaceState({}, "", "/en/owner/shop/conversation?chat=chat");
+    fireEvent(window, new PopStateEvent("popstate"));
+    expect(window.location.href).toBe(current);
+    expect(JSON.stringify(window.history.state)).not.toContain("Keep this text");
+    expect(fireEvent(window, new Event("beforeunload", { cancelable: true }))).toBe(false);
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(close);
+    fireEvent.click(screen.getByRole("link", { name: "Open task" }));
+    expect(confirm).toHaveBeenCalledTimes(4);
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Draft")).toHaveValue("Keep this text");
+    confirm.mockReturnValue(true);
+    fireEvent.click(close);
+    expect(router.replace).toHaveBeenCalledExactlyOnceWith(
+      "/en/owner/shop/conversation?location=central&chat=chat#studio-campaign-request", { scroll: false });
+    view.rerender(<article id="studio-campaign-request" tabIndex={-1} />);
+    expect(card).not.toHaveAttribute("inert");
+    expect(card).toHaveFocus();
+  });
+
+  it("refreshes the review target only after the server accepts the new version", async () => {
+    renderLive(overlay());
+    fireEvent.click(await screen.findByRole("button", { name: "Edit text" }));
+    fireEvent.change(screen.getByLabelText("Draft"), { target: { value: edit.body } });
+    write.mockResolvedValueOnce(Response.json({ versionId: "v3", versionNo: 3 }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save my edits" })); });
+    expect(router.replace).toHaveBeenCalledExactlyOnceWith(
+      "/en/owner/shop/conversation?location=central&chat=chat&review=request&version=v3", { scroll: false });
+    expect(screen.getByLabelText("Draft")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /approve|copy|download/i })).toBeNull();
+  });
+
+  it("clears the panel after a revoked approval response and refreshes permissions", async () => {
+    clientMocks.approveVersion.mockResolvedValueOnce({ ok: false, status: 403, error: "forbidden" });
+    renderLive(overlay());
+    const approve = await screen.findByRole("button", { name: "Approve version 2" });
+    await act(async () => { fireEvent.click(approve); });
+    expect(screen.queryByLabelText("Draft")).toBeNull();
+    expect(screen.queryByText("Dine in only")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open task" })).toBeNull();
+    expect(router.refresh).toHaveBeenCalled();
+  });
+
+  it("shows warnings and terms, approves only v2 and never substitutes an older approval from history", async () => {
+    clientMocks.approveVersion.mockResolvedValueOnce({ ok: true, data: { idempotent: false } });
+    renderLive(<ActionDetailClient {...campaign()} />);
+    expect(screen.getByLabelText("Draft")).toHaveValue("Afternoon tea");
+    expect(screen.getByRole("heading", { name: "Version 2" })).toBeVisible();
+    expect(screen.queryByText("Generated by agent")).toBeNull();
+    expect(screen.queryByText("Revision")).toBeNull();
+    expect(screen.getAllByText("Draft")).toHaveLength(1);
+    expect(screen.getByText("Dine in only")).toBeVisible();
+    expect(screen.getByText("Check opening days")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /copy|download|publish/i })).toBeNull();
+    fireEvent.click(screen.getByText(copy.en.action.tabs.history));
+    expect(screen.getByText(/Version 1/)).toBeVisible();
+    expect(screen.getByText(/Version 2.*Generated by agent.*Draft/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Version 1/ })).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve version 2" })); });
+    expect(clientMocks.approveVersion).toHaveBeenCalledExactlyOnceWith("v2", undefined);
+    expect(clientMocks.exportVersion).not.toHaveBeenCalled();
+    expect(clientMocks.saveAssistantVersion).not.toHaveBeenCalled();
+  });
+
+  it("a dirty edit cannot be approved and manual v3 is attributed to the member", async () => {
+    const onSaved = vi.fn();
+    const view = renderLive(<ActionDetailClient {...campaign()} reviewActions={{ onSaved }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit text" }));
+    expect(screen.queryByRole("button", { name: /write a new draft|profile|post|generate/i })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Draft"), { target: { value: edit.body } });
+    expect(screen.queryByRole("button", { name: /approve|download|copy/i })).toBeNull();
+    write.mockResolvedValueOnce(Response.json({ versionId: "v3", versionNo: 3 }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save my edits" })); });
+    expect(write).toHaveBeenCalledExactlyOnceWith("/api/actions/act-1/versions", expect.objectContaining({ method: "POST" }));
+    expect(JSON.parse(String(write.mock.calls[0][1]?.body))).toEqual({ body: edit.body, base_version_id: "v2" });
+    expect(onSaved).toHaveBeenCalledExactlyOnceWith("v3");
+    expect(clientMocks.saveAssistantVersion).not.toHaveBeenCalled();
+    expect(clientMocks.approveVersion).not.toHaveBeenCalled();
+    view.rerender(<ActionDetailClient {...campaign(edit)} />);
+    expect(screen.getByLabelText("Draft")).toHaveValue("Tea for two");
+    expect(screen.getByRole("button", { name: "Approve version 3" })).toBeEnabled();
+    fireEvent.click(screen.getByText(copy.en.action.tabs.history));
+    expect(screen.getByText(/Version 3.*Edited by a member/)).toBeVisible();
+  });
+
+  it("shows any attached alt text under review without including it in the text download", async () => {
+    const version = { ...original, alt_text: "Two cups", approval_state: "approved" as const };
+    renderLive(<ActionDetailClient {...campaign(version)} />);
+    expect(screen.getByText("Two cups")).toBeVisible();
+    clientMocks.exportVersion.mockResolvedValueOnce({ ok: true, data: { counted: false, usage: { approved_deliveries: 3, allowance: null } } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Download text" })); });
+    expect(downloadMocks.downloadText).toHaveBeenCalledExactlyOnceWith("offer-instagram-post-v2.txt", original.body);
+  });
+
+  it("shows corrections for a conflicting offer and keeps the exact member edit available", async () => {
+    clientMocks.approveVersion.mockResolvedValueOnce({ ok: false, status: 409, error: "offer_conflict" });
+    renderLive(<ActionDetailClient {...campaign(edit)} />);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve version 3" })); });
+    expect(screen.getByRole("alert")).toHaveTextContent(/price.*dates.*prohibited/i);
+    expect(screen.getByRole("link", { name: /open offers/i })).toHaveAttribute("href", "/en/owner/shop/actions/new?mode=offer&location=central");
+    expect(screen.getByRole("button", { name: "Approve version 3" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Edit text" }));
+    expect(screen.getByLabelText("Draft")).toHaveValue(edit.body);
+  });
+
+  it("stale or revoked scope prevents a decision, with no retained editor or fallback version", () => {
+    const props = campaign();
+    const view = renderLive(<ActionDetailClient {...props} offer={{ ...props.offer, revision: 3 }} />);
+    expect(screen.queryByRole("button", { name: /approve/i })?.matches(":enabled")).not.toBe(true);
+    for (const change of [{ inScope: false }, { role: "viewer" as const }, { initialVersionId: null }, { initialVersionId: "missing" }]) {
+      view.rerender(<ActionDetailClient {...props} {...change} />);
+      expect(document.querySelector("textarea")).toBeNull();
+      expect(screen.queryByRole("button", { name: /approve|copy|download/i })).toBeNull();
+    }
+  });
+
+  it("keeps the linked original readable when there is a newer edit and never rebinds it", () => {
+    renderLive(<ActionDetailClient {...campaign()} campaignHistory={[edit, original]} />);
+    expect(screen.getByLabelText("Draft")).toHaveValue(original.body);
+    expect(screen.getByLabelText("Draft")).toHaveAttribute("readonly");
+    expect(screen.queryByRole("button", { name: /approve|edit text|download|copy/i })).toBeNull();
+  });
+
+  it("preserves local wording on a competing save and never rebases onto an unreviewed version", async () => {
+    renderLive(overlay());
+    fireEvent.click(await screen.findByRole("button", { name: "Edit text" }));
+    fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "My unsaved changes" } });
+    write.mockResolvedValueOnce(Response.json({ error: "version_conflict" }, { status: 409 }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save my edits" })); });
+    expect(screen.getByRole("alert")).toHaveTextContent(/newer version/i);
+    expect(screen.getByLabelText("Draft")).toHaveValue("My unsaved changes");
+    expect(screen.queryByRole("button", { name: /approve|copy|download|save/i })).toBeNull();
+    expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  it("releases both delivery controls after a receipt read throws and permits reconciliation", async () => {
+    renderLive(<ActionDetailClient {...campaign({ ...edit, approval_state: "approved" })} />);
+    clientMocks.exportVersion.mockRejectedValueOnce(new Error("interrupted"))
+      .mockResolvedValueOnce({ ok: true, data: { deliveryId: "d1", counted: false,
+        usage: { period: "2026-12", approved_deliveries: 4, allowance: 12 } } });
+    const copyButton = screen.getByRole("button", { name: "Copy" });
+    await act(async () => { fireEvent.click(copyButton); });
+    expect(copyButton).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Download text" })).toBeEnabled();
+    expect(screen.getByRole("status")).toHaveTextContent(/try again/i);
+    expect(downloadMocks.copyToClipboard).not.toHaveBeenCalled();
+    expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(copyButton); });
+    expect(downloadMocks.copyToClipboard).toHaveBeenCalledOnce();
+    expect(screen.getByRole("status")).toHaveTextContent(/4.*12/);
+  });
+
+  it("binds a review delivery to the member who opened the workspace", async () => {
+    renderLive(<StudioDraftProvider locale="en" workspaceSlug="shop" userId="owner">
+      <ActionDetailClient {...campaign({ ...edit, approval_state: "approved" })} />
+    </StudioDraftProvider>);
+    clientMocks.exportVersion.mockResolvedValueOnce({ ok: false, status: 403, error: "actor_changed" });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Copy" })); });
+    expect(clientMocks.exportVersion).toHaveBeenCalledWith(edit.id, "copy", expect.objectContaining({ userId: "owner" }));
+    expect(downloadMocks.copyToClipboard).not.toHaveBeenCalled();
+  });
+
+  it("starts Copy synchronously and releases the exact version only on a valid receipt", async () => {
+    renderLive(<ActionDetailClient {...campaign({ ...edit, approval_state: "approved" })} />);
+    let settle!: (result: unknown) => void;
+    clientMocks.exportVersion.mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
+    let text: string | null | undefined;
+    downloadMocks.beginClipboardWrite.mockImplementationOnce((payload: Promise<string | null>) =>
+      payload.then(value => { text = value; return true; }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(downloadMocks.beginClipboardWrite).toHaveBeenCalledOnce();
+    expect(text).toBeUndefined();
+    expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
+    await act(async () => { settle({ ok: true, data: { counted: true, usage: { approved_deliveries: 1, allowance: 3 } } }); });
+    expect(text).toBe(edit.body);
+    expect(downloadMocks.copyToClipboard).not.toHaveBeenCalled();
+    expect(clientMocks.recordCopyFollowUp).toHaveBeenCalledOnce();
+  });
+
+  it("cancels the deferred clipboard payload if the review closes during authorization", async () => {
+    const view = renderLive(<ActionDetailClient {...campaign({ ...edit, approval_state: "approved" })} />);
+    let settle!: (result: unknown) => void;
+    clientMocks.exportVersion.mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    const payload = downloadMocks.beginClipboardWrite.mock.calls[0][0];
+    view.unmount();
+    await act(async () => { settle({ ok: true, data: { counted: true, usage: { approved_deliveries: 1, allowance: 3 } } }); });
+    expect(await payload).toBeNull();
+    expect(downloadMocks.copyToClipboard).not.toHaveBeenCalled();
+    expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
+  });
+
+  it("stops a stale delivery on server refusal before accessing the device", async () => {
+    renderLive(<ActionDetailClient {...campaign({ ...edit, approval_state: "approved" })} />);
+    clientMocks.exportVersion.mockResolvedValueOnce({ ok: false, status: 409, error: "not_approved" });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Copy" })); });
+    expect(downloadMocks.copyToClipboard).not.toHaveBeenCalled();
+    expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /copy|download/i })).toBeNull();
+    expect(router.refresh).toHaveBeenCalled();
+  });
+
+  it("does not complete an old delivery after access to the review disappears", async () => {
+    let finish!: (result: unknown) => void;
+    clientMocks.exportVersion.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const props = campaign({ ...edit, approval_state: "approved" });
+    const view = renderLive(<ActionDetailClient {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "Download text" }));
+    view.rerender(<ActionDetailClient {...props} inScope={false} />);
+    await act(async () => { finish({ ok: true, data: { counted: true, usage: { approved_deliveries: 4, allowance: 12 } } }); });
+    expect(downloadMocks.downloadText).not.toHaveBeenCalled();
+    expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
+  });
+
+  it.each([["zh-HK", "批准第 2 版"], ["zh-TW", "核准第 2 版"]] as const)("localizes review controls without changing the currency in %s", (locale, label) => {
+    renderLive(<ActionDetailClient {...campaign()} locale={locale} />);
+    expect(screen.getByRole("button", { name: label })).toBeEnabled();
+    expect(screen.getByText("HK$80")).toBeVisible();
+  });
+
+  it.each(["Copy", "Download text"])("keeps the receipt and skips the reminder after a failed %s", async name => {
+    renderLive(<ActionDetailClient {...campaign({ ...edit, approval_state: "approved" })} />);
+    clientMocks.exportVersion.mockResolvedValueOnce({ ok: true, data: { counted: true, usage: { approved_deliveries: 4, allowance: 12 } } });
+    if (name === "Copy") downloadMocks.copyToClipboard.mockResolvedValueOnce(false);
+    else downloadMocks.downloadText.mockImplementationOnce(() => { throw new Error("unavailable"); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
+    expect(screen.getByRole("status")).toHaveTextContent(/4.*12/);
+    expect(screen.getByRole("status")).toHaveTextContent(/try again/i);
+    expect(screen.getByRole("status")).toHaveTextContent("One delivery counted.");
+    expect(screen.getByRole("button", { name })).toBeEnabled();
+    expect(screen.queryByText("Did you post this version?")).toBeNull();
+    expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
+    expect(clientMocks.markApplied).not.toHaveBeenCalled();
+  });
+
+  it.each([["Copy", "Text copied."], ["Download text", "Download started."]] as const)(
+    "keeps the %s receipt without a warning when a prior report retired the reminder", async (label, outcome) => {
+      renderLive(<CampaignReview locale="en" workspaceSlug="shop" workspaceId="ws" userId="owner" locationSlug="central" conversationId="chat"
+        requestId="request" review={campaign({ ...edit, approval_state: "approved" })} />);
+      clientMocks.exportVersion.mockResolvedValueOnce({ ok: true, data: { counted: false, usage: { approved_deliveries: 2, allowance: 3 } } });
+      clientMocks.recordCopyFollowUp.mockResolvedValueOnce({ ok: false, status: 409, error: "follow_up_changed" });
+      const button = await screen.findByRole("button", { name: label });
+      await act(async () => { fireEvent.click(button); });
+      expect(screen.getByRole("status").textContent).toBe(`${outcome} No additional delivery counted. Monthly usage 2 / 3`);
+      expect(clientMocks.exportVersion).toHaveBeenCalledOnce();
+      expect(clientMocks.recordCopyFollowUp).toHaveBeenCalledOnce();
+      expect(clientMocks.markApplied).not.toHaveBeenCalled();
+    });
+
+  it.each([[503, "unavailable"], [409, "version_not_applicable"]] as const)(
+    "keeps the exact task fallback after a failed reminder (%i %s) without repeating delivery", async (status, error) => {
+      renderLive(<CampaignReview locale="en" workspaceSlug="shop" workspaceId="ws" userId="owner" locationSlug="central" conversationId="chat"
+        requestId="request" review={campaign({ ...edit, approval_state: "approved" })} />);
+      clientMocks.exportVersion.mockResolvedValueOnce({ ok: true, data: { counted: true, usage: { approved_deliveries: 4, allowance: 12 } } });
+      clientMocks.recordCopyFollowUp.mockResolvedValueOnce({ ok: false, status, error });
+      const button = await screen.findByRole("button", { name: "Download text" });
+      await act(async () => { fireEvent.click(button); });
+      expect(screen.getByRole("status")).toHaveTextContent("Download started. One delivery counted. Monthly usage 4 / 12");
+      expect(screen.getByRole("status")).toHaveTextContent("We couldn’t save the reminder.");
+      expect(screen.getByRole("link", { name: "Open task" })).toHaveAttribute("href",
+        "/en/owner/shop/actions/act-1?location=central&chat=chat&from=studio&version=v3");
+      expect(clientMocks.recordCopyFollowUp).toHaveBeenCalledExactlyOnceWith("act-1",
+        { versionId: "v3", decision: "pending", mode: "export", locale: "en" });
+      expect(clientMocks.exportVersion).toHaveBeenCalledOnce();
+      expect(clientMocks.markApplied).not.toHaveBeenCalled();
+    });
+
+  it.each([["copy", "export"], ["export", "copy"]] as const)("delivers %s then %s only for the selected approved body", async (first, second) => {
+    renderLive(<ActionDetailClient {...campaign({ ...edit, approval_state: "approved" })} />);
+    for (const mode of [first, second]) {
+      clientMocks.exportVersion.mockResolvedValueOnce({ ok: true, data: { counted: mode === first, usage: { approved_deliveries: 4, allowance: 12 } } });
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: mode === "copy" ? "Copy" : "Download text" })); });
+      expect(clientMocks.exportVersion).toHaveBeenLastCalledWith("v3", mode);
+      expect(clientMocks.recordCopyFollowUp).toHaveBeenLastCalledWith("act-1", { versionId: "v3", decision: "pending", mode, locale: "en" });
+    }
+    expect(downloadMocks.copyToClipboard).toHaveBeenCalledExactlyOnceWith(edit.body);
+    expect(downloadMocks.downloadText).toHaveBeenCalledExactlyOnceWith("offer-instagram-post-v3.txt", edit.body);
+    expect(screen.getByRole("status")).toHaveTextContent(/4.*12/);
+    expect(clientMocks.markApplied).not.toHaveBeenCalled();
   });
 });
 
@@ -1145,6 +1505,23 @@ describe("the owner's applied assertion", () => {
     expect(clientMocks.markApplied).toHaveBeenCalledWith("act-1", { output_version_id: "ver-1" });
   });
 
+  it("warns before Tasks withdraws all reports for an offer and lets the owner cancel", async () => {
+    mount("offer-instagram-post", value => {
+      value.action.applied = true;
+      value.action.appliedOn = "2026-09-13T00:00:00.000Z";
+      value.versions = [versionRow({ id: "v2", version_no: 2, approval_state: "approved", campaign: "pilot" })];
+    });
+    const undo = () => fireEvent.click(pageButton(new RegExp(appliedCopy.retract, "i")));
+    undo();
+    expect(clientMocks.retractApplied).not.toHaveBeenCalled();
+    expect(screen.getByText("Withdraw all posting reports for this task, including earlier versions?")).toBeInTheDocument();
+    fireEvent.click(pageButton(/^Cancel$/));
+    expect(clientMocks.retractApplied).not.toHaveBeenCalled();
+    undo();
+    await act(async () => { fireEvent.click(pageButton(/^Withdraw reports$/)); });
+    expect(clientMocks.retractApplied).toHaveBeenCalledExactlyOnceWith("act-1");
+  });
+
   it("shows the date and says nothing verified it, with a way back", () => {
     mount(CHECKLIST_KEY, (value) => {
       value.action.applied = true;
@@ -1489,9 +1866,9 @@ describe("failed assistant drafts in the run history", () => {
   // the workflow tab must show owners a label, never the code.
   const DRAFTED_KEY = AGENT_TEMPLATES[0].key;
   const LABELS = {
-    en: { facts_needed: "Needed more facts", invalid_output: "Draft could not be read", no_model_output: "AI drafting unavailable", tab: "Workflow states" },
-    "zh-HK": { facts_needed: "需要更多資料", invalid_output: "未能讀取草稿", no_model_output: "AI 草稿生成暫時未能使用", tab: "流程狀態" },
-    "zh-TW": { facts_needed: "需要更多資訊", invalid_output: "無法讀取草稿", no_model_output: "AI 草稿生成目前無法使用", tab: "流程狀態" },
+    en: { facts_needed: "Needed more facts", invalid_output: "Draft could not be read", no_model_output: "The AI returned no text. No new draft was saved.", tab: "Workflow states" },
+    "zh-HK": { facts_needed: "需要更多資料", invalid_output: "未能讀取草稿", no_model_output: "AI 今次冇產生文案，未有儲存新草稿。", tab: "流程狀態" },
+    "zh-TW": { facts_needed: "需要更多資訊", invalid_output: "無法讀取草稿", no_model_output: "AI 這次沒有產生文案，未儲存新草稿。", tab: "流程狀態" },
   } as const;
   const CODES = ["facts_needed", "invalid_output", "no_model_output"] as const;
 
@@ -1621,6 +1998,96 @@ describe("offer promotion actions (P4.1)", () => {
   beforeEach(() => { clientMocks.approveVersion.mockReset(); toastMocks.error.mockReset(); });
   afterEach(cleanup);
 
+  describe("campaign task fallback", () => {
+    const selected = versionRow({ id: "v2", version_no: 2, approval_state: "approved", offerRevision: 2,
+      campaign: "pilot", author_type: "user", body: "Member edit" });
+    const latest = versionRow({ id: "v3", version_no: 3, approval_state: "draft", offerRevision: 2, campaign: "pilot" });
+    const mark = () => screen.getByRole("button", { name: appliedCopy.markButton });
+    beforeEach(() => {
+      vi.clearAllMocks();
+      clientMocks.markApplied.mockResolvedValue({ ok: true, data: { applicationId: "a" } });
+      clientMocks.exportVersion.mockResolvedValue({ ok: true, data: { counted: true, usage: { approved_deliveries: 2, allowance: 10 } } });
+      clientMocks.recordCopyFollowUp.mockResolvedValue({ ok: true, data: { id: "1" } });
+      downloadMocks.copyToClipboard.mockResolvedValue(true);
+    });
+
+    it("records only the displayed approved edit after its reminder failed", async () => {
+      mountOffer({ initialVersionId: "v2", versions: [latest, { ...selected, delivery_state: "exported" }] });
+      await act(async () => { fireEvent.click(mark()); });
+      expect(clientMocks.markApplied).toHaveBeenCalledExactlyOnceWith("act-1", { output_version_id: "v2" });
+    });
+
+    it.each(["pilot", "inactive"] as const)("refuses a superseded campaign target instead of applying V3 (%s)", campaign => {
+      mountOffer({ initialVersionId: "v2", versions: [
+        { ...latest, campaign, approval_state: "approved" }, { ...selected, campaign, approval_state: "superseded" },
+      ] });
+      expect(mark()).toBeDisabled();
+      fireEvent.click(mark());
+      expect(clientMocks.markApplied).not.toHaveBeenCalled();
+    });
+
+    it("never sends a versionless report for an unapproved campaign selection", () => {
+      mountOffer({ initialVersionId: "v3", versions: [latest] });
+      expect(mark()).toBeDisabled();
+      fireEvent.click(mark());
+      expect(clientMocks.markApplied).not.toHaveBeenCalled();
+    });
+
+    it("does not substitute another approval for a missing campaign version", () => {
+      mountOffer({ initialVersionId: "missing", versions: [selected] });
+      expect(screen.getByTestId("invalid-action-version")).toBeVisible();
+      expect(screen.queryByRole("button", { name: appliedCopy.markButton })).toBeNull();
+    });
+
+    it("does not offer writes for a campaign version without current chat access", () => {
+      mountOffer({ versions: [{ ...selected, campaign: "restricted" }] });
+      openWhy();
+      expect(screen.getByRole("button", { name: "Download text file" })).toBeDisabled();
+      expect(mark()).toBeDisabled();
+    });
+
+    it.each([["Download text file", "export"], ["Copy text", "copy"]] as const)(
+      "enrolls a selected pilot edit only after %s succeeds on the full task", async (label, mode) => {
+        mountOffer({ initialVersionId: "v2", versions: [{ ...latest, campaign: undefined }, selected] });
+        openWhy();
+        await act(async () => { fireEvent.click(pageButton(new RegExp("^" + label))); });
+        expect(clientMocks.exportVersion).toHaveBeenCalledExactlyOnceWith("v2", mode);
+        const device = mode === "copy" ? downloadMocks.copyToClipboard : downloadMocks.downloadText;
+        expect(device).toHaveBeenCalledOnce();
+        expect(clientMocks.recordCopyFollowUp).toHaveBeenCalledExactlyOnceWith("act-1",
+          { versionId: "v2", decision: "pending", mode, locale: "en" });
+        expect(device.mock.invocationCallOrder[0]).toBeLessThan(clientMocks.recordCopyFollowUp.mock.invocationCallOrder[0]);
+        expect(clientMocks.markApplied).not.toHaveBeenCalled();
+      });
+
+    it("keeps the successful copy toast when a prior report retired the reminder", async () => {
+      mountOffer({ versions: [selected] });
+      openWhy();
+      clientMocks.recordCopyFollowUp.mockResolvedValueOnce({ ok: false, status: 409, error: "follow_up_changed" });
+      await act(async () => { fireEvent.click(pageButton(/^Copy text/)); });
+      expect(toastMocks.success).toHaveBeenCalledWith(expect.stringContaining("Text copied."));
+      expect(toastMocks.message).not.toHaveBeenCalled();
+    });
+
+    it("keeps real usage but skips enrollment when the task download cannot start", async () => {
+      mountOffer({ versions: [selected] });
+      openWhy();
+      downloadMocks.downloadText.mockImplementationOnce(() => { throw new Error("denied"); });
+      await act(async () => { fireEvent.click(pageButton(/^Download text file/)); });
+      expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
+      expect(toastMocks.error).toHaveBeenCalledWith(expect.stringMatching(/could not start.*One delivery counted.*2 \/ 10/i));
+      expect(pageButton(/^Download text file/)).toBeEnabled();
+    });
+
+    it.each([undefined, "inactive"] as const)("keeps ordinary task downloads outside the pilot (%s)", async campaign => {
+      mountOffer({ initialVersionId: "v2", versions: [latest, { ...selected, campaign }] });
+      openWhy();
+      await act(async () => { fireEvent.click(pageButton(/^Download text file/)); });
+      expect(downloadMocks.downloadText).toHaveBeenCalledExactlyOnceWith("offer-instagram-post-v2.md", "Member edit", "text/markdown;charset=utf-8");
+      expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
+    });
+  });
+
   it("shows the offer card beside the evidence: title, price, validity and revision", () => {
     mountOffer({ latestVersionOfferRevision: 2, versions: [versionRow({ id: "ver-1", version_no: 1, approval_state: "draft", offerRevision: 2 })] });
     const card = screen.getByTestId("offer-card");
@@ -1654,6 +2121,7 @@ describe("offer promotion actions (P4.1)", () => {
   });
 
   it.each([
+    ["unavailable", { offer: null }],
     ["changed", { latestVersionOfferRevision: 1 }],
     ["ended", { offer: { ...offer, expired: true }, latestVersionOfferRevision: 2, versions: [versionRow({ id: "ver-1", version_no: 1, approval_state: "draft", offerRevision: 2 })] }],
     ["inactive", { offer: { ...offer, status: "archived" as const }, latestVersionOfferRevision: 2, versions: [versionRow({ id: "ver-1", version_no: 1, approval_state: "draft", offerRevision: 2 })] }],
@@ -1663,6 +2131,14 @@ describe("offer promotion actions (P4.1)", () => {
     const approves = screen.getAllByRole("button", { name: /^Confirm this version/ });
     expect(approves.length).toBeGreaterThan(0);
     for (const button of approves) expect(button).toBeDisabled();
+  });
+
+  it("keeps the historical action without exposing an inaccessible current offer", () => {
+    mountOffer({ offer: null, versions: [versionRow({ id: "ver-1", version_no: 1, approval_state: "approved", offerRevision: 1 })] });
+    expect(screen.getByTestId("offer-stale-banner")).toHaveTextContent(offerCopy.stale.offer_unavailable);
+    expect(screen.queryByText(offer.title)).not.toBeInTheDocument();
+    openWhy();
+    for (const button of screen.queryAllByRole("button", { name: /^Download text file|^Copy/ })) expect(button).toBeDisabled();
   });
 
   it("disables Export and Copy for an approved version once its offer has ended", () => {
@@ -1693,11 +2169,15 @@ describe("offer promotion actions (P4.1)", () => {
     }
   });
 
-  it("keeps Export enabled for an approved version of a current, confirmed offer", () => {
+  it("shows Download beside Copy after confirming a current offer draft", () => {
     mountOffer({ latestVersionOfferRevision: 2, versions: [versionRow({ id: "ver-1", version_no: 1, approval_state: "approved", offerRevision: 2 })] });
     expect(screen.queryByTestId("offer-stale-banner")).toBeNull();
+    const download = screen.getByRole("button", { name: "Download text file" });
+    expect(download).toBeEnabled();
+    expect(download.closest("details")).toBeNull();
+    expect(within(download.closest(".delivery-card")! as HTMLElement).getByRole("button", { name: "Copy text" })).toBeEnabled();
     openWhy();
-    expect(screen.getAllByRole("button", { name: /^Download text file/ }).some((button) => !(button as HTMLButtonElement).disabled)).toBe(true);
+    expect(screen.getAllByRole("button", { name: "Download text file" })).toHaveLength(1);
   });
 
   it("maps an approve answering 409 offer_changed to the owner copy, never the code", async () => {
@@ -1991,5 +2471,37 @@ describe("saved answers beyond the scan's FAQ questions (QA F-09 re-test, 2026-1
     typed("ig-bio", [{ key: "cta_link", saved: "https://example.test/book", profileFactKey: "booking_contact" }]);
     fireEvent.click(screen.getByRole("button", { name: "Edit answers" }));
     expect((screen.getByLabelText("CTA link") as HTMLInputElement).value).toBe("https://example.test/book");
+  });
+});
+
+describe("task answers after reload and confirm", () => {
+  afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+  it("reopens Kinnso's follow-up questions from the saved run after a reload", () => {
+    const value = detail("website-basics");
+    value.action = { ...value.action, actionState: "needs_input", missingInputs: [] };
+    value.ownerAnswers = [{ key: "approved_claim", saved: "Handmade noodles since 1998", profileFactKey: null }];
+    value.runs = [{
+      id: "facts-run", action_id: "act-1", agent_key: "website_basics", state: "succeeded", error: null,
+      created_at: "2026-12-12T08:00:00Z", finished_at: "2026-12-12T08:00:20Z",
+      facts_needed: ["What the business does"],
+    }];
+    renderLive(<ActionDetailClient locale="en" workspaceSlug="kam-man-house" workspaceId="ws-1"
+      timezone="Asia/Hong_Kong" role="owner" inScope location="yik-yam" detail={value}
+      auditRows={[]} locations={[]} approvedAssets={[]} />);
+    expect(screen.getByLabelText("What the business does")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Write a draft$/ })).toBeNull();
+    expect(screen.getByRole("region", { name: "Your answers" }).textContent).toContain("Handmade noodles since 1998");
+  });
+
+  it("keeps saved answers visible while a draft is waiting to be confirmed", () => {
+    const value = detail("ig-bio");
+    value.versions = [versionRow({ id: "v1", version_no: 1, approval_state: "draft" })];
+    value.ownerAnswers = [{ key: "approved_claim", saved: "Handmade noodles since 1998", profileFactKey: null }];
+    renderLive(<ActionDetailClient locale="en" workspaceSlug="kam-man-house" workspaceId="ws-1"
+      timezone="Asia/Hong_Kong" role="owner" inScope location="yik-yam" detail={value}
+      auditRows={[]} locations={[]} approvedAssets={[]} />);
+    expect(screen.getByRole("region", { name: "Your answers" }).textContent).toContain("Handmade noodles since 1998");
+    expect(screen.queryByRole("button", { name: "Edit answers" })).toBeNull();
   });
 });

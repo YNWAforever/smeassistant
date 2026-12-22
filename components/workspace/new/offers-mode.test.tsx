@@ -108,4 +108,47 @@ describe("offers mode (Actions › New)", () => {
     expect(element.props.offers.map((o: { id: string }) => o.id)).toEqual(["o-ws", "o-1", "o-2"]);
     expect(element.props.selectedLocationId).toBeNull();
   });
+
+  const editableId = "11111111-1111-4111-8111-111111111111";
+  const chatId = "22222222-2222-4222-8222-222222222222";
+
+  it("opens a visible manageable offer named by editOffer", async () => {
+    mocks.list.mockResolvedValue([offer(editableId, "loc-1")]);
+    pageFor({ role: "owner" }, { editOffer: editableId });
+    expect((await Page(props)).props.initialEditOfferId).toBe(editableId);
+  });
+
+  it.each(["not-an-id", "33333333-3333-4333-8333-333333333333"])("ignores an editOffer that cannot be opened (%s)", async (editOffer) => {
+    mocks.list.mockResolvedValue([offer(editableId, "loc-1")]);
+    pageFor({ role: "owner" }, { editOffer });
+    expect((await Page(props)).props.initialEditOfferId).toBeNull();
+  });
+
+  it("ignores a workspace-wide editOffer that a manager cannot manage", async () => {
+    mocks.list.mockResolvedValue([offer(editableId, null)]);
+    pageFor({ role: "manager", locationScope: ["loc-1"] }, { editOffer: editableId });
+    expect((await Page(props)).props.initialEditOfferId).toBeNull();
+  });
+
+  it("rebuilds the Studio return link from the current page and a valid chat", async () => {
+    pageFor({ role: "owner" }, { location: "yik-yam", fromStudio: "1", chat: chatId });
+    expect((await Page(props)).props.studioReturnHref).toBe(
+      `/en/owner/kam-man-house/conversation?location=yik-yam&chat=${chatId}`,
+    );
+  });
+
+  it("drops a malformed chat from the Studio return link", async () => {
+    pageFor({ role: "owner" }, { location: "yik-yam", fromStudio: "1", chat: "not-a-chat" });
+    const href = (await Page(props)).props.studioReturnHref as string;
+    expect(href).not.toContain("chat=");
+    expect(href).toContain("new=1");
+    expect(href).toContain("ask=promote_offer");
+  });
+
+  it("does not use a caller-supplied return URL", async () => {
+    pageFor({ role: "owner" }, { fromStudio: "1", returnTo: "https://example.test" });
+    const href = (await Page(props)).props.studioReturnHref as string;
+    expect(href).not.toContain("example.test");
+    expect(href.startsWith("/en/owner/kam-man-house/conversation?")).toBe(true);
+  });
 });

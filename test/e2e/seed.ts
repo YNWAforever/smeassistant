@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { assertLocalOrigin } from "./safety";
+import { nextCampaignWorkspace } from "./campaign-cohort";
 import { sql, type AcceptanceEnvironment } from "./environment";
 export interface MerchantSeed { workspaceId: string; slug: string; locationId: string; otherLocationId: string; actionId: string; emails: Record<"owner" | "manager" | "viewer", string> }
-export async function seedMerchant(env: AcceptanceEnvironment, market: "hk" | "tw"): Promise<MerchantSeed> {
+export async function seedMerchant(env: AcceptanceEnvironment, market: "hk" | "tw", cohort?: "campaign"): Promise<MerchantSeed> {
   assertLocalOrigin(env.api);
-  const workspaceId = randomUUID(), locationId = randomUUID(), otherLocationId = randomUUID(), actionId = randomUUID();
+  const workspaceId = cohort === "campaign" ? nextCampaignWorkspace() : randomUUID();
+  const locationId = randomUUID(), otherLocationId = randomUUID(), actionId = randomUUID();
   const slug = `acceptance-${market}-${workspaceId.slice(0, 8)}`;
   const emails = { owner: `owner-${workspaceId}@acceptance.test`, manager: `manager-${workspaceId}@acceptance.test`, viewer: `viewer-${workspaceId}@acceptance.test` };
   for (const email of Object.values(emails)) {const userId=randomUUID();sql(env.db, `insert into app_users(id,email) values ('${userId}','${email}'); insert into auth_identities(provider,subject,user_id) values ('neon','fixture:${email}','${userId}');`);}

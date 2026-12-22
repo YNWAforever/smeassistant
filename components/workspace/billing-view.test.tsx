@@ -22,6 +22,8 @@ import { t } from "@/lib/i18n";
 function baseModel(overrides: Partial<BillingModel> = {}): BillingModel {
   return {
     tier: "lite",
+    market: "hk",
+    staffGranted: false,
     usage: { period: "2026-09", approvedDeliveries: 1, allowance: 3 },
     tierEvents: [
       { id: "evt-1", tier: "lite", source: "staff_grant", stripeEventId: null, createdAt: "2026-09-01T00:00:00Z" },
@@ -93,6 +95,28 @@ describe("BillingView while billing is open", () => {
       expect(root.querySelector('.upgrade-price')?.textContent).toContain(MARKETS[market].pricing.amount.toLocaleString('en-US'));
     }
   });
+  it.each(["en", "zh-HK", "zh-TW"] as const)("preserves explicit workspace market in pricing links (%s)", (locale) => {
+    const root = render({ locale, billingOpen: false, contactHref: null, model: baseModel({ market: "tw", marketPrice: MARKETS.tw.pricing }) });
+    expect(root.querySelector(`a[href="/${locale}/pricing?market=tw"]`)).not.toBeNull();
+  });
+
+  it("keeps existing customers' management button when new sales close", () => {
+    const root = render({ billingOpen: false, contactHref: null, model: baseModel({ tier: "paid", stripeCustomer: true }) });
+    expect(root.textContent).toContain("Manage billing"); expect(root.textContent).not.toContain("Subscribe via Stripe");
+  });
+
+  it("labels a staff grant without claiming a Stripe subscription or offering paid checkout", () => {
+    const root = render({ billingOpen: true, contactHref: null, model: baseModel({ tier: "paid", staffGranted: true }) });
+    expect(root.querySelector(".plan-card-head")?.textContent).toContain("Fimmick staff grant");
+    expect(root.textContent).not.toContain("Subscribe via Stripe"); expect(root.textContent).not.toContain("Manage billing");
+    expect(root.querySelector(".plan-card-head")?.textContent).not.toContain("Subscription active");
+  });
+
+  it("offers both re-subscription and portal management to a free existing customer while sales are open", () => {
+    const root = render({ billingOpen: true, contactHref: null, model: baseModel({ stripeCustomer: true }) });
+    expect(root.textContent).toContain("Subscribe via Stripe"); expect(root.textContent).toContain("Manage billing");
+  });
+
   it("owner on lite sees Subscribe via Stripe, and no not-open label", () => {
     const root = render({ role: "owner", billingOpen: true, contactHref: null });
     expect(root.textContent).toContain("Subscribe via Stripe");

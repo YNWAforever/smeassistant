@@ -1,7 +1,12 @@
+import { EXPECTED_ACTOR } from "@/lib/workspace/expected-actor"
 import type { PrototypeLocale } from "@/lib/copy"
+import type { StudioCampaignInputs } from "./campaign"
+import type { CampaignState } from "./campaign-state"
 
 import {
+  STUDIO_TITLE_GENERATED_MAX,
   studioErrorCodes,
+  STUDIO_MESSAGE_PAGE,
   studioMessageRoles,
   studioStreamStages,
   type StudioConversation,
@@ -97,6 +102,7 @@ function failureFromBody(status: number, body: unknown): StudioClientResult<neve
 type RequestOptions = {
   method?: "GET" | "POST" | "PATCH" | "DELETE"
   body?: unknown
+  expectedActor?: string
   signal?: AbortSignal
 }
 
@@ -107,7 +113,8 @@ async function request<T>(url: string, options: RequestOptions = {}): Promise<St
     response = await fetch(url, {
       method: options.method ?? "GET",
       credentials: "same-origin",
-      headers: options.body === undefined ? undefined : JSON_HEADERS,
+      headers: options.expectedActor ? { ...JSON_HEADERS, [EXPECTED_ACTOR]: options.expectedActor }
+        : options.body === undefined ? undefined : JSON_HEADERS,
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       ...(options.signal ? { signal: options.signal } : {}),
     })
@@ -125,24 +132,36 @@ async function request<T>(url: string, options: RequestOptions = {}): Promise<St
 // Conversations
 // ---------------------------------------------------------------------------
 
-/** `locationId` null/undefined lists every conversation the caller owns in the workspace. */
+/**
+ * `locationId` null/undefined lists every conversation the caller owns in the
+ * workspace. A non-blank `query` is a server-backed title search over the full
+ * history (not just the newest page); it is trimmed and capped by the route.
+ */
 export async function listStudioConversations(
   workspaceId: string,
   locationId?: string | null,
+  query?: string | null,
+  signal?: AbortSignal,
 ): Promise<StudioClientResult<StudioConversation[]>> {
-  const url = `/api/studio/conversations${queryString({ workspaceId, locationId })}`
-  const result = await request<StudioConversationListResponse>(url)
+  const trimmed = typeof query === "string" ? query.trim() : "";
+  const url = `/api/studio/conversations${queryString({ workspaceId, locationId, q: trimmed.length > 0 ? trimmed : undefined })}`
+  const result = await request<StudioConversationListResponse>(url, signal ? { signal } : {})
   if (!result.ok) return result
-  return { ok: true, data: Array.isArray(result.data.conversations) ? result.data.conversations.filter(isStudioConversation) : [] }
+  const rows = result.data.conversations
+  if (!Array.isArray(rows) || !rows.every(isStudioConversation)) {
+    return { ok: false, status: 200, code: "unavailable", error: "invalid_response" }
+  }
+  return { ok: true, data: rows }
 }
 
 export async function createStudioConversation(
   workspaceId: string,
   locationId?: string | null,
   title?: string,
+  expectedActor?: string,
 ): Promise<StudioClientResult<StudioConversation>> {
   const body = { workspaceId, ...(locationId ? { locationId } : {}), ...(title ? { title } : {}) }
-  const result = await request<{ conversation?: unknown }>("/api/studio/conversations", { method: "POST", body })
+  const result = await request<{ conversation?: unknown }>("/api/studio/conversations", { method: "POST", body, expectedActor })
   if (!result.ok) return result
   const conversation = isRecord(result.data) ? result.data.conversation : null
   if (!isStudioConversation(conversation)) return { ok: false, status: 201, code: "unavailable", error: "invalid_response" }
@@ -153,17 +172,26 @@ export async function createStudioConversation(
  * Convergence bridge: promote a browser-local workbench thread into a
  * persistent Studio conversation. The local copy is untouched; the server
  * imports the notes as the conversation's opening user turns.
+ *
+ * The browser store allows up to 20 cited document versions per thread, so the
+ * bridge forwards the full set; the import route validates and re-reads each
+ * version in scope and the persisted citation keeps them all.
  */
+const IMPORT_DOCUMENT_LIMIT = 20
+
 export async function importStudioConversation(
   workspaceId: string,
-  input: { locationId?: string | null; title: string; notes: string[]; documentVersionIds?: string[] },
+  input: { locationId?: string | null; title: string; notes: string[]; documentVersionIds?: string[]; localThreadId?: string },
 ): Promise<StudioClientResult<StudioConversation>> {
   const body = {
     workspaceId,
     ...(input.locationId ? { locationId: input.locationId } : {}),
     title: input.title,
     notes: input.notes,
-    ...(input.documentVersionIds?.length ? { documentVersionIds: input.documentVersionIds.slice(0, 5) } : {}),
+    ...(input.documentVersionIds?.length ? { documentVersionIds: input.documentVersionIds.slice(0, IMPORT_DOCUMENT_LIMIT) } : {}),
+    // The stable browser thread id makes the import idempotent server-side, so
+    // a retry or a second tab resolves to the same conversation.
+    ...(input.localThreadId ? { localThreadId: input.localThreadId } : {}),
   }
   const result = await request<{ conversation?: unknown }>("/api/studio/conversations/import", { method: "POST", body })
   if (!result.ok) return result
@@ -181,7 +209,7 @@ export async function importStudioConversationsBulk(
   workspaceId: string,
   input: {
     locationId?: string | null
-    threads: Array<{ title: string; notes: string[]; documentVersionIds?: string[] }>
+    threads: Array<{ title: string; notes: string[]; documentVersionIds?: string[]; localThreadId?: string }>
   },
 ): Promise<StudioClientResult<{ conversations: StudioConversation[]; messageCount: number }>> {
   const body = {
@@ -190,7 +218,8 @@ export async function importStudioConversationsBulk(
     threads: input.threads.map((thread) => ({
       title: thread.title,
       notes: thread.notes,
-      ...(thread.documentVersionIds?.length ? { documentVersionIds: thread.documentVersionIds.slice(0, 5) } : {}),
+      ...(thread.documentVersionIds?.length ? { documentVersionIds: thread.documentVersionIds.slice(0, IMPORT_DOCUMENT_LIMIT) } : {}),
+      ...(thread.localThreadId ? { localThreadId: thread.localThreadId } : {}),
     })),
   }
   const result = await request<{ conversations?: unknown; messageCount?: unknown }>("/api/studio/conversations/import-bulk", { method: "POST", body })
@@ -379,11 +408,14 @@ export async function patchStudioConversation(
 // Streamed turn
 // ---------------------------------------------------------------------------
 
-const KNOWN_PART_KINDS = new Set(["text", "evidence", "citation", "artifact", "next_step", "warning"])
+const KNOWN_PART_KINDS = new Set(["text", "evidence", "citation", "artifact", "next_step", "warning", "campaign"])
+const campaignId = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)
 
 /** Keeps an unknown future part kind from breaking the thread; the renderer ignores what it cannot show. */
 export function isKnownStudioPart(value: unknown): value is StudioMessagePart {
   if (!isRecord(value) || typeof value.kind !== "string" || !KNOWN_PART_KINDS.has(value.kind)) return false
+  if (value.kind === "campaign") return campaignId(value.requestId) && campaignId(value.runId) && campaignId(value.actionId)
   if (value.kind === "citation") {
     return Array.isArray(value.refs) && value.refs.every(ref =>
       isRecord(ref) && typeof ref.title === "string" && typeof ref.truncated === "boolean" &&
@@ -392,6 +424,98 @@ export function isKnownStudioPart(value: unknown): value is StudioMessagePart {
     )
   }
   return true
+}
+
+function validVersion(value: unknown): boolean {
+  return isRecord(value) && campaignId(value.versionId) && Number.isSafeInteger(value.versionNo) &&
+    typeof value.body === "string" && typeof value.approval === "string" &&
+    Array.isArray(value.warnings) && value.warnings.every(label => typeof label === "string")
+}
+
+function validPostingTarget(value: unknown) {
+  return isRecord(value) && campaignId(value.versionId) && Number.isSafeInteger(value.versionNo) && Number(value.versionNo) > 0 &&
+    (value.locationName === null || typeof value.locationName === "string")
+}
+
+function validPosting(value: unknown) {
+  return isRecord(value) && validPostingTarget(value) && typeof value.id === "string" && !!value.id &&
+    (value.mode === "copy" || value.mode === "export") && typeof value.reportedByMe === "boolean" &&
+    typeof value.canReport === "boolean" && typeof value.status === "string" &&
+    ["pending", "later", "not_yet", "posted", "unknown"].includes(value.status)
+}
+
+function matchesCampaign(row: unknown, requestId: string, conversationId: string): row is CampaignState {
+  if (!isRecord(row) || row.requestId !== requestId) return false
+  if (row.status === "unavailable") return true
+  if (!campaignId(row.runId) || !campaignId(row.actionId) || (row.channel !== "google" && row.channel !== "instagram")) return false
+  if ((row.canGenerate !== undefined && typeof row.canGenerate !== "boolean") ||
+      (row.canStartBrief !== undefined && typeof row.canStartBrief !== "boolean") ||
+      (row.usagePending !== undefined && typeof row.usagePending !== "boolean")) return false
+  const command = row.command
+  if (command !== undefined && (row.status === "changed" || !isRecord(command) || command.requestId !== requestId ||
+      command.conversationId !== conversationId || command.channel !== row.channel ||
+      !campaignId(command.offerId) || !Number.isSafeInteger(command.expectedOfferRevision) ||
+      (command.baseVersionId !== null && !campaignId(command.baseVersionId)) ||
+      (command.refinement !== undefined && typeof command.refinement !== "string") ||
+      (command.inheritedLimit !== undefined && (!command.refinement || (command.inheritedLimit !== null &&
+        (typeof command.inheritedLimit !== "number" || !Number.isInteger(command.inheritedLimit) || command.inheritedLimit < 1 || command.inheritedLimit > 99999)))) ||
+      !isRecord(command.brief) || typeof command.brief.goal !== "string")) return false
+  if (row.status === "ready") {
+    return validVersion(row.version) && (row.latestEdit === undefined || validVersion(row.latestEdit)) &&
+      (row.posting === undefined || validPosting(row.posting)) &&
+      (row.earlierReports === undefined || (Array.isArray(row.earlierReports) &&
+        row.earlierReports.every(report => validPosting(report) && report.status === "posted"))) &&
+      (row.manualPosting === undefined || validPostingTarget(row.manualPosting)) &&
+      typeof row.newerWork === "boolean"
+  }
+  return typeof row.usagePending === "boolean" && (row.retryable === undefined || typeof row.retryable === "boolean") &&
+    (row.inputHint === undefined || row.inputHint === "brand_voice" || row.inputHint === "offer_change_required" || row.inputHint === "offer_conflict" ||
+      row.inputHint === "offer_price_mismatch" || row.inputHint === "offer_dates_missing" || row.inputHint === "offer_prohibited_term" ||
+      row.inputHint === "no_model_output" || row.inputHint === "campaign_too_long" || row.inputHint === "booking_method" || row.inputHint === "target_audience" || row.inputHint === "promotion_goal") &&
+    (row.status === "failed" || row.status === "pending" || row.status === "needs_input" || row.status === "changed")
+}
+
+type CampaignScope = {
+  workspaceId: string; conversationId: string; userId: string; locale: PrototypeLocale
+  locationId: string | null; locationSlug: string
+}
+
+export async function readStudioCampaignInputs(
+  scope: CampaignScope, signal?: AbortSignal,
+): Promise<StudioClientResult<StudioCampaignInputs>> {
+  const query = new URLSearchParams({ workspaceId: scope.workspaceId, locale: scope.locale })
+  const url = `/api/studio/conversations/${encodeURIComponent(scope.conversationId)}/campaign-inputs?${query}`
+  const result = await request<CampaignScope & { inputs: StudioCampaignInputs }>(url, { signal })
+  if (!result.ok) return result
+  const { workspaceId, conversationId, userId, locationId, inputs } = result.data
+  if (workspaceId !== scope.workspaceId || userId !== scope.userId || conversationId !== scope.conversationId ||
+      locationId !== scope.locationId || inputs?.locationSlug !== scope.locationSlug) return failureFromBody(403, { error: "forbidden" })
+  if (!Array.isArray(inputs.offers) || !["ready", "no_offers", "unavailable"].includes(inputs.status) ||
+      !["ready", "paused", "unconfigured"].includes(inputs.aiStatus) ||
+      !inputs.offers.every(offer => campaignId(offer?.id) && Number.isSafeInteger(offer.revision) &&
+        typeof offer.title === "string" && typeof offer.validFrom === "string" && typeof offer.validUntil === "string" &&
+        typeof offer.canEdit === "boolean")) {
+    return { ok: false, status: 200, code: "unavailable", error: "invalid_response" }
+  }
+  return { ok: true, data: inputs }
+}
+
+/** No submission side effects. Resolve only the page the UI is currently rendering. */
+export async function readStudioCampaigns(workspaceId: string, conversationId: string,
+  requestIds: readonly string[], signal?: AbortSignal): Promise<StudioClientResult<CampaignState[]>> {
+  const ids = [...new Set(requestIds)]
+  if (!ids.length) return { ok: true, data: [] }
+  if (ids.length > STUDIO_MESSAGE_PAGE || !ids.every(campaignId)) return failureFromBody(400, { error: "invalid_input" })
+  const query = new URLSearchParams({ workspaceId })
+  for (const id of ids) query.append("requestId", id)
+  const url = `/api/studio/conversations/${encodeURIComponent(conversationId)}/campaigns?${query}`
+  const response = await request<{ campaigns?: unknown }>(url, { signal })
+  if (!response.ok) return response
+  const rows = response.data.campaigns
+  if (!Array.isArray(rows) || rows.length !== ids.length || !rows.every((row, i) => matchesCampaign(row, ids[i], conversationId))) {
+    return { ok: false, status: 200, code: "unavailable", error: "invalid_response" }
+  }
+  return { ok: true, data: rows }
 }
 
 function isStudioConversation(value: unknown): value is StudioConversation {
@@ -536,6 +660,7 @@ export async function streamStudioMessage(
   body: StudioSendMessageRequest,
   handlers: {
     signal?: AbortSignal
+    userId?: string
     onEvent?: (event: StudioStreamEvent) => void
     /** The turn holds the lock and listens for Stop: a cancel can now reach it. */
     onAccepted?: () => void
@@ -548,7 +673,7 @@ export async function streamStudioMessage(
     response = await fetch(`/api/studio/conversations/${encodeURIComponent(conversationId)}/messages${queryString({ locale: handlers.locale })}`, {
       method: "POST",
       credentials: "same-origin",
-      headers: { ...JSON_HEADERS, Accept: "text/event-stream" },
+      headers: { ...JSON_HEADERS, Accept: "text/event-stream", ...(handlers.userId && { [EXPECTED_ACTOR]: handlers.userId }) },
       // The route re-authorizes the workspace and the location on every turn;
       // neither id is trusted from the client, they are only scope inputs.
       body: JSON.stringify({
@@ -646,9 +771,11 @@ export function createLocalUserMessage(conversationId: string, content: string, 
 /**
  * A conversation title derived from the first user message, matching what the
  * repository stores when the title is still empty. Used only for the optimistic
- * rail row; the server-derived title wins on the next event.
+ * rail row; the server-derived title wins on the next event. Auto-generated
+ * titles keep the short bound; the wider STUDIO_TITLE_MAX is for owner-typed or
+ * imported titles.
  */
-export function conversationTitleFromMessage(text: string, limit = 80): string {
+export function conversationTitleFromMessage(text: string, limit = STUDIO_TITLE_GENERATED_MAX): string {
   const firstLine = text.trim().split(/\r?\n/).find((line) => line.trim().length > 0)?.trim() ?? ""
   if (!firstLine) return ""
   const characters = Array.from(firstLine)
@@ -657,7 +784,7 @@ export function conversationTitleFromMessage(text: string, limit = 80): string {
 
 /** `true` once the stream announced a conversation-level busy/archived/rate-limit refusal. */
 export function isRetryableStudioFailure(code: StudioClientFailureCode): boolean {
-  return code === "network" || code === "stream" || code === "unavailable" || code === "ai_unavailable" || code === "conversation_busy" || code === "rate_limited"
+  return code === "network" || code === "stream" || code === "unavailable" || code === "ai_unavailable" || code === "ai_rate_limited" || code === "conversation_busy" || code === "rate_limited"
 }
 
 export function isStudioConversationStatus(value: unknown): value is StudioConversationStatus {

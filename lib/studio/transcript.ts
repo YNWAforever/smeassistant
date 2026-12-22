@@ -1,4 +1,5 @@
 import type { PrototypeLocale } from "@/lib/copy";
+import { studioCampaignCopy } from "@/lib/copy-studio-campaign";
 import { studioMessageAuthor, studioText } from "./copy";
 import type { StudioConversation, StudioMessage } from "./types";
 
@@ -26,6 +27,12 @@ export function studioTranscriptMarkdown(input: {
   for (const message of input.messages) {
     const who = studioMessageAuthor(t, message);
     lines.push(`## ${who}`, "");
+    if (message.parts.some(part => part.kind === "campaign")) {
+      // A reference can be revoked after export. Never expand it or replay
+      // a legacy cached preview, even when mixed with other message parts.
+      lines.push(studioCampaignCopy[input.locale].neutral, "");
+      continue;
+    }
     if (message.content.trim()) lines.push(message.content.trim(), "");
     for (const part of message.parts) {
       if (part.kind === "citation" && part.refs.length) {

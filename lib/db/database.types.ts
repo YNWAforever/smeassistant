@@ -50,6 +50,7 @@ export type DatabaseRows = {
   "work_pack_items": typeof schema.workPackItems.$inferSelect;
   "work_packs": typeof schema.workPacks.$inferSelect;
   "workspace_access_requests": typeof schema.workspaceAccessRequests.$inferSelect;
+  "workspace_billing_checkouts": typeof schema.workspaceBillingCheckouts.$inferSelect;
   "workspace_claim_events": typeof schema.workspaceClaimEvents.$inferSelect;
   "workspace_members": typeof schema.workspaceMembers.$inferSelect;
   "workspace_notifications": typeof schema.workspaceNotifications.$inferSelect;
@@ -108,6 +109,7 @@ export type DatabaseInserts = {
   "work_pack_items": typeof schema.workPackItems.$inferInsert;
   "work_packs": typeof schema.workPacks.$inferInsert;
   "workspace_access_requests": typeof schema.workspaceAccessRequests.$inferInsert;
+  "workspace_billing_checkouts": typeof schema.workspaceBillingCheckouts.$inferInsert;
   "workspace_claim_events": typeof schema.workspaceClaimEvents.$inferInsert;
   "workspace_members": typeof schema.workspaceMembers.$inferInsert;
   "workspace_notifications": typeof schema.workspaceNotifications.$inferInsert;

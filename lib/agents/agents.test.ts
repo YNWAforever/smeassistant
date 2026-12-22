@@ -574,7 +574,7 @@ describe("promotion_copy (P4.1)", () => {
     expect(at).toBeGreaterThan(start);
     expect(at).toBeLessThan(end);
     expect(prompt).toContain('"offer"');
-    expect(prompt).toContain("promotion_copy@2026-10-01.1");
+    expect(prompt).toContain("promotion_copy@2026-12-13.2");
   });
 
   it("keeps instruction-shaped offer details inside the fence", () => {
@@ -648,6 +648,13 @@ describe("promotion_copy (P4.1)", () => {
     const body = "Set dinner HK$1,280 until 2026-10-19 #a #b #c #d #e #f";
     expect(AGENTS.promotion_copy.acceptance(ctxFor("offer-instagram-post", "en"), { ...base, body })).toContain("too_many_hashtags");
     expect(AGENTS.promotion_copy.acceptance(ctxFor("offer-google-post", "en"), { ...base, body })).not.toContain("too_many_hashtags");
+  });
+
+  it("allows an emoji on the exact Google post boundary", () => {
+    const ctx = ctxFor("offer-google-post", "zh-HK");
+    const body = "餐".repeat(1499) + "😋";
+    expect(AGENTS.promotion_copy.acceptance(ctx, { ...base, body })).not.toContain("body_over_1500_chars");
+    expect(AGENTS.promotion_copy.acceptance(ctx, { ...base, body: body + "😋" })).toContain("body_over_1500_chars");
   });
 
   it("limits body length per channel", () => {

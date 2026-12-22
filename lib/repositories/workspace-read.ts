@@ -10,6 +10,9 @@ import { parseVersionMeta } from "../workspace/version-meta";
 import type { ScanSnapshotRow, ScanDiffRow } from "../workspace/snapshots";
 import type { AeoSnapshotRow } from "../trends/aeo-trend-model";
 import { COPY_FOLLOW_UP_EVENT, type HomeCopyFollowUp } from "../workspace/copy-follow-up";
+import { studioCampaignEnabled } from "../studio/flag";
+import { campaignEditor, campaignOrigin } from "./campaign-access";
+import { copiedVersion, downloadedCampaign } from "./campaign-delivery";
 import type { HomeReviewCandidate } from "../workspace/home-review-follow-up";
 import { OWNER_REVIEW_CHECK_EVENT } from "../workspace/owner-review-check";
 import type { RunRow, VersionRow, MeasurementRow, AuditEventRow, NotificationRow, IntegrationsModel, DeliveredWorkRow } from "../workspace/queries-pages";
@@ -25,6 +28,10 @@ function pageLimit(value: number): number {
 
 const WORKSPACE_COLUMNS = "id, slug, business_name, market, tier, timezone, is_demo, instagram_handle, industry, district";
 const LOCATION_COLUMNS = "id, workspace_id, slug, name, address, district, is_primary, place_id";
+const INTERNAL_USAGE_EVENTS = [
+  "run.provider_reserved", "run.usage_observed", "run.usage_reconciled",
+  "pilot.ai_reserved", "pilot.ai_settled", "pilot.ai_hold",
+];
 
 /** Audit events that count as "the owner did something this week". */
 const EFFORT_EVENTS = ["version.approved", "delivery.exported", "delivery.copied", "action.applied"];
@@ -139,7 +146,8 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
     async runs(workspaceId: string, actionIds: string[]): Promise<RunRow[]> {
       if (!actionIds.length) return [];
       return rows<RunRow>(`SELECT r.id, r.action_id, r.agent_key, r.state, r.error, r.created_at::text, r.finished_at::text,
-        coalesce(r.state NOT IN ('queued','running') AND r.input #>> '{provider_usage,status}' IN ('pending','unknown','partial'),false) AS usage_pending
+        coalesce(r.state NOT IN ('queued','running') AND r.input #>> '{provider_usage,status}' IN ('pending','unknown','partial'),false) AS usage_pending,
+        CASE WHEN jsonb_typeof(r.output->'facts_needed')='array' THEN r.output->'facts_needed' ELSE NULL END AS facts_needed
         FROM action_runs r JOIN actions a ON a.id=r.action_id AND a.workspace_id=r.workspace_id
         WHERE a.workspace_id=$1 AND r.action_id=ANY($2::uuid[]) ORDER BY r.created_at DESC`, [workspaceId, actionIds]);
     },
@@ -163,15 +171,24 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
     // now that delivery_state can also read publishing/published/cancelled
     // (P4.6). Deliberately not `first_published_at`: that is a 0014 column,
     // and this query runs on every action page with the publish flag off.
-    async versions(workspaceId: string, actionIds: string[]): Promise<VersionRow[]> {
+    async versions(workspaceId: string, actionIds: string[], actorId?: string): Promise<VersionRow[]> {
       if (!actionIds.length) return [];
+      // Only task detail needs per-version campaign access. Avoid Studio tables for
+      // legacy workspaces and preserve exact-version reporting after a rollback.
+      const pilot = actorId && studioCampaignEnabled(workspaceId);
+      const access = pilot ? `WHEN ${campaignEditor("$3")} THEN 'pilot'` : `WHEN ${campaignOrigin} THEN 'inactive'`;
+      const campaign = actorId ? `, CASE WHEN v.meta ? 'campaign_run_id' THEN
+        CASE ${access} ELSE 'restricted' END END AS campaign` : "";
       const raw = await rows<Omit<VersionRow, "origin" | "agentKey" | "checked" | "guardrails" | "agentNotes" | "acceptanceCriteria" | "offerRevision"> & { meta: unknown }>(
         `SELECT v.id, v.action_id, v.version_no, v.body, v.alt_text, v.author_type,
         v.author_user_id, v.approval_state, v.delivery_state, v.approved_at::text, v.reviewer_comment, v.created_at::text,
-        v.first_exported_at::text, v.meta
+        v.first_exported_at::text, v.meta${campaign}
         FROM output_versions v JOIN actions a ON a.id=v.action_id AND a.workspace_id=v.workspace_id
-        WHERE a.workspace_id=$1 AND v.action_id=ANY($2::uuid[]) ORDER BY v.version_no DESC`, [workspaceId, actionIds]);
-      return raw.map(({ meta, ...version }) => ({ ...version, ...parseVersionMeta(meta, version.author_type) }));
+        WHERE a.workspace_id=$1 AND v.action_id=ANY($2::uuid[]) ORDER BY v.version_no DESC`,
+        [workspaceId, actionIds, ...(pilot ? [actorId] : [])]);
+      return raw.map(({ meta, campaign, ...version }) => ({
+        ...version, ...(campaign && { campaign }), ...parseVersionMeta(meta, version.author_type),
+      }));
     },
     async latestConnection(workspaceId: string): Promise<{ status: IntegrationsModel["google"]["status"]; expires_at: string | null; updated_at: string | null; created_at: string } | null> {
       const [row] = await rows<{ status: IntegrationsModel["google"]["status"]; expires_at: string | null; updated_at: string | null; created_at: string }>(
@@ -240,9 +257,21 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
     async draftVersions(workspaceId: string, locationId?: string | null): Promise<Array<{ id: string }>> {
       return rows<{ id: string }>("SELECT v.id FROM output_versions v JOIN actions a ON a.id=v.action_id AND a.workspace_id=v.workspace_id WHERE a.workspace_id=$1 AND v.approval_state='draft' AND ($2::uuid IS NULL OR a.location_id=$2 OR a.location_id IS NULL)", [workspaceId, locationId ?? null]);
     },
-    async homeCopyFollowUp(workspaceId: string, locationId: string | null, allowedLocationIds: string[] | null): Promise<Omit<HomeCopyFollowUp, "canRecord"> | null> {
+    async homeCopyFollowUp(workspaceId: string, locationId: string | null, allowedLocationIds: string[] | null, actorId?: string): Promise<Omit<HomeCopyFollowUp, "canRecord"> | null> {
+      const pilot = studioCampaignEnabled(workspaceId);
+      // PostgreSQL resolves tables before evaluating OR. Legacy workspaces have
+      // no Studio tables, but a rolled-back workspace can still have a pending
+      // copy. Only opt those existing versions back into the full editor check.
+      const oldPilot = !pilot && actorId && (await rows<{ present: number }>(
+        `SELECT 1 AS present FROM output_versions WHERE workspace_id=$1 AND approval_state='approved'
+           AND first_exported_at IS NOT NULL AND meta ? 'campaign_run_id' LIMIT 1`, [workspaceId],
+      )).length > 0;
+      const campaignActor = pilot || oldPilot ? actorId : undefined;
       const result = await rows<Omit<HomeCopyFollowUp, "canRecord">>(`SELECT e.id::text,a.workspace_id AS "workspaceId",a.id AS "actionId",a.location_id AS "locationId",
-        v.id AS "versionId",v.version_no AS "versionNo",a.title
+        v.id AS "versionId",v.version_no AS "versionNo",a.title,COALESCE(e.payload->>'mode','copy') AS mode,
+        CASE WHEN ${pilot ? campaignOrigin : "false"} THEN
+          CASE a.template_key WHEN 'offer-instagram-post' THEN 'instagram' ELSE 'google' END END AS "campaignChannel",
+        (SELECT name FROM locations WHERE workspace_id=a.workspace_id AND id=a.location_id) AS "locationName"
         FROM actions a JOIN output_versions v ON v.workspace_id=a.workspace_id AND v.action_id=a.id
         JOIN LATERAL (SELECT id,payload,created_at FROM audit_events WHERE workspace_id=a.workspace_id
           AND entity_type='action' AND entity_id=a.id AND event=$4 AND location_id IS NOT DISTINCT FROM a.location_id
@@ -251,9 +280,11 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
         AND a.action_state NOT IN ('dismissed','cancelled','expired')
         AND ($2::uuid IS NULL OR a.location_id=$2 OR a.location_id IS NULL)
         AND ($3::uuid[] IS NULL OR a.location_id IS NULL OR a.location_id=ANY($3::uuid[]))
-        AND EXISTS(SELECT 1 FROM deliveries d WHERE d.workspace_id=a.workspace_id AND d.version_id=v.id AND d.mode='copy' AND d.state='exported')
+        AND CASE WHEN e.payload->>'mode'='export' THEN ${pilot ? downloadedCampaign : "false"} ELSE ${copiedVersion} END
+        AND (NOT (v.meta ? 'campaign_run_id') OR (${campaignActor ? campaignEditor("$5") : "false"}
+          AND ($3::uuid[] IS NULL OR a.location_id IS NOT NULL)))
         AND NOT EXISTS(SELECT 1 FROM action_applications p WHERE p.workspace_id=a.workspace_id AND p.action_id=a.id AND p.output_version_id=v.id)
-        ORDER BY e.created_at DESC,e.id DESC LIMIT 1`, [workspaceId, locationId, allowedLocationIds, COPY_FOLLOW_UP_EVENT]);
+        ORDER BY e.created_at DESC,e.id DESC LIMIT 1`, [workspaceId, locationId, allowedLocationIds, COPY_FOLLOW_UP_EVENT, ...(campaignActor ? [campaignActor] : [])]);
       return result[0] ?? null;
     },
     async homeReviewCandidates(workspaceId: string, locationId: string | null, allowedLocationIds: string[] | null): Promise<HomeReviewCandidate[]> {
@@ -313,7 +344,8 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
         [workspaceId, pageLimit(limit), verificationFor.actionId, verificationFor.locationId]);
       }
       return rows<AuditEventRow>(`SELECT id, workspace_id, location_id, actor_type, actor_id, event, entity_type, entity_id, payload, created_at::text
-        FROM audit_events WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT $2`, [workspaceId, pageLimit(limit)]);
+        FROM audit_events WHERE workspace_id=$1 AND event <> ALL($3::text[])
+        ORDER BY created_at DESC LIMIT $2`, [workspaceId, pageLimit(limit), INTERNAL_USAGE_EVENTS]);
     },
     async notifications(workspaceId: string, userId: string): Promise<NotificationRow[]> {
       return rows<NotificationRow>(`SELECT id, kind, title, body, href, read_at::text, created_at::text

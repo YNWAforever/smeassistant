@@ -3,7 +3,7 @@ import { offerErrorResponse, offersDisabledResponse } from "@/app/api/offers/_sh
 import { authorizeWorkspaceRequest } from "@/lib/auth";
 import { offerRepository } from "@/lib/repositories/offers";
 import { enforceRateLimit, rateLimitedResponse } from "@/lib/security/rate-limit";
-import { loadOfferScope } from "@/lib/workspace/offer-scope";
+import { loadOfferScope, withLockedOffer } from "@/lib/workspace/offer-scope";
 import { canManageOffer, OfferError } from "@/lib/workspace/offers";
 
 /**
@@ -29,7 +29,9 @@ export async function POST(req: Request, { params }: Ctx) {
     const limit = await enforceRateLimit({ req, scope: "action_mutation", identifiers: [auth.user.id], failClosed: true });
     if (!limit.allowed) return rateLimitedResponse(limit.retryAfterSeconds);
 
-    const result = await offerRepository().archive(offerId, auth.user.id);
+    const result = await withLockedOffer(scope, auth.membership, "manage", ({ client }) =>
+      offerRepository(client).archive(scope.offerId, auth.user.id),
+    );
     return json({ kind: result.kind, cancelledActions: result.cancelledActions });
   } catch (error) {
     if (error instanceof OfferError) return offerErrorResponse(error);

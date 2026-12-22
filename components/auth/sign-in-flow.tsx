@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 
 import { loadAuthClient, preloadAuthClient } from "@/lib/identity/load-client";
 import { requestEmailCode } from "@/lib/identity/email-code-client";
+import { announceAuthSessionChange } from "@/lib/identity/session-events";
 import { authFlowHref, callbackHref, type AuthFlow, type AuthMethod } from "@/lib/identity/sign-in-flow";
 
 import { signInCopy } from "./sign-in-copy";
@@ -182,6 +183,7 @@ function ScopedSignInFlow({ flow, initialReason, plan }: SignInFlowProps) {
         setCodeError(verificationFailure(result.error));
         return;
       }
+      announceAuthSessionChange();
       router.replace(authFlowHref(withMethod("email"), "complete"));
       completing = true;
     } catch (error) {

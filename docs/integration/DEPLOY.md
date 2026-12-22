@@ -1,5 +1,57 @@
 # Neon deployment and acceptance procedure
 
+## Owner Studio guided promotion pilot
+
+Keep the pilot disabled outside an approved cohort. The campaign uses existing Studio message parts, action runs, immutable versions, delivery receipts and activity events. No new schema migration is introduced. Check that the selected target has the candidate’s existing migration journal and runtime grants before enabling.
+
+| Server setting | Required in the protected pilot |
+| --- | --- |
+| `CONVERSATION_HOME_ENABLED` | `true` in a supported environment |
+| `CONVERSATION_STUDIO_ENABLED` | `true` |
+| `OFFER_PROMOTIONS_ENABLED` | `true` after the existing offer readiness checks |
+| `STUDIO_CAMPAIGN_ENABLED` | `true` |
+| `STUDIO_CAMPAIGN_WORKSPACE_IDS` | Comma-separated approved workspace UUIDs only. Empty values, malformed entries and wildcards disable the cohort. |
+
+1. Run the [implementation plan’s local checks](../superpowers/plans/2026-12-13-owner-studio-guided-campaign.md). For the local Chromium suite, set `CONVERSATION_STUDIO_ENABLED=true` for the test process. The harness generates disposable workspace IDs. Other merchants must still see the ordinary Today page. Never pass hosted IDs or provider credentials to fixture tests.
+2. With separate authorization, use an isolated database, Auth target and protected preview of the exact candidate. Recheck the two test shops, approved workspace list, current offers and server switches. Leave publishing, outgoing mail, billing and live scans off. Start with AI paused. An eligible owner can edit the brief and open Tasks but cannot generate. Check an unlisted workspace, a branch-restricted manager, a workspace viewer and a read-only chat. Revoke access during review and verify the content clears and the next read and write fail. A mismatched link must resolve to the authorized chat’s branch or stop.
+3. Check `en`, `zh-HK` and `zh-TW` at 390 and 1440 px. Verify keyboard navigation in both directions and focus after closing review. On a physical phone, check typing with the software keyboard open, including Chinese composition. The active field, next action and close control must stay reachable.
+4. Only with a separately approved, bounded model allowance, run one generation and one revision per market. Start at Today, reload the saved conversation, refine, review and approve the exact version. For HK$88 on Google Business, copy twice then download. For NT$180 on Instagram, download twice then copy. Compare the approved body, clipboard text and file body, checking the branch, dates, terms and booking instruction. Expect zero deliveries charged through approval and one after all three exports.
+5. A delivery leaves posting unknown. Confirm one shared question on Studio and Today. Exercise **Later** (24 hours), **Not yet** (dismiss), a manual report and withdrawal. Verify version and reporter attribution, unknown status after withdrawal and unchanged usage. In a separate fixture check, block clipboard access after the receipt. Expect the actual count, a recovery option and no new reminder. A failed reminder must never replay delivery.
+
+### Isolated OpenCode Go rehearsal
+
+For a one-dollar rehearsal, set `STUDIO_PREVIEW_AI_BUDGET_ID` to the same private, opaque identifier on each deployment using the isolated rehearsal database. Omit it outside this rehearsal. Only Vercel Preview reads it. Use the existing `OPENCODE_API_KEY` with `https://opencode.ai/inference/go/v1` and `deepseek-v4.1-flash`. Keep the ordinary pause and spending checks in force. No additional provider key is needed.
+
+The preview reserves five cents per attempt before dispatch, including retries and streaming fallbacks. All workspaces share 20 non-renewing reservations in that database. Strict dispatch also requires an operator-approved `STUDIO_PREVIEW_AI_SESSION_ID` (UUID) and `STUDIO_PREVIEW_AI_SESSION_MAX_RESERVATIONS` (1-3). The reservation transaction counts every call in that session atomically across turns and refuses further calls once its ceiling is reached, even while global slots remain. Each call accepts at most 48 KiB of text messages, 128 messages and 6,000 output tokens. The reservation includes headroom over the [published model rates](https://opencode.ai/docs/console/models/). Recheck pricing before a new rehearsal. This is an application limit, separate from the provider invoice or subscription allowance. An unavailable counter, an invalid configuration or exhaustion pauses dispatch. Changing the ID or replacing the database starts a different allowance.
+
+### Recovery and rollback
+
+- Open an eligible offer in a disposable fixture and keep the brief open across the workspace-local expiry cutoff. To reproduce this without waiting for midnight, move only that fixture’s validity window into the past, keeping the same revision and confirmation. Submit the open brief. Require a fresh eligibility check and `409 offer_expired`. Verify no promotion action, model request, run, version, delivery or report was created. Reopen the brief and verify the expired offer is absent.
+- Using fixtures, reconfirm the offer in another session both before submission and during generation. Save a competing edit in another tab. Require a fresh review and preserve the newer work. Interrupt the client after a committed submission. Use **Check status** before retrying. Verify one request, one provider attempt and one version for that submission. Keep an unresolved provider outcome blocked.
+- The simulated pause and refusal scenarios cover how an open client responds to `503 ai_paused` and `404 not_found`.
+
+#### Local flag-off rehearsal
+
+Run the [rollback scenario](../../e2e/acceptance/studio-campaign.spec.ts) from the repository root with the existing acceptance prerequisites (installed dependencies, Playwright Chromium, Docker with `postgres:16`, and a checkout without local `.env` files). Run the command in PowerShell.
+
+```powershell
+$env:CONVERSATION_STUDIO_ENABLED = 'true'
+pnpm exec playwright test --config playwright.acceptance.config.ts e2e/acceptance/studio-campaign.spec.ts --grep 'flag-off rollback'
+```
+
+On a Windows checkout with dependencies linked outside the repository, set `$env:SME_TEST_WEBPACK = '1'` before running the command. The enabled Kinnso CI job also selects this scenario through the campaign spec.
+
+The test creates and delivers a version and records a posting report using disposable PostgreSQL, Auth and model fixtures. It restarts only Next on the same loopback origin with `STUDIO_CAMPAIGN_ENABLED=false`, retaining the session, database, model fixture and workspace allowlist. The restarted server must hide the starter and brief, refuse fresh campaign writes and reject download reminders. Ordinary Studio and Offers must still load. Tasks must open and download the saved version without charging another delivery. The test compares the stored history and model request count across the switch.
+
+#### Protected preview gate
+
+- With separate authorization, use a protected preview of the candidate with an isolated database and Auth target. Keep a brief open, set `STUDIO_CAMPAIGN_ENABLED=false` for the preview, and redeploy it. Leave ordinary Studio and Offers enabled and keep the live pilot flag untouched. Verify that Today loses the starter, the open brief can no longer submit, and downloads stop creating pilot reminders. Authorized members must still be able to review and export existing versions from Tasks. Compare versions, audit history, receipts, usage and reports across the switch.
+- In the restricted rehearsal record, capture the candidate revision, dates, role and rollback results, request and version references, provider attempts, delivery counts and redacted timings. Keep owner text, credentials and operational identifiers out of source control.
+
+Stop enrolment on a wrong-shop result, a fabricated commercial claim, unintended external action, duplicate charge or unresolved provider cost. Disable the pilot and reconcile the affected operation before resuming. Use the [study protocol and blank workbook](../implementation/owner-platform-v1/STUDIO-CAMPAIGN-PILOT.md) after a successful protected rehearsal. Local test results do not establish live market readiness.
+
+## Neon readiness record
+
 **Task 16 local gates and independent review: approved. Task 17: preparation and recovery rehearsal independently approved after source-record and fixture-cleanup fixes. Hosted actions: NOT READY / NOT RUN.** Target project, region, branch, database, stable origin, accounts and operators remain NOT CHOSEN. The authoritative active procedure is [NEON-CUTOVER.md](NEON-CUTOVER.md); record outcomes in [LAUNCH-REPORT.md](LAUNCH-REPORT.md).
 
 1. Complete the release worksheet and source/configuration map in NEON-CUTOVER. Reviewed source candidate is `214884c78ba0e4b1cf7e24fbbebca20f459ae1a4`; it is an eight-file Task 17 documentation/env-comment/focused-test commit after runtime source `853bdee87031cd1d1b2282969ab1b238c498d147`. The prior full-gate evidence remains attributed to that runtime source plus the protected unstaged owner-shell delta. A later closure commit may record review/source identity only; neither source record selects a hosted target, authorizes deployment, proves remote CI, or creates a new full-gate epoch.
@@ -391,14 +443,17 @@ Feed-image publishing is built in code (P20.2a transport primitives, P20.2b deli
 6. **Rollback:** unset either Instagram flag and redeploy. Undelivered rows stay visible/readable; reconcile remains available; stored insights rows stay readable through the GET route only while the flag is on. Disconnecting the account deletes its insights; unsetting the flag alone does not. Do not drop either migration's objects as a rollback. Revoke the account from Meta's Business Integrations page and disconnect in the app if access must end.
 7. **Verify (once enabled):** one supervised post from an approved `social-post`/`offer-instagram-post` version, permalink receipt recorded, duplicate click idempotent, a deliberately unreachable image URL refused before Meta, a revoked token marks the connection expired and asks to reconnect; one insights pull recorded with its observed time and at least one deliberately unavailable metric. Post one manually to the test account first if App Review is still pending. Hosted acceptance for publishing and insights is **NOT RUN**.
 
-
-## Kinnso MCP server (migrations 0025 and 0026, default off, not applied)
+## Kinnso MCP server (migrations 0028 and 0029, default off, not applied)
 
 Kinnso can be connected to an AI app (Claude, ChatGPT and similar) as a read-only MCP server: the app reads a shop summary, open tasks, what changed, the weekly brief and confirmed shop facts. It never writes, approves, exports or starts scans. Everything is behind `MCP_SERVER_ENABLED`; only the exact string `true` enables it. While it is off, `/api/mcp`, the OAuth routes, both discovery URLs and Settings > Connected AIs answer 404 or are absent, and stored tokens stay inert.
 
-1. **Apply `neon/migrations/0025_mcp_server.sql` and then `0026_mcp_connection_replaced.sql`** (which adds the `replaced` end reason used when a member approves the same AI app for the same workspace again) through the owner-runner process: `corepack pnpm db:verify` on an owned disposable fixture first, then the deployment's migration owner applies them in order and records the journal rows. Nothing here has been applied.
+1. **Apply `neon/migrations/0028_mcp_server.sql` and then `0029_mcp_connection_replaced.sql`** (which adds the `replaced` end reason used when a member approves the same AI app for the same workspace again) through the owner-runner process: `corepack pnpm db:verify` on an owned disposable fixture first, then the deployment's migration owner applies them in order and records the journal rows. Nothing here has been applied.
 2. **Discovery URLs** (rewritten in `next.config.ts` to `/api/mcp/well-known/*`): `<APP_ORIGIN>/.well-known/oauth-protected-resource` and `<APP_ORIGIN>/.well-known/oauth-authorization-server`. The MCP endpoint itself is `<APP_ORIGIN>/api/mcp`. `APP_ORIGIN` must be set.
 3. **Enable:** set `MCP_SERVER_ENABLED=true` and redeploy. Rollback: unset it and redeploy; connections are kept but inert.
 4. **Manual check (NOT RUN):** on the UAT workspace, connect one real AI app to `<APP_ORIGIN>/api/mcp`, approve the consent page, and ask it for the shop summary, tasks and weekly brief. Confirm it can only read (no write tools are listed), the connection appears in Settings > Connected AIs, an `ai_tool.read` row appears in Activity, and Disconnect makes the next call fail with 401. Hosted acceptance is NOT RUN.
 5. **Local acceptance:** `e2e/acceptance/mcp-server.spec.ts` runs on the isolated acceptance stack, which sets `MCP_SERVER_ENABLED=true` (`test/e2e/safety.ts`). That is a local fixture only; it says nothing about the hosted flag, which stays unset until step 3.
 6. **Supply chain (accepted pending Willy's review):** `@modelcontextprotocol/sdk` is pinned at `1.32.2`. It brings about 66 transitive packages (among them `express` 5, `hono` and `ajv`) that the app does not import at runtime: the route uses only the web-standard Streamable HTTP transport and `McpServer`. They are in the lockfile and installed. Review them before enabling the flag, and re-check on every SDK version change.
+
+## Owner Studio pilot AI attribution release isolation (16 December 2026)
+
+The protected Preview AI attribution work must be released as a separate reliability patch from the tested `aae66c21` lineage after rechecking the remote. It must exclude the local follow-through commits and `neon/migrations/0025_studio_campaign_followthrough.sql`. Keep the existing branch-scoped `OPENCODE_API_KEY` in Vercel Preview only, keep `AI_DRAFTS_PAUSED=true` until a separately approved session, and record the paused baseline exactly as described in `docs/operations/smeassistant-pilot-provisioning.md`. Verify both practice workspaces and both exercise orders on the same revision before owner observation. A bounded live call remains a separate approval; the rollback sequence pauses AI first and preserves the counter and ledger.

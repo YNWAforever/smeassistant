@@ -63,6 +63,25 @@ beforeEach(() => {
 });
 
 describe("POST /api/actions/[actionId]/versions", () => {
+  it.each([null, "other-user"])("refuses edits and deliveries on a persisted campaign with actor %s", async expected => {
+    const { authorizeActionMutation, authorizeVersionMutation } = await import("@/app/api/actions/_shared/mutation");
+    const scope = { actionId: ACTION_ID, workspaceId: WORKSPACE_ID, locationId: LOCATION_ID, campaign: true };
+    Object.assign(mocks.db!, {
+      actionScope: async () => scope,
+      versionScope: async () => ({ ...scope, versionId: ACTION_ID }),
+    });
+    const request = new Request("https://app.test", { method: "POST", headers: expected ? { "x-sme-expected-actor": expected } : {} });
+    for (const authorize of [authorizeActionMutation, authorizeVersionMutation]) {
+      const result = await authorize(request, ACTION_ID, "action_mutation");
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.response.status).toBe(403);
+        expect(await result.response.json()).toEqual({ error: "actor_changed" });
+      }
+    }
+    expect(mocks.db!.rpc).not.toHaveBeenCalled();
+  });
+
   it("saves a manual edit as v2 on top of v1 through the RPC", async () => {
     mocks.db!.rpc.mockResolvedValue({
       data: { kind: "created", version_id: "v-2", version_no: 2 },

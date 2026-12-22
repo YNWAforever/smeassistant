@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { usePathname, useSearchParams } from "next/navigation"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import {
   BarChart3,
   Bell,
@@ -14,7 +14,7 @@ import {
   Search,
   Settings,
 } from "lucide-react"
-import { useEffect, type ReactNode } from "react"
+import { useCallback, useEffect, type ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -37,6 +37,7 @@ import { interpolate } from "@/lib/share"
 import { accountInitials, resolveLocationSlug, usagePercent } from "@/lib/workspace/shell"
 import { ThemeMenu, WorkspaceTheme } from "@/components/theme/workspace-theme"
 import { ConversationNavigationProvider } from "@/components/workspace/conversation-navigation"
+import { StudioDraftProvider, useConfirmStudioDeparture } from "@/components/studio/draft-session"
 import { LocationSelect } from "@/components/workspace/location-select"
 import { useFocusClearOfBars } from "@/hooks/use-focus-clear-of-bars"
 import { DemoBadge, EnvironmentBar, LocaleSelect, type ShellWorkspace } from "@/components/product-ui"
@@ -89,6 +90,7 @@ function AccountMenu({ locale, workspace, base }: { locale: PrototypeLocale; wor
 }
 
 export function WorkspaceShell({ locale, workspace, children }: { locale: PrototypeLocale; workspace: ShellWorkspace; children: ReactNode }) {
+  const confirmDeparture = useConfirmStudioDeparture(locale)
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const t = copy[locale].shell
@@ -182,7 +184,7 @@ export function WorkspaceShell({ locale, workspace, children }: { locale: Protot
             <Link href={scopedHref(`${base}/settings/notifications`)} aria-label={notificationsLabel}><Bell />{workspace.unreadNotifications > 0 && <span className="notification-dot" />}</Link>
           </Button>
           <ThemeMenu locale={locale} />
-          <LocaleSelect locale={locale} />
+          <LocaleSelect locale={locale} beforeChange={confirmDeparture} />
           {workspace.demo && <DemoBadge locale={locale} />}
           {!isChat && <div className="mobile-account md:hidden"><AccountMenu locale={locale} workspace={workspace} base={base} /></div>}
           {isChat && <AccountMenu locale={locale} workspace={workspace} base={base} />}
@@ -204,13 +206,16 @@ export function WorkspaceShell({ locale, workspace, children }: { locale: Protot
  * "Global"); `workspace` is the real (or demo) shell data — the frame never
  * invents either.
  */
-export function WorkspacePageFrame({ locale, workspace, demo = false, children }: { locale: string; workspace: ShellWorkspace; demo?: boolean; children: ReactNode }) {
+export function WorkspacePageFrame({ locale, workspace, userId, demo = false, children }: { locale: string; workspace: ShellWorkspace; userId?: string; demo?: boolean; children: ReactNode }) {
   const safeLocale = normaliseLocale(locale)
   const pathname = usePathname()
-  const searchParams = useSearchParams()
-  const conversationScope = workspace.conversationEnabled && pathname === `/${safeLocale}/owner/${workspace.slug}/conversation`
-    ? JSON.stringify([workspace.slug, workspace.account.email, resolveLocationSlug(searchParams.get("location"), workspace.locations, workspace.defaultLocationSlug)])
-    : "outside-conversation"
+  const router = useRouter()
+  const refreshServerState = useCallback(() => router.refresh(), [router])
+  // StudioView keys its reader on the authorized branch and conversation.
+  // A bookmark's original query can temporarily disagree with that branch
+  // during hydration. Rekeying the shell on the stale query would remount
+  // the previous chat on the next client-side history change.
+  const inStudio = workspace.conversationEnabled && pathname === `/${safeLocale}/owner/${workspace.slug}/conversation`
   useEffect(() => {
     document.documentElement.lang = safeLocale === "zh-HK" ? "zh-HK" : safeLocale === "zh-TW" ? "zh-TW" : "en"
   }, [safeLocale])
@@ -218,7 +223,14 @@ export function WorkspacePageFrame({ locale, workspace, demo = false, children }
     <WorkspaceTheme>
       <div className={`workspace-root${demo ? " has-env-bar" : ""}`}>
         <EnvironmentBar locale={safeLocale} show={demo} />
-        <ConversationNavigationProvider key={conversationScope}><WorkspaceShell locale={safeLocale} workspace={workspace}>{children}</WorkspaceShell></ConversationNavigationProvider>
+        <StudioDraftProvider key={JSON.stringify([workspace.assistant?.workspaceId, workspace.slug, userId ?? workspace.account.email])}
+          locale={safeLocale} workspaceSlug={workspace.slug} userId={userId}
+          workspaceId={workspace.conversationEnabled ? workspace.assistant?.workspaceId : undefined}
+          refreshServerState={refreshServerState}>
+          <ConversationNavigationProvider key={inStudio ? "studio" : "outside-conversation"}>
+            <WorkspaceShell locale={safeLocale} workspace={workspace}>{children}</WorkspaceShell>
+          </ConversationNavigationProvider>
+        </StudioDraftProvider>
       </div>
     </WorkspaceTheme>
   )

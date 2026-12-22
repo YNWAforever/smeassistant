@@ -5,8 +5,10 @@ import Link from "next/link"
 import { ArrowRight, CircleAlert, Copy, Check, TriangleAlert } from "lucide-react"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 
+import { Button } from "@/components/ui/button"
 import type { PrototypeLocale } from "@/lib/copy"
 import { nextStepHref } from "@/lib/assistant/next-step"
+import { isRetryableStudioError } from "@/lib/studio/errors"
 import { stashNewTaskGoal } from "@/lib/workspace/new-task-handoff"
 import { studioMessageAuthor, studioText } from "@/lib/studio/copy"
 import type { StudioArtifactPart, StudioCitationPart, StudioEvidencePart, StudioMessage, StudioMessagePart, StudioNextStepPart, StudioTextPart } from "@/lib/studio/types"
@@ -57,6 +59,15 @@ function nextStepPart(part: StudioMessagePart): StudioNextStepPart | null {
   return part.kind === "next_step" ? part : null
 }
 
+export function CampaignPrompt({ author, prompt, id }: { author: string; prompt: string; id?: string }) {
+  return (
+    <article className="studio-message studio-message-user" aria-label={author} data-message-id={id}>
+      <header className="studio-message-head"><span className="studio-message-role">{author}</span></header>
+      <div className="studio-message-parts"><p className="studio-message-text" dir="auto">{prompt}</p></div>
+    </article>
+  )
+}
+
 /**
  * One turn in the conversation. A user turn is plain prose; an assistant turn
  * renders its persisted parts in order: prose, evidence chips, the inline draft
@@ -70,7 +81,9 @@ export function StudioMessageBubble({
   locationSlug,
   conversationId,
   message,
+  campaign,
   canSaveVersions,
+  onRetryWarning,
   pending = false,
 }: {
   locale: PrototypeLocale
@@ -78,12 +91,20 @@ export function StudioMessageBubble({
   locationSlug: string
   conversationId?: string | null
   message: StudioMessage
+  campaign?: { prompt: string; reply: ReactNode }
   canSaveVersions: boolean
+  onRetryWarning?: (code: string) => void
   pending?: boolean
 }) {
   const t = studioText(locale)
   const author = studioMessageAuthor(t, message)
   const isUser = message.role === "user"
+  if (isUser && campaign) return (
+    <>
+      <CampaignPrompt author={author} prompt={campaign.prompt} id={message.id} />
+      {campaign.reply}
+    </>
+  )
   const basePath = `/${locale}/owner/${workspaceSlug}`
 
   const prose: ReactNode[] = []
@@ -180,7 +201,14 @@ export function StudioMessageBubble({
             <p className="studio-warnings-label"><TriangleAlert aria-hidden="true" /> {t.message.warnings}</p>
             <ul>
               {warnings.map((warning, index) => (
-                <li key={`${warning.code}-${index}`}>{warning.text}</li>
+                <li key={`${warning.code}-${index}`}>
+                  <span>{warning.text}</span>
+                  {onRetryWarning && isRetryableStudioError(warning.code) && (
+                    <Button type="button" size="sm" variant="outline" onClick={() => onRetryWarning(warning.code)}>
+                      {t.message.retry}
+                    </Button>
+                  )}
+                </li>
               ))}
             </ul>
           </section>

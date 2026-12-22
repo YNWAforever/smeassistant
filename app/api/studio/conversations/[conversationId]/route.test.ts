@@ -73,6 +73,21 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("GET /api/studio/conversations/[id]", () => {
+  it.each([null, "outside"])("refuses detail and edits outside a manager's current scope (%s)", async location_id => {
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", []));
+    mocks.getConversation.mockResolvedValue({ ...row, location_id });
+    expect((await detail(`workspaceId=${WORKSPACE_ID}`)).status).toBe(404);
+    expect((await patch({ workspaceId: WORKSPACE_ID, status: "archived" })).status).toBe(404);
+    expect(mocks.listMessages).not.toHaveBeenCalled();
+    expect(mocks.archiveConversation).not.toHaveBeenCalled();
+  });
+
+  it("will not rename an archived conversation", async () => {
+    mocks.getConversation.mockResolvedValue({ ...row, status: "archived" });
+    expect((await patch({ workspaceId: WORKSPACE_ID, title: "Changed" })).status).toBe(409);
+    expect(mocks.renameConversation).not.toHaveBeenCalled();
+  });
+
   it("is absent with the flag off, before auth or SQL", async () => {
     vi.stubEnv("CONVERSATION_STUDIO_ENABLED", "");
     const res = await detail(`workspaceId=${WORKSPACE_ID}`);
@@ -100,6 +115,15 @@ describe("GET /api/studio/conversations/[id]", () => {
       expect(await res.json()).toEqual({ error: code });
     }
     expect(mocks.studioRepository).not.toHaveBeenCalled();
+  });
+
+  it("checks a manager's current branch before reading or updating an old conversation", async () => {
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", []));
+    mocks.getConversation.mockResolvedValue({ ...row, location_id: "33333333-3333-4333-8333-333333333333" });
+    expect((await detail(`workspaceId=${WORKSPACE_ID}`)).status).toBe(404);
+    expect((await patch({ workspaceId: WORKSPACE_ID, title: "New title" })).status).toBe(404);
+    expect(mocks.listMessages).not.toHaveBeenCalled();
+    expect(mocks.renameConversation).not.toHaveBeenCalled();
   });
 
   it("returns 404 for a conversation the caller does not own", async () => {
@@ -176,7 +200,7 @@ describe("PATCH /api/studio/conversations/[id]", () => {
     ["null", null],
     ["missing workspace", {}],
     ["empty title", { workspaceId: WORKSPACE_ID, title: "   " }],
-    ["title too long", { workspaceId: WORKSPACE_ID, title: "x".repeat(81) }],
+    ["title too long", { workspaceId: WORKSPACE_ID, title: "x".repeat(141) }],
     ["bad status", { workspaceId: WORKSPACE_ID, status: "deleted" }],
     ["nothing to change", { workspaceId: WORKSPACE_ID }],
   ])("rejects %s with 400 before auth", async (_label, body) => {
@@ -198,6 +222,13 @@ describe("PATCH /api/studio/conversations/[id]", () => {
       conversationId: CONVERSATION_ID,
       title: "New name",
     });
+  });
+
+  it("accepts a 140-character title on rename, matching the stored bound", async () => {
+    const title = "y".repeat(140);
+    const res = await patch({ workspaceId: WORKSPACE_ID, title });
+    expect(res.status).toBe(200);
+    expect(mocks.renameConversation).toHaveBeenCalledWith(expect.objectContaining({ title }));
   });
 
   it("archives the caller's own conversation", async () => {

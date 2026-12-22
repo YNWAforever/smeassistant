@@ -94,7 +94,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon scan persistence", ()
     it("unlocks through SQL, preserves locale/cookie and binds grant access to the job", async () => {
         process.env.RATE_LIMIT_SECRET = "fixture-only-secret";
         const job = (await runtime.query("INSERT INTO audit_jobs(business_name,share_slug,region,business_objective) VALUES('Unlock','unlock-fixture','tw','more_leads') RETURNING id")).rows[0].id;
-        const body = { slug: "unlock-fixture", market: "hk", objective: "other", preferred_contact_channel: "line", contact_identifier: "fixture", locale: "zh-TW", report_delivery: true, idempotency_key: "A".repeat(43) };
+        const body = { slug: "unlock-fixture", market: "hk", objective: "other", preferred_contact_channel: "line", contact_identifier: "fixture", locale: "zh-TW", report_delivery: true, consent_policy_version: LEGAL_POLICY_VERSION, idempotency_key: "A".repeat(43) };
         const request = () => new Request("https://fixture.test/api/report-access/unlock", { method: "POST", body: JSON.stringify(body) });
         const first = await unlock(request());
         expect(first.status).toBe(200);
@@ -115,7 +115,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon scan persistence", ()
     });
     it("does not forward unlock analytics outside the integration fixture", async () => {
         const job = (await runtime.query("INSERT INTO audit_jobs(business_name,share_slug,region,business_objective) VALUES('Analytics isolation','analytics-isolation','tw','more_leads') RETURNING id")).rows[0].id;
-        const body = { slug: "analytics-isolation", market: "tw", objective: "other", preferred_contact_channel: "line", contact_identifier: "fixture", locale: "zh-TW", report_delivery: true, idempotency_key: "B".repeat(43) };
+        const body = { slug: "analytics-isolation", market: "tw", objective: "other", preferred_contact_channel: "line", contact_identifier: "fixture", locale: "zh-TW", report_delivery: true, consent_policy_version: LEGAL_POLICY_VERSION, idempotency_key: "B".repeat(43) };
         const originalFetch = globalThis.fetch;
         const fetchStub = vi.fn(async () => new Response(null, { status: 200 }));
         vi.stubEnv("POSTHOG_KEY", "fixture-only-posthog-key");

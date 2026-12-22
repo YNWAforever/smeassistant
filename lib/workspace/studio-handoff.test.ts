@@ -75,6 +75,19 @@ describe("authorized task-to-conversation return", () => {
     expect(await resolveStudioReturn(page(), { id: null, slug: "all" }, read)).toBeNull();
     expect(read).not.toHaveBeenCalled();
   });
+  it("returns workspace-wide work only to an explicit, authorized workspace-wide chat", async () => {
+    const context = page();
+    context.locationSlug = "all";
+    const task = { id: null, slug: "all" };
+    const read = vi.fn().mockResolvedValue({ ...row, location_id: null });
+    expect(await resolveStudioReturn(context, task, read)).toEqual({ conversationId: chat, locationSlug: "all" });
+    read.mockResolvedValueOnce(row);
+    expect(await resolveStudioReturn(context, task, read)).toBeNull();
+    context.membership.role = "manager";
+    context.membership.locationScope = [location.id];
+    expect(await resolveStudioReturn(context, task, read)).toBeNull();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
   it("rejects a task location no longer in the workspace before lookup", async () => {
     const context = page(); context.ctx.locations = []; const read = vi.fn();
     expect(await resolveStudioReturn(context, location, read)).toBeNull();

@@ -441,6 +441,7 @@ describe.runIf(process.env.NEON_INTEGRATION === '1')('Neon artifact persistence 
   expect((await runtime.query('SELECT * FROM output_versions WHERE action_id=$1',[action])).rows).toEqual([]);
   expect((await runtime.query('SELECT action_state FROM actions WHERE id=$1',[action])).rows[0].action_state).toBe('needs_input');
   expect((await runtime.query('SELECT * FROM workspace_usage WHERE workspace_id=$1',[workspace])).rows).toEqual([]);
+  expect((await workspaceReadRepository(runtime).runs(workspace,[action]))[0]).toMatchObject({state:'succeeded',facts_needed:['opening_hours']});
  });
 
  it('checks run actor and transitions and propagates failed-state persistence errors',async () => {

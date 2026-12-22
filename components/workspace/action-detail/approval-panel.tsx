@@ -13,6 +13,7 @@ import { resolveText } from "@/lib/domain"
 import { formatDateTime, priorityLabel } from "@/lib/workspace/format"
 import { copy } from "@/lib/copy"
 import { editorStep } from "./owner-steps"
+import { campaignReviewCopy } from "./campaign-copy"
 import type { ActionEditor } from "./use-action-editor"
 
 /** Both page and sticky controls open this single exact-version confirmation. */
@@ -36,7 +37,15 @@ export function StepPrimary({ ed }: { ed: ActionEditor }) {
     : <Button disabled={!ed.canGenerate || ed.showInputForm} onClick={() => void ed.generate()}>{ed.selectedVersion ? ed.ac.editor.regenerate : ed.ac.editor.generate}</Button>
 }
 
+function DownloadVersionButton({ ed }: { ed: ActionEditor }) {
+  return <Button variant="outline" disabled={!ed.canDeliver} onClick={() => void ed.deliver("export")}>
+    {ed.busy === "export" ? <LoaderCircle /> : <Download />}
+    {ed.exported ? ed.ac.delivery.exportAgain : ed.ac.delivery.exportApproved}
+  </Button>
+}
+
 export function ApprovalPanel({ ed }: { ed: ActionEditor }) {
+  if (ed.campaignReview) return <CampaignApproval ed={ed} />
   const { ac, canApprove, dirty, selectedVersion, setEditingVersionId, publishPanel, instagramPublishPanel, locale, allowanceBlocked, base } = ed
   const step = editorStep(ed)
   if (ed.checklistSteps || step === 0) return null
@@ -56,12 +65,47 @@ export function ApprovalPanel({ ed }: { ed: ActionEditor }) {
           : ac.delivery.noConnector}</p>
       {allowanceBlocked && <div role="alert"><strong>{ac.delivery.allowanceTitle}</strong><p>{ac.delivery.allowanceBody}</p><Link href={`${base}/settings/plan`}>{ac.delivery.billing}</Link></div>}
       <StepPrimary ed={ed} />
+      {ed.offer && <DownloadVersionButton ed={ed} />}
       <PublishControls ed={ed} />
     </>}
   </SectionCard></div>
 }
 
-/** File output and the less common refusal remain available behind Why. */
+/** The Studio sheet is already a focus-trapped dialog. Make the version
+ * decision here, without opening a second portal outside the sheet. */
+function CampaignApproval({ ed }: { ed: ActionEditor }) {
+  const { ac, selectedVersion, dirty, isLatest, canEdit, canDeliver, locale, campaignReceipt } = ed
+  if (!selectedVersion || ed.offerStale || ed.conflict) return null
+  const t = campaignReviewCopy[locale]
+  const editing = ed.editingVersionId === selectedVersion.id
+  const approved = ed.isApprovedCurrent
+  if (!isLatest && !approved) return null
+  return <div className="approval-panel">
+    {editing ? <div className="draft-editor-actions">
+      <Button disabled={!dirty || !canEdit || !ed.content.trim()} onClick={() => void ed.saveDraft()}>
+        {ed.busy === "save" && <LoaderCircle className="animate-spin" />}{ac.editor.saveManual}
+      </Button>
+      <Button variant="ghost" disabled={dirty || !canEdit} onClick={() => ed.setEditingVersionId(null)}>{ac.approval.cancel}</Button>
+    </div> : <>
+      {ed.allowanceBlocked && <div role="alert"><strong>{ac.delivery.allowanceTitle}</strong><p>{ac.delivery.allowanceBody}</p></div>}
+      {campaignReceipt && <p role="status">{campaignReceipt}</p>}
+      {!approved && <p>{t.review}</p>}
+      <div className="draft-editor-actions">
+        {approved ? <>
+          <Button disabled={!canDeliver} onClick={() => void ed.deliver("copy")}><Copy />{t.copy}</Button>
+          <Button variant="outline" disabled={!canDeliver} onClick={() => void ed.deliver("export")}><Download />{t.download}</Button>
+        </> : <Button disabled={!ed.canApproveCurrent} onClick={() => void ed.approveDraft()}>
+          {fill(t.approve, { n: selectedVersion.version_no })}
+        </Button>}
+        {isLatest && <Button variant="ghost" disabled={!canEdit} onClick={() => ed.setEditingVersionId(selectedVersion.id)}>
+          {t.edit}
+        </Button>}
+      </div>
+    </>}
+  </div>
+}
+
+/** The version record, change requests and download for other tasks live in the workflow details. */
 export function VersionDetails({ ed }: { ed: ActionEditor }) {
   const { ac } = ed
   return <>
@@ -72,7 +116,7 @@ export function VersionDetails({ ed }: { ed: ActionEditor }) {
     {editorStep(ed) !== 2 && ed.selectedVersion && ed.publishPanel?.deliveries.some((row) => row.versionId === ed.selectedVersion!.id) && <PublishControls ed={ed} />}
     {ed.selectedVersion && !ed.isApprovedCurrent && <div className="field-stack"><Label htmlFor="reviewer-comment">{ac.approval.comment}</Label><Textarea id="reviewer-comment" value={ed.comment} onChange={(event) => ed.setComment(event.target.value)} disabled={!ed.canApprove} rows={3} /></div>}
     {ed.selectedVersion && !ed.isApprovedCurrent && <details><summary>{ac.approval.requestChanges}</summary><Button disabled={!ed.canApprove || ed.dirty || ed.approval === "changes_requested"} onClick={() => void ed.setDecision("changes_requested")}>{ed.locale === "zh-HK" ? "記低呢版要改" : "Record requested changes"}</Button><details><summary>{ac.approval.reject}</summary><AlertDialog><AlertDialogTrigger asChild><Button variant="ghost" disabled={!ed.canApprove || ed.dirty || ed.approval === "rejected"}>{ac.approval.reject}</Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{ac.approval.rejectTitle}</AlertDialogTitle><AlertDialogDescription>{ac.approval.rejectBody}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{ac.approval.cancel}</AlertDialogCancel><AlertDialogAction onClick={() => void ed.setDecision("rejected")}>{ac.approval.rejectVersion}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog></details></details>}
-    {ed.isApprovedCurrent && <Button variant="outline" disabled={!ed.canDeliver} onClick={() => void ed.deliver("export")}>{ed.busy === "export" ? <LoaderCircle /> : <Download />} {ed.exported ? ac.delivery.exportAgain : ac.delivery.exportApproved}</Button>}
+    {ed.isApprovedCurrent && (!ed.offer || ed.checklistSteps || editorStep(ed) !== 2) && <DownloadVersionButton ed={ed} />}
   </>
 }
 

@@ -27,6 +27,8 @@ export interface TierEvent {
 
 export interface BillingModel {
   tier: WorkspaceTier;
+  market: "hk" | "tw";
+  staffGranted: boolean;
   usage: UsageSummary;
   /** Last 10 `workspace_tier_events`, newest first. */
   tierEvents: TierEvent[];
@@ -89,6 +91,8 @@ export async function getBilling(
   ]);
   return {
     tier: ctx.workspace.tier,
+    market: ctx.workspace.market,
+    staffGranted: ctx.workspace.tier === "paid" && (!stripeCustomer || tierEvents[0]?.source === "staff_grant"),
     usage: ctx.usage,
     tierEvents,
     stripeCustomer,

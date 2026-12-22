@@ -1,14 +1,22 @@
-import { test as base, expect, type Page } from "@playwright/test";
+import { test as base, expect, type BrowserContext, type Page } from "@playwright/test";
 import { startEnvironment, type AcceptanceEnvironment } from "./environment";
 import { clearMerchantActionRuns, seedMerchant, type MerchantSeed } from "./seed";
 import { observePageReads, prepareFixtureDocument } from "./page-readiness";
+
+/** Apply the same local-only transport policy to secondary signed-in members. */
+export async function restrictToLoopback(context: BrowserContext) {
+  await context.route("**/*", route => {
+    const url = new URL(route.request().url());
+    // fallback lets a test route handle the same request. continue() claims it
+    // and a later abort or fulfill then fails with "Route is already handled".
+    return ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ? route.fallback() : route.abort("blockedbyclient");
+  });
+}
+
 export const test = base.extend<{ merchant: MerchantSeed }, { environment: AcceptanceEnvironment }>({
   environment: [async ({}, runFixture) => { const env = await startEnvironment(); try { await runFixture(env); } finally { await env.stop(); } }, { scope: "worker", timeout: 240000 }],
   context: async ({ context }, runFixture) => {
-    await context.route('**/*', route => {
-      const url=new URL(route.request().url());
-      return ['localhost','127.0.0.1','[::1]'].includes(url.hostname) ? route.continue() : route.abort('blockedbyclient');
-    });
+    await restrictToLoopback(context);
     await runFixture(context);
   },
   // Every full page load waits for React to hydrate before the test acts (components/hydration-marker.tsx).
@@ -100,7 +108,9 @@ export async function signIn(page: Page, env: AcceptanceEnvironment, merchant: M
   // In either engine a successful completion POST may precede a cold workspace
   // RSC render. Require the intended authorized workspace before asserting the
   // final URL; do not bypass completion or infer access from a successful POST.
-  await expect(page.locator(".workspace-shell")).toBeVisible({ timeout: 30_000 });
+  // The first owner visit compiles the signed-in route on the owned Next dev
+  // server. Keep the actual shell and workspace identity assertions.
+  await expect(page.locator(".workspace-shell")).toBeVisible({ timeout: 75_000 });
   await expect(page.locator(`.workspace-shell a[href="/en/owner/${merchant.slug}"]`).first())
     .toBeAttached({ timeout: 30_000 });
   await expect(page).toHaveURL(new RegExp(`/en/owner/${merchant.slug}`));

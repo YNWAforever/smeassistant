@@ -1,8 +1,7 @@
 /**
  * Browser-only helpers for the delivery card (CLAUDE.md Phase 4 item 3):
- * export = download a text file, copy = clipboard. Both are called only
- * after POST /api/versions/[id]/export has recorded the delivery, so these
- * never decide whether a delivery counts.
+ * The server owns delivery eligibility and accounting. Clipboard permission
+ * can be requested immediately, but content waits for the server receipt.
  */
 export function downloadText(filename: string, content: string, type = "text/plain;charset=utf-8"): void {
   const blob = new Blob([content], { type });
@@ -14,7 +13,29 @@ export function downloadText(filename: string, content: string, type = "text/pla
   URL.revokeObjectURL(url);
 }
 
-/** Resolves false instead of throwing when the clipboard is unavailable (insecure context, permission denied, old browser). */
+/**
+ * Call synchronously inside the click handler. WebKit can drop permission
+ * across an await. A promise-backed item keeps the gesture while the server
+ * validates the exact version. Refusals reject the item, never write blank text.
+ */
+export function beginClipboardWrite(authorized: Promise<string | null>): Promise<boolean> | undefined {
+  try {
+    if (typeof navigator === "undefined" || !navigator.clipboard?.write || typeof ClipboardItem === "undefined") return;
+    const data = authorized.then(text => {
+      if (text === null) throw new Error("copy_cancelled");
+      return new Blob([text], { type: "text/plain" });
+    });
+    // Some browsers reject the write without consuming the item promise.
+    void data.catch(() => {});
+    const item = new ClipboardItem({ "text/plain": data });
+    return navigator.clipboard.write([item]).then(() => true, () => false);
+  } catch {
+    // Older engines can expose ClipboardItem but reject promised values.
+    return;
+  }
+}
+
+/** Compatibility path, called only after a successful export response. */
 export async function copyToClipboard(text: string): Promise<boolean> {
   try {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
@@ -24,19 +45,34 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   } catch {
     // fall through to the legacy path
   }
+  if (typeof document === "undefined") return false;
+  const previous = document.activeElement;
+  const textarea = document.createElement("textarea");
+  let supplied = false;
+  function onCopy(event: ClipboardEvent) {
+    if (!event.clipboardData) return;
+    event.clipboardData.setData("text/plain", text);
+    event.preventDefault();
+    supplied = true;
+  }
   try {
-    if (typeof document === "undefined") return false;
-    const textarea = document.createElement("textarea");
+    // Keep the selection inside the review's focus trap.
+    const dialog = previous?.closest('[role="dialog"]') ??
+      document.querySelector('[role="dialog"][aria-modal="true"]:not([inert])');
     textarea.value = text;
-    textarea.setAttribute("readonly", "");
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    document.body.appendChild(textarea);
+    textarea.readOnly = true;
+    textarea.tabIndex = -1;
+    textarea.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+    (dialog ?? document.body).appendChild(textarea);
+    textarea.focus({ preventScroll: true });
     textarea.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(textarea);
-    return ok;
+    textarea.addEventListener("copy", onCopy);
+    return document.execCommand("copy") && supplied;
   } catch {
     return false;
+  } finally {
+    textarea.removeEventListener("copy", onCopy);
+    textarea.remove();
+    if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
   }
 }

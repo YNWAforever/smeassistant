@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { ArrowRight, BadgeCheck, Check, CircleAlert, Globe2, ScanSearch, ShieldCheck, TriangleAlert, UserCheck } from "lucide-react"
 
 import { AuthFrame } from "@/components/auth/auth-frame"
@@ -17,6 +17,10 @@ import { Textarea } from "@/components/ui/textarea"
 import { InlineExplainer } from "@/components/visual/inline-explainer"
 import { copy, type PrototypeLocale } from "@/lib/copy"
 import { fill } from "@/lib/copy-ui"
+
+const subscribeHydration = () => () => {}
+const hydratedClient = () => true
+const hydratedServer = () => false
 
 /** What the server page read from `audit_jobs` for the `claim` slug — public evidence only. */
 export type ClaimEvidence = {
@@ -141,6 +145,7 @@ export function OnboardingPage(props: OnboardingProps) {
 
 function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUnavailable = false, oauthEnabled, contacts = [], evidence, ownsWorkspace, gbpConnected, accessRequest, lookupFailed = false }: OnboardingProps) {
   const router = useRouter()
+  const hydrated = useSyncExternalStore(subscribeHydration, hydratedClient, hydratedServer)
   const t = copy[locale].onboarding
   const { market, timezone } = marketOf(evidence?.region ?? null)
   const marketName = t.markets[market]
@@ -186,7 +191,7 @@ function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUn
   const ref = evidence?.shareSlug ?? claim ?? ""
 
   async function completeWorkspace() {
-    if (!evidence || !ownsWorkspace || !canContinue || step !== 2 || pending.current) return
+    if (!hydrated || !evidence || !ownsWorkspace || !canContinue || step !== 2 || pending.current) return
     const controller = new AbortController()
     pending.current = controller
     let completed = false
@@ -391,11 +396,11 @@ function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUn
             ? <ErrorState locale={locale} body={t.errors.lookup} onRetry={() => router.refresh()} />
             : savedUnavailable ? readFailure : step === 1 ? <>{claimEvidence}{evidence && ownership}</> : basics}
           {evidence && ownsWorkspace && !savedUnavailable && !lookupFailed && <div className="flow-card-footer">
-            {step === 2 && <Button type="button" variant="outline" onClick={() => setStep(1)} disabled={submitState.kind === "saving"}>{t.basics.back}</Button>}
+            {step === 2 && <Button type="button" variant="outline" onClick={() => setStep(1)} disabled={!hydrated || submitState.kind === "saving"}>{t.basics.back}</Button>}
             {/* Keep step navigation separate from the submitter during a click. */}
             {step === 1
-              ? <Button key="continue" type="button" onClick={() => setStep(2)}>{t.basics.continue}<ArrowRight /></Button>
-              : <Button key="finish" form="onboarding-basics" type="submit" disabled={!canContinue || submitState.kind === "saving"}>{submitState.kind === "saving" ? t.basics.saving : t.basics.finish}<ArrowRight /></Button>}
+              ? <Button key="continue" type="button" disabled={!hydrated} onClick={() => setStep(2)}>{t.basics.continue}<ArrowRight /></Button>
+              : <Button key="finish" form="onboarding-basics" type="submit" disabled={!hydrated || !canContinue || submitState.kind === "saving"}>{submitState.kind === "saving" ? t.basics.saving : t.basics.finish}<ArrowRight /></Button>}
           </div>}
         </section>
       </main>

@@ -17,6 +17,7 @@ import {
   rateLimitedResponse,
   type RateLimitScope,
 } from "@/lib/security/rate-limit";
+import { matchesExpectedActor } from "@/lib/workspace/expected-actor";
 import { ipHashFor } from "@/lib/workspace/audit";
 import {
   loadActionScope,
@@ -88,6 +89,9 @@ async function authorizeScope<Scope extends ActionScope>(
   if (!auth) return { ok: false, response: json({ error: "unavailable" }, 503) };
   if (!auth.ok)
     return { ok: false, response: json({ error: auth.code }, auth.status) };
+  if (!matchesExpectedActor(req, auth.user.id, scope.campaign)) {
+    return { ok: false, response: json({ error: "actor_changed" }, 403) };
+  }
   const repository = artifactRepository();
   try {
     await resolveActionRunContext(

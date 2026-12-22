@@ -1,6 +1,26 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { nextCampaignWorkspace } from "./campaign-cohort";
+import { studioCampaignEnabled } from "../../lib/studio/flag";
 import { assertLocalOrigin, isolatedEnv } from "./safety";
 describe("acceptance isolation", () => {
+  it("allows only fixture-generated campaign workspaces when Studio is enabled", () => {
+    const app = "http://127.0.0.1:3000";
+    const input = { app, api: app, llm: app, identitySecret: "local", databaseUrl: "local" };
+    const other = "68299c24-2be1-4127-bca0-f0c9102c3598";
+    try {
+      vi.stubEnv("CONVERSATION_STUDIO_ENABLED", "true");
+      vi.stubEnv("STUDIO_CAMPAIGN_WORKSPACE_IDS", other);
+      const env = isolatedEnv(input);
+      const id = nextCampaignWorkspace();
+      expect(studioCampaignEnabled(id, env)).toBe(true);
+      expect(studioCampaignEnabled(other, env)).toBe(false);
+      expect(nextCampaignWorkspace()).not.toBe(id);
+      vi.stubEnv("CONVERSATION_STUDIO_ENABLED", "false");
+      expect(studioCampaignEnabled(id, isolatedEnv(input))).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it.each(["https://remote.example.test", "http://localhost.example:3000", "http://127.0.0.1", "http://user:secret@127.0.0.1:3000", "http://127.0.0.1:3000/path", "http://127.0.0.1:3000?key=secret"]) ("rejects unsafe target %s", (url) => expect(() => assertLocalOrigin(url)).toThrow());
   it("accepts only explicit loopback origins", () => expect(assertLocalOrigin("http://127.0.0.1:1234")).toBe("http://127.0.0.1:1234"));
   it("accepts the Next local redirect hostname", () => expect(assertLocalOrigin("http://localhost:1234")).toBe("http://localhost:1234"));

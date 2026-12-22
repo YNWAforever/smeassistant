@@ -167,7 +167,7 @@ Audit events go through `recordNeonEvent` (`lib/workspace/audit.ts`), are append
 
 `last_used_at` on the connection is updated at most once per minute.
 
-## 8. Data (Neon migration `0025_mcp_server.sql`)
+## 8. Data (Neon migration `0028_mcp_server.sql`)
 
 Additive only. It follows the repo's migration rules: re-runnable, ownership and grants as in earlier migrations, and an explicit `on delete` on every foreign key. It is verified with `db:verify` and applied by hand later. Nothing is applied by this project's build steps.
 

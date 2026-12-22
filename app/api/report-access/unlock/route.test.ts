@@ -1,3 +1,4 @@
+import { LEGAL_POLICY_VERSION } from "@/lib/legal/policy";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -27,7 +28,7 @@ vi.mock("@/lib/analytics/record-event", () => ({
 import { POST as unlockPost } from "./route";
 import { POST as legacyPost } from "../../unlock/route";
 
-function request(body: Record<string, unknown>) {
+function request(body: unknown) {
   return new Request("https://smescanner.test/api/report-access/unlock", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -42,7 +43,7 @@ const validBody = {
   preferred_contact_channel: "whatsapp",
   contact_identifier: "+852 9123 4567",
   locale: "en",
-  report_delivery: true,
+  report_delivery: true, consent_policy_version: LEGAL_POLICY_VERSION,
   idempotency_key: "A".repeat(43),
 };
 
@@ -71,6 +72,42 @@ describe("POST /api/report-access/unlock", () => {
     });
   });
 
+  it.each([null, [], "string", 1, true].map(body => ({ body })))("rejects non-object JSON before any limiter or repository work: $body", async ({ body }) => {
+    expect((await unlockPost(request(body))).status).toBe(400);
+    expect(mocks.enforceCompositeIdentifierRateLimit).not.toHaveBeenCalled();
+    expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, null, "", "  ", 42, true, []].map(version => ({ version })))("requires a displayed policy version: $version", async ({ version }) => {
+    const response = await unlockPost(request({ ...validBody, consent_policy_version: version }));
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "consent_policy_version_required" });
+    expect(mocks.enforceCompositeIdentifierRateLimit).not.toHaveBeenCalled();
+    expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it("rejects a stale consent before creating a lead, grant or cookie", async () => {
+    const response = await unlockPost(request({ ...validBody, consent_policy_version: "superseded" }));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "consent_policy_stale" });
+    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(mocks.enforceCompositeIdentifierRateLimit).not.toHaveBeenCalled();
+    expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it("compares the displayed override and stamps the server-resolved version", async () => {
+    vi.stubEnv("REPORT_CONSENT_POLICY_VERSION", "published-fixture");
+    try {
+      expect((await unlockPost(request(validBody))).status).toBe(409);
+      const response = await unlockPost(request({ ...validBody, consent_policy_version: "published-fixture", scan_discussion: false, marketing: true }));
+      expect(response.status).toBe(200);
+      expect(mocks.rpc).toHaveBeenCalledWith(expect.objectContaining({ policyVersion: "published-fixture", reportDeliveryConsent: true, scanDiscussionConsent: false, marketingConsent: true }));
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("never calls an outbound webhook, even when the legacy n8n URL is configured", async () => {
     // n8n/05_lead_routing.json was retired: it destructured {leadScore, routing,
     // whatsapp, businessName, overallScore, industry} while this route sent
@@ -92,7 +129,7 @@ describe("POST /api/report-access/unlock", () => {
     }
   });
   it("rejects incomplete input before querying the database", async () => {
-    const response = await unlockPost(request({ slug: "report-1234" }));
+    const response = await unlockPost(request({ slug: "report-1234", consent_policy_version: LEGAL_POLICY_VERSION }));
 
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: "market must be hk or tw" });

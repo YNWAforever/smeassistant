@@ -1,42 +1,8 @@
 import { ActionDetailClient } from "@/components/workspace/action-detail-client"
 import { ActionProgress } from "@/components/workspace/action-progress"
-import type { PrototypeLocale } from "@/lib/copy"
-import type { WorkspaceRole } from "@/lib/workspace/authorize-workspace"
-import type { OfferCardData } from "@/components/workspace/action-detail-client"
-import type { ActionDetail, AuditEventRow } from "@/lib/workspace/queries-pages"
-import type { InstagramPublishPanel, PublishPanel } from "@/lib/publishing/page-state"
-import type { OwnerCheckContext } from "@/lib/workspace/owner-review-check"
+import type { ActionDetailClientProps } from "@/components/workspace/action-detail/types"
 
-export interface ActionDetailViewProps {
-  locale: PrototypeLocale
-  workspaceSlug: string
-  workspaceId: string
-  timezone: string
-  role: WorkspaceRole
-  inScope: boolean
-  location: string
-  detail: ActionDetail
-  auditRows: AuditEventRow[]
-  locations: Array<{ slug: string; name: string }>
-  approvedAssets: Array<{ id: string; filename: string }>
-  offer?: OfferCardData | null
-  latestVersionOfferRevision?: number | null
-  offersEnabled?: boolean
-  initialVersionId?: string | null
-  /** P4.6: the Google publish card's data; null hides it (any other template, or a failed read). */
-  publishPanel?: PublishPanel | null
-  /** P20.2c: the Instagram publish card's data; null hides it (any other template, or a failed read). */
-  instagramPublishPanel?: InstagramPublishPanel | null
-  ownerCheck?: OwnerCheckContext
-  ownerCheckIdentity?: string
-  embedded?: boolean
-  /** Arrived from a saved Studio draft. */
-  studioHandoff?: boolean
-  /** Return context validated by the server against current conversation access and location. */
-  studioReturn?: { conversationId: string; locationSlug: string } | null
-  /** When set, the header links to the Studio focused on this action. */
-  studioHref?: string | null
-}
+export type ActionDetailViewProps = ActionDetailClientProps
 
 /**
  * Server wrapper for the action detail page. The page has already authorised

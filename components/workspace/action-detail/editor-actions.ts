@@ -3,7 +3,7 @@ import { copyFollowUpCopy } from "@/lib/workspace/copy-follow-up"
 import { toast } from "sonner"
 
 import type { DemoAssistantRunResponse } from "@/lib/pocket-assistant/contracts"
-import { copyToClipboard, downloadText } from "@/lib/download"
+import { beginClipboardWrite, copyToClipboard, downloadText } from "@/lib/download"
 import { approveVersion, decideVersion, exportVersion, markApplied as markAppliedRequest, retractApplied as retractAppliedRequest, runAction, saveAssistantVersion, saveBrandFacts, saveVersion, updateAction, type ClientResult } from "@/lib/workspace/client"
 import { t } from "@/lib/i18n"
 import { fill } from "@/lib/copy-ui"
@@ -12,6 +12,7 @@ import { runErrorLabel } from "@/lib/assistant/draft-failure"
 import { isOfferStaleCode } from "@/lib/workspace/offer-format"
 import { buildExportText } from "@/lib/workspace/format"
 import { ownerInputPatch } from "@/components/workspace/action-detail/helpers"
+import { campaignReviewCopy } from "./campaign-copy"
 import type { EditorState } from "@/components/workspace/action-detail/use-action-editor"
 
 /**
@@ -21,16 +22,26 @@ import type { EditorState } from "@/components/workspace/action-detail/use-actio
  */
 export function createEditorActions(state: EditorState) {
   const {
-    ac, action, altText, answersNotInProfile, applied, canApprove, savedAnswers, setInputValues, workspaceId, canApproveCurrent, canDeliver, canEdit, canGenerate, checklistSteps, comment,
+    ac, action, actor, altText, answersNotInProfile, applied, canApprove, savedAnswers, setInputValues, workspaceId, canApproveCurrent, canDeliver, canEdit, canGenerate, checklistSteps, comment,
     conflict, content, dirty, inputValues, locale, mutationPending, neededKeys, needsRunReconciliation, offersCopy,
     reviewEvidence, router, saveBeforeGenerationMessage, scanInputCopy, selectedReviews, selectedVersion,
     setAllowanceBlocked, setAltText, setBusy, setComment, setComparing, setConflict, setContent, setFactsNeeded,
     setLastRunError, setNeedsRunReconciliation, setOfferRefusal, setPendingSelect, setSaveFailed, setSelectedReviews,
-    setVersionId, versionId, versionName, versions
+    setVersionId, versionId, versionName, versions, campaignReview, reviewActions
   } = state
 
   /** Shows why a request failed and returns the owner-facing text, or null when nothing needs keeping on the page. */
   function failureToast<T>(result: Extract<ClientResult<T>, { ok: false }>): string | null {
+    if (campaignReview && [401, 403, 404].includes(result.status)) {
+      reviewActions?.onRevoked?.()
+      router.refresh()
+      return null
+    }
+    if (result.status === 409 && result.error === "offer_conflict") {
+      if (campaignReview) state.setOfferConflict(true)
+      else toast.error(campaignReviewCopy[locale].conflict)
+      return null
+    }
     // P3.5a: named before the generic 429, which means "too many requests".
     const budgetRefusal = aiBudgetRefusal(locale, result.status, result.error)
     // P4.1: approve/export refuse a draft whose offer changed, ended or was archived. Plain copy, never the code.
@@ -66,7 +77,7 @@ export function createEditorActions(state: EditorState) {
     mutationPending.current = true
     setBusy("run")
     setLastRunError(null)
-    const result = await runAction(action.id, extraInputs ? { inputs: extraInputs } : {})
+    const result = await runAction(action.id, extraInputs ? { inputs: extraInputs } : {}, ...actor)
     mutationPending.current = false
     setBusy(null)
     if (!result.ok) {
@@ -140,7 +151,7 @@ export function createEditorActions(state: EditorState) {
       return
     }
     setBusy("inputs")
-    const patched = await updateAction(action.id, { provided_inputs: provided })
+    const patched = await updateAction(action.id, { provided_inputs: provided }, ...actor)
     setBusy(null)
     if (!patched.ok) return failureToast(patched)
     // A checklist template has no agent to hand these to. Calling generate()
@@ -169,30 +180,34 @@ export function createEditorActions(state: EditorState) {
    * rejects it with 409 version_not_applicable.
    */
   async function markApplied() {
-    if (!canEdit || applied) return
+    if (!state.canMarkApplied || mutationPending.current) return
+    mutationPending.current = true
     setBusy("applied")
-    // `versions` is ordered newest-first (v.version_no DESC), so the first
-    // approved entry is the latest approved version -- not necessarily
-    // action.latestVersion, which is whatever version is newest overall and
-    // may be a later unapproved draft. Asserting about that draft would send
-    // a version nobody approved, which the route already refuses (409
-    // version_not_applicable); this picks the one that is actually eligible.
-    const latestApproved = versions.find((v) => v.approval_state === "approved")?.id ?? null
-    const result = await markAppliedRequest(action.id, latestApproved ? { output_version_id: latestApproved } : {})
+    const { assertionVersionId } = state
+    const result = await markAppliedRequest(action.id, assertionVersionId ? { output_version_id: assertionVersionId } : {}, ...actor)
+    mutationPending.current = false
     setBusy(null)
-    if (!result.ok) return failureToast(result)
+    if (!result.ok) {
+      if (selectedVersion?.campaign && [401, 403, 404, 409].includes(result.status)) router.refresh()
+      return failureToast(result)
+    }
     toast.success(t(locale, "applied.markedToast"))
     router.refresh()
   }
 
   async function retractApplied() {
-    if (!canEdit || !applied) return
+    if (!canEdit || !applied || mutationPending.current) return
+    mutationPending.current = true
     setBusy("applied")
-    const result = await retractAppliedRequest(action.id)
-    setBusy(null)
-    if (!result.ok) return failureToast(result)
-    toast.success(t(locale, "applied.retractedToast"))
-    router.refresh()
+    try {
+      const result = await retractAppliedRequest(action.id, ...actor)
+      if (!result.ok) return failureToast(result)
+      toast.success(t(locale, "applied.retractedToast"))
+      router.refresh()
+    } finally {
+      mutationPending.current = false
+      setBusy(null)
+    }
   }
 
   /**
@@ -217,7 +232,7 @@ export function createEditorActions(state: EditorState) {
     const previous = selectedReviews
     setSelectedReviews(next)
     setBusy("inputs")
-    const patched = await updateAction(action.id, { provided_inputs: { selected_reviews: next } })
+    const patched = await updateAction(action.id, { provided_inputs: { selected_reviews: next } }, ...actor)
     setBusy(null)
     if (!patched.ok) { setSelectedReviews(previous); return failureToast(patched) }
   }
@@ -228,7 +243,7 @@ export function createEditorActions(state: EditorState) {
     const value = (inputValues.reviews_without_response ?? "").trim()
     if (!value) return
     setBusy("inputs")
-    const patched = await updateAction(action.id, { provided_inputs: { reviews_without_response: value } })
+    const patched = await updateAction(action.id, { provided_inputs: { reviews_without_response: value } }, ...actor)
     setBusy(null)
     if (!patched.ok) return failureToast(patched)
     toast.message(ac.toasts.ownerReviewRecorded)
@@ -237,13 +252,18 @@ export function createEditorActions(state: EditorState) {
 
   async function saveDraft() {
     if (!canEdit || mutationPending.current) return
+    if (campaignReview && (!selectedVersion || !state.isLatest || state.offerStale)) return
     if (conflict) { toast.error(ac.toasts.conflict); return }
     if (!dirty) { toast.message(ac.toasts.nothingToSave); return }
     if (!content.trim()) { toast.error(ac.toasts.emptyVersion); return }
     mutationPending.current = true
     setBusy("save")
     setSaveFailed(false)
-    const result = await saveVersion(action.id, { body: content, alt_text: altText || undefined, base_version_id: selectedVersion?.id ?? null })
+    const result = await saveVersion(action.id, {
+      body: content, base_version_id: selectedVersion?.id ?? null,
+      ...(!campaignReview && { alt_text: altText || undefined }),
+    }, ...actor)
+    if (campaignReview && !state.reviewActive.current) return
     mutationPending.current = false
     setBusy(null)
     if (!result.ok) {
@@ -253,7 +273,8 @@ export function createEditorActions(state: EditorState) {
     }
     setPendingSelect(result.data.versionId)
     toast.success(fill(ac.toasts.savedAs, { n: result.data.versionNo }))
-    router.refresh()
+    if (campaignReview && reviewActions) reviewActions.onSaved(result.data.versionId)
+    else router.refresh()
   }
 
   /**
@@ -274,7 +295,7 @@ export function createEditorActions(state: EditorState) {
     mutationPending.current = true
     setBusy("save")
     setSaveFailed(false)
-    const result = await saveAssistantVersion(action.id, { assistant_run_id: run.draftRunId, base_version_id: selectedVersion?.id ?? null })
+    const result = await saveAssistantVersion(action.id, { assistant_run_id: run.draftRunId, base_version_id: selectedVersion?.id ?? null }, ...actor)
     mutationPending.current = false
     setBusy(null)
     if (!result.ok) {
@@ -312,11 +333,15 @@ export function createEditorActions(state: EditorState) {
     if (!canApproveCurrent || !selectedVersion) { toast.error(ac.toasts.saveBeforeApprove); return }
     mutationPending.current = true
     setBusy("approve")
-    const result = await approveVersion(selectedVersion.id, comment.trim() || undefined)
+    const result = await approveVersion(selectedVersion.id, comment.trim() || undefined, ...actor)
+    if (campaignReview && !state.reviewActive.current) return
     mutationPending.current = false
     setBusy(null)
     if (!result.ok) {
-      if (result.error === "version_closed") toast.error(ac.toasts.versionClosed)
+      if (result.error === "version_closed") {
+        toast.error(ac.toasts.versionClosed)
+        if (campaignReview) { setConflict(true); router.refresh() }
+      }
       else failureToast(result)
       return
     }
@@ -328,7 +353,7 @@ export function createEditorActions(state: EditorState) {
   async function setDecision(decision: "changes_requested" | "rejected") {
     if (!canApprove || dirty || !selectedVersion) return
     setBusy("decide")
-    const result = await decideVersion(selectedVersion.id, decision, comment.trim() || undefined)
+    const result = await decideVersion(selectedVersion.id, decision, comment.trim() || undefined, ...actor)
     setBusy(null)
     if (!result.ok) return failureToast(result)
     toast.message(decision === "changes_requested" ? ac.toasts.changesRequested : ac.toasts.rejected)
@@ -341,39 +366,106 @@ export function createEditorActions(state: EditorState) {
     if (!canDeliver || !selectedVersion) { toast.error(ac.toasts.onlyApproved); return }
     mutationPending.current = true
     setBusy(mode)
-    const result = await exportVersion(selectedVersion.id, mode)
-    mutationPending.current = false
-    setBusy(null)
+    if (campaignReview) state.setCampaignReceipt(null)
+    try {
+      await deliverVersion(mode, selectedVersion)
+    } finally {
+      mutationPending.current = false
+      setBusy(null)
+    }
+  }
+
+  async function deliverVersion(mode: "export" | "copy", selectedVersion: NonNullable<EditorState["selectedVersion"]>) {
+    const receiptRequest = exportVersion(selectedVersion.id, mode, ...actor).catch(() =>
+      ({ ok: false, error: "invalid_receipt", status: 0 } as const))
+    const active = () => !campaignReview || state.reviewActive.current
+    // Start on the click stack. Never hand the clipboard a stale or refused draft.
+    const pendingCopy = mode === "copy" ? beginClipboardWrite(
+      receiptRequest.then(receipt => receipt.ok && active() ? selectedVersion.body : null)
+    ) : undefined
+    const result = await receiptRequest
+    const copyApproved = async () => {
+      if (pendingCopy && await pendingCopy) return true
+      return result.ok && active() && copyToClipboard(selectedVersion.body)
+    }
+    // Access or the selected review may have changed during the server read.
+    if (campaignReview && !state.reviewActive.current) return
+    if (!result.ok && (result.error === "invalid_receipt" || result.error === "network")) {
+      const message = campaignReviewCopy[locale].receiptUnknown
+      if (campaignReview) state.setCampaignReceipt(message)
+      else toast.error(message)
+      return
+    }
+    // Full tasks retain their Markdown export. Studio sheets download plain text.
+    const download = () => {
+      const name = `${action.templateKey}-v${selectedVersion.version_no}`
+      if (campaignReview) return downloadText(`${name}.txt`, selectedVersion.body)
+      // Preserve implementation instructions and acceptance criteria for legacy tasks.
+      const text = buildExportText({
+        body: selectedVersion.body, altText: selectedVersion.alt_text, templateKey: action.templateKey,
+        acceptanceCriteria: selectedVersion.acceptanceCriteria, locale,
+      })
+      downloadText(`${name}.md`, text, "text/markdown;charset=utf-8")
+    }
+    if (result.ok && (campaignReview || selectedVersion.campaign === "pilot")) {
+      // The server receipt is authoritative even if the device refuses access.
+      // Keep both controls locked through the device operation and reminder.
+      const t = campaignReviewCopy[locale]
+      const { counted, usage } = result.data
+      const total = usage.allowance === null ? usage.approved_deliveries : `${usage.approved_deliveries} / ${usage.allowance}`
+      const receipt = `${counted ? t.counted : t.repeat} ${t.usage} ${total}`
+      let initiated = false
+      try {
+        if (mode === "copy") initiated = await copyApproved()
+        else {
+          download()
+          initiated = true
+        }
+      } catch {
+        // A browser can reject the blob or the synthetic download click.
+      }
+      if (campaignReview && !state.reviewActive.current) return
+      const outcome = initiated ? (mode === "copy" ? t.copied : t.started) : (mode === "copy" ? t.copyFailed : t.downloadFailed)
+      const message = `${outcome} ${receipt}`
+      if (campaignReview) state.setCampaignReceipt(message)
+      else if (initiated) toast.success(message)
+      else toast.error(message)
+      if (initiated) {
+        const reminder = await recordCopyFollowUp(action.id, { versionId: selectedVersion.id, decision: "pending", mode, locale }, ...actor)
+        if (campaignReview && !state.reviewActive.current) return
+        // A prior posting report permanently retires this version's automatic reminder, even after withdrawal.
+        const retired = !reminder.ok && reminder.status === 409 && reminder.error === "follow_up_changed"
+        if (!reminder.ok && !retired) {
+          if (!campaignReview) toast.message(t.reminderFailed)
+          else if ([401, 403, 404].includes(reminder.status)) reviewActions?.onRevoked?.()
+          else state.setCampaignReceipt(`${message} · ${t.reminderFailed}`)
+        }
+      }
+      setAllowanceBlocked(null)
+      router.refresh()
+      return
+    }
     if (!result.ok) {
       if (result.error === "allowance_exceeded") { setAllowanceBlocked({ approvedDeliveries: null, allowance: null }); return }
-      if (result.error === "not_approved") toast.error(ac.toasts.notApproved)
+      if (result.error === "not_approved") {
+        toast.error(ac.toasts.notApproved)
+        if (campaignReview) { setConflict(true); router.refresh() }
+      }
       else failureToast(result)
       return
     }
     setAllowanceBlocked(null)
-    // P2.2/item 13: the FAQ and website-basics exports must carry implementation
-    // instructions and an explicit "not applied" statement -- exporting a draft
-    // is not a claim the website changed. buildExportText appends them (from
-    // the agent's own acceptance_criteria, already persisted, never read back
-    // before this) only for the two templates that need them.
     if (mode === "export") {
-      const text = buildExportText({
-        body: selectedVersion.body,
-        altText: selectedVersion.alt_text,
-        templateKey: action.templateKey,
-        acceptanceCriteria: selectedVersion.acceptanceCriteria,
-        locale,
-      })
-      downloadText(`${action.templateKey}-v${selectedVersion.version_no}.md`, text, "text/markdown;charset=utf-8")
+      download()
     } else {
-      const copied = await copyToClipboard(selectedVersion.body)
+      const copied = await copyApproved()
       if (!copied) {
         toast.error(ac.toasts.clipboard)
         // The delivery is recorded either way. A first copy still says usage went
         // up; a repeat must not then claim "Approved text copied" over the error.
         router.refresh(); return
       }
-      const followUp = await recordCopyFollowUp(action.id, { versionId: selectedVersion.id, decision: "pending", locale })
+      const followUp = await recordCopyFollowUp(action.id, { versionId: selectedVersion.id, decision: "pending", locale }, ...actor)
       if (!followUp.ok) toast.message(copyFollowUpCopy[locale].unavailable)
     }
     toast.success(result.data.counted ? ac.toasts.counted : (mode === "copy" ? ac.toasts.copiedAgain : ac.toasts.exportedAgain))

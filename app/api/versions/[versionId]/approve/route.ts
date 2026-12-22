@@ -11,6 +11,7 @@ import {
   homeHrefWithRepository,
 } from "@/lib/workspace/notify";
 import { approveVersion, VersionError } from "@/lib/workspace/versions";
+import { checkCampaignApproval } from "@/lib/workspace/campaign-approval";
 
 /**
  * POST /api/versions/[versionId]/approve { comment? } → 200 { state:'approved',
@@ -32,6 +33,10 @@ export async function POST(
 
   const comment = optionalComment(await readJson(req));
   try {
+    if (auth.scope.campaign) {
+      const refusal = await checkCampaignApproval({ ...auth.scope, actorId: auth.user.id });
+      if (refusal) return json({ error: refusal }, refusal === "version_not_found" ? 404 : 409);
+    }
     const result = await approveVersion(auth.repository, {
       versionId,
       actorId: auth.user.id,

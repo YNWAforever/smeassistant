@@ -1,4 +1,4 @@
-// Kinnso MCP server state (neon/migrations/0025_mcp_server.sql, 0026_mcp_connection_replaced.sql).
+// Kinnso MCP server state (neon/migrations/0028_mcp_server.sql, 0029_mcp_connection_replaced.sql).
 // The migration is authoritative for defaults, checks, grants and RLS; this
 // schema mirrors its columns, constraints, indexes and policy so db:types and
 // the missing-columns report stay byte-consistent with the SQL.

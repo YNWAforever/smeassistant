@@ -11,24 +11,32 @@ import {
 import { INSTAGRAM_INSIGHTS_SCOPES, withInstagramAccessToken, InstagramConnectionError } from "@/lib/publishing/instagram-connection";
 import {
   instagramInsightsRepository,
+  isInstagramInsightsConnectionChanged,
   type InstagramInsightInsert,
   type InstagramInsightScope,
 } from "@/lib/repositories/instagram-insights";
 
 /**
- * The on-demand Instagram insights pull (Phase 20 P20.3).
+ * The on-demand Instagram insights pull (Phase 20 P20.3; audit findings 6/7).
  *
  * Reads the connected account's last 7 days of daily account metrics and the
- * newest five media items' lifetime metrics, then stores one row per metric
- * per window/media. A metric Meta did not return (or refused) becomes a row
- * with `value: null` and an explicit reason, never a zero. The connection is
- * read and refreshed through the same sealed-token helper as publishing, with
- * the insights scope pair (`instagram_basic` + `instagram_manage_insights`).
+ * newest five media items' lifetime metrics, then stores one row per metric per
+ * window/media. A metric Meta did not return (or refused) becomes a row with
+ * `value: null` and an explicit reason, never a zero.
  *
- * Failure contract: a missing/expired connection is `ok: false` and writes
- * nothing; every other Graph refusal is recorded as unavailable rows so the
- * page can show why. An `unauthorized` from the token helper is rethrown so it
- * can refresh once and expire the row, exactly like publishing.
+ * Window semantics (0026): Meta's daily account points carry an `end_time` and
+ * describe the 24 hours ending at it, so a dated row stores
+ * `[end_time - 24h, end_time]`. Lifetime media values describe the item since
+ * publication and have no clock window: both ends stay NULL. A daily point
+ * without a usable `end_time` cannot be attributed to a window and is stored
+ * unavailable (`provider_error`) rather than guessed.
+ *
+ * Atomicity: the whole pull is one transaction in the repository. A late
+ * failure writes no observations at all. The generation the pull started under
+ * must still be the workspace's active Instagram connection when the batch
+ * commits; otherwise the repository refuses it and this function returns
+ * `connection_changed` (a reconnect happened), so a stale account's numbers can
+ * never appear under the replacement connection.
  */
 export const INSTAGRAM_ACCOUNT_METRICS = ["impressions", "reach", "profile_views"] as const;
 export const INSTAGRAM_MEDIA_METRICS = ["impressions", "reach", "likes", "comments", "shares", "saved"] as const;
@@ -36,6 +44,8 @@ export const INSTAGRAM_INSIGHT_WINDOW_DAYS = 7;
 export const INSTAGRAM_INSIGHTS_RECENT_MEDIA = 5;
 /** Retention chosen in the plan (§9 decision 6): observations older than a year are removed on the next pull. */
 export const INSTAGRAM_INSIGHTS_RETENTION_DAYS = 365;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type InstagramInsightsUnavailableReason = "missing_permission" | "not_supported" | "provider_error" | "no_data";
 
@@ -50,7 +60,7 @@ export type PullInstagramInsightsResult =
       /** Why the media list itself could not be read, when it could not. */
       mediaUnavailable: InstagramInsightsUnavailableReason | null;
     }
-  | { ok: false; reason: "connection_missing" | "connection_expired" };
+  | { ok: false; reason: "connection_missing" | "connection_expired" | "connection_changed" };
 
 type GraphDeps = {
   getAccountInsights?: typeof getAccountInsights;
@@ -78,12 +88,14 @@ function unavailableReason(error: unknown): InstagramInsightsUnavailableReason {
 }
 
 const unavailableRow = (
+  connectionId: string,
   accountRef: string,
   scope: InstagramInsightScope,
   mediaRef: string | null,
   metric: string,
   reason: InstagramInsightsUnavailableReason,
 ): InstagramInsightInsert => ({
+  connectionId,
   accountRef,
   scope,
   mediaRef,
@@ -94,19 +106,61 @@ const unavailableRow = (
   unavailableReason: reason,
 });
 
-/** One row per returned point; a null point value is stored as unavailable `no_data`. */
-function pointRows(accountRef: string, scope: InstagramInsightScope, mediaRef: string | null, metric: string, points: InstagramInsightPoint[]): InstagramInsightInsert[] {
-  if (points.length === 0) return [unavailableRow(accountRef, scope, mediaRef, metric, "no_data")];
-  return points.map((point) => ({
-    accountRef,
-    scope,
-    mediaRef,
-    metric,
-    periodStart: null,
-    periodEnd: point.endTime,
-    value: point.value,
-    unavailableReason: point.value === null ? "no_data" : null,
-  }));
+/**
+ * The 24-hour window ending at Meta's reported `end_time`, in canonical UTC
+ * ISO. Null when the provider gave no usable instant: a dated value without a
+ * window is not a fact we can store.
+ */
+function dailyWindow(endTime: string | null): { periodStart: string; periodEnd: string } | null {
+  if (!endTime) return null;
+  const end = Date.parse(endTime);
+  if (!Number.isFinite(end)) return null;
+  return { periodStart: new Date(end - DAY_MS).toISOString(), periodEnd: new Date(end).toISOString() };
+}
+
+/**
+ * One row per returned point. Daily points get their 24-hour window; lifetime
+ * points stay undated (both ends NULL, the migration's "both absent" branch).
+ * A null value is stored as unavailable `no_data`, keeping its window when the
+ * provider supplied one.
+ */
+function pointRows(
+  connectionId: string,
+  accountRef: string,
+  scope: InstagramInsightScope,
+  mediaRef: string | null,
+  metric: string,
+  points: InstagramInsightPoint[],
+  window: "day" | "lifetime",
+): InstagramInsightInsert[] {
+  if (points.length === 0) return [unavailableRow(connectionId, accountRef, scope, mediaRef, metric, "no_data")];
+  const rows: InstagramInsightInsert[] = [];
+  for (const point of points) {
+    let periodStart: string | null = null;
+    let periodEnd: string | null = null;
+    if (window === "day") {
+      const dated = dailyWindow(point.endTime);
+      if (!dated) {
+        // No window means no honest way to show this daily value.
+        rows.push(unavailableRow(connectionId, accountRef, scope, mediaRef, metric, "provider_error"));
+        continue;
+      }
+      periodStart = dated.periodStart;
+      periodEnd = dated.periodEnd;
+    }
+    rows.push({
+      connectionId,
+      accountRef,
+      scope,
+      mediaRef,
+      metric,
+      periodStart,
+      periodEnd,
+      value: point.value,
+      unavailableReason: point.value === null ? "no_data" : null,
+    });
+  }
+  return rows;
 }
 
 export async function pullInstagramInsights(
@@ -125,7 +179,7 @@ export async function pullInstagramInsights(
   try {
     return await withToken(
       input.workspaceId,
-      async (accessToken, account): Promise<PullInstagramInsightsResult> => {
+      async (accessToken, account, generation): Promise<PullInstagramInsightsResult> => {
         const observedAt = new Date(now()).toISOString();
         const rows: InstagramInsightInsert[] = [];
 
@@ -138,12 +192,12 @@ export async function pullInstagramInsights(
             until: Math.floor(now() / 1000),
           });
           for (const metric of INSTAGRAM_ACCOUNT_METRICS) {
-            rows.push(...pointRows(account.id, "account", null, metric, points.filter((point) => point.metric === metric)));
+            rows.push(...pointRows(generation.id, account.id, "account", null, metric, points.filter((point) => point.metric === metric), "day"));
           }
         } catch (error) {
           if (error instanceof InstagramGraphError && error.code === "unauthorized") throw error;
           const reason = unavailableReason(error);
-          for (const metric of INSTAGRAM_ACCOUNT_METRICS) rows.push(unavailableRow(account.id, "account", null, metric, reason));
+          for (const metric of INSTAGRAM_ACCOUNT_METRICS) rows.push(unavailableRow(generation.id, account.id, "account", null, metric, reason));
         }
 
         // Per-media metrics: the newest few items; one row per metric per item.
@@ -161,16 +215,23 @@ export async function pullInstagramInsights(
           try {
             const points = await graph.getMediaInsights(accessToken, item.id, INSTAGRAM_MEDIA_METRICS);
             for (const metric of INSTAGRAM_MEDIA_METRICS) {
-              rows.push(...pointRows(account.id, "media", item.id, metric, points.filter((point) => point.metric === metric)));
+              rows.push(...pointRows(generation.id, account.id, "media", item.id, metric, points.filter((point) => point.metric === metric), "lifetime"));
             }
           } catch (error) {
             if (error instanceof InstagramGraphError && error.code === "unauthorized") throw error;
             const reason = unavailableReason(error);
-            for (const metric of INSTAGRAM_MEDIA_METRICS) rows.push(unavailableRow(account.id, "media", item.id, metric, reason));
+            for (const metric of INSTAGRAM_MEDIA_METRICS) rows.push(unavailableRow(generation.id, account.id, "media", item.id, metric, reason));
           }
         }
 
-        const inserted = await repository.insertMany(input.workspaceId, rows);
+        let inserted: number;
+        try {
+          inserted = await repository.insertMany(input.workspaceId, rows);
+        } catch (error) {
+          if (isInstagramInsightsConnectionChanged(error)) return { ok: false, reason: "connection_changed" };
+          throw error;
+        }
+
         // Retention (P20.4): no scheduler, so each pull prunes this workspace's
         // observations older than the decided 12 months. A failed prune never
         // fails the pull; the stored observations stay readable.

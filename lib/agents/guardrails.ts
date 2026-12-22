@@ -88,7 +88,8 @@ export function compensationPromise(output: AgentOutput): string[] {
 }
 
 export function bodyLength(output: AgentOutput, max: number): string[] {
-  return output.body.length > max ? [`body_over_${max}_chars`] : [];
+  // Match the review counter and Instagram caption limit, including supplementary emoji.
+  return Array.from(output.body).length > max ? [`body_over_${max}_chars`] : [];
 }
 
 const asText = (value: unknown): string => (typeof value === "string" ? value : value == null ? "" : JSON.stringify(value));

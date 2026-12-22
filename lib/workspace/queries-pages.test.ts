@@ -477,6 +477,12 @@ describe("page repository boundaries", () => {
     expect(repository.snapshots).not.toHaveBeenCalled();
   });
 
+  it("loads per-version campaign access with the authenticated task reader", async () => {
+    state.actions = [actionRow({ template_key: "offer-instagram-post", offer_id: "offer" })];
+    await getAction(ctx, "a1");
+    expect(repository.versions).toHaveBeenCalledWith("ws-1", ["a1"], "u1");
+  });
+
   it("keeps actions readable with no optional versions, runs or measurements", async () => {
     const detail = await getAction(ctx, "a1");
     expect(detail?.action.id).toBe("a1");

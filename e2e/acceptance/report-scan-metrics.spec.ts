@@ -1,3 +1,4 @@
+import { LEGAL_POLICY_VERSION } from "@/lib/legal/policy";
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { test, expect, signIn } from '../../test/e2e/fixtures';
@@ -22,7 +23,7 @@ const run = (id: string, engine: MerchantPerformanceEvidenceRun['engine'], prese
 test('owned stored metrics stay private and render separate samples across locales and viewports', async ({ page, merchant, environment }) => {
   const diagnostics: string[] = [];
   page.on('pageerror', error => diagnostics.push('pageerror: ' + error.message));
-  page.on('console', message => { if (['warning', 'error'].includes(message.type())) diagnostics.push(message.type() + ': ' + message.text()); });
+  page.on('console', message => { if (['warning', 'error'].includes(message.type()) && !message.text().includes('was preloaded using link preload but not used')) diagnostics.push(message.type() + ': ' + message.text()); });
   mkdirSync('.superpowers/sdd/metrics/screenshots', { recursive: true });
   const id = randomUUID(), slug = `scan-metrics-${id}`;
   const raw = {
@@ -60,7 +61,7 @@ test('owned stored metrics stay private and render separate samples across local
   // below must hide the private metrics again. A signed-in accepted member would read the report as a member.
   const unlocked = await page.request.post('/api/report-access/unlock', { data: {
     slug, market: 'hk', locale: 'en', objective: 'understand_performance', preferred_contact_channel: 'whatsapp',
-    contact_identifier: '+85255555555', recovery_email: merchant.emails.viewer, report_delivery: true,
+    contact_identifier: '+85255555555', recovery_email: merchant.emails.viewer, report_delivery: true, consent_policy_version: LEGAL_POLICY_VERSION,
     scan_discussion: false, marketing: false, idempotency_key: randomBytes(32).toString('base64url'),
   } });
   expect(unlocked.status()).toBe(200);

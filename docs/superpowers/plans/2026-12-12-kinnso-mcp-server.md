@@ -28,7 +28,7 @@
 - **Facts:** every returned fact has `source`, `observed_at` and `fact_type` (`Observed | Inference | Recommended | Attributed | Estimated | Unknown`).
 - **Never returned:** reviewer names, review text, owner reply text, contact identifiers, emails, evidence images, signed URLs, tokens, or audit actor ids.
 - **Copy:** every user-facing string is in a `lib/copy-*.ts` dictionary in `en`, `zh-HK` (Cantonese register in the workspace; approval is 確認) and `zh-TW`, with parity tests. No inline `isChinese ? … : …`.
-- **Migration:** `neon/migrations/0025_mcp_server.sql`.
+- **Migration:** `neon/migrations/0028_mcp_server.sql`.
   - Additive and re-runnable (`IF NOT EXISTS`). Follows the 0024 pattern: RLS enabled, `REVOKE ALL … FROM PUBLIC`, grants to `sme_app_runtime`, and the `server_application` policy.
   - Every foreign key states `ON DELETE`.
   - Never edit an earlier migration. Verify with `corepack pnpm db:verify`. Nothing is applied remotely.
@@ -58,7 +58,7 @@
 ### Task 1: Flag, migration and repository
 
 **Files:**
-- Create: `lib/mcp/flag.ts`, `neon/migrations/0025_mcp_server.sql`, `lib/db/schema/mcp.ts`, `lib/repositories/mcp.ts`
+- Create: `lib/mcp/flag.ts`, `neon/migrations/0028_mcp_server.sql`, `lib/db/schema/mcp.ts`, `lib/repositories/mcp.ts`
 - Modify: `lib/db/schema/index.ts` (export `./mcp`), `lib/db/database.types.ts` (regenerate with `corepack pnpm db:types`)
 - Test: `lib/mcp/flag.test.ts`, `lib/repositories/mcp.test.ts` (Docker-backed integration style, as for the other repositories)
 
@@ -85,7 +85,7 @@
 
 - [ ] **Step 1:** Write `flag.test.ts`. `mcpServerEnabled({ MCP_SERVER_ENABLED: "true" })` is true. `"TRUE"`, `"1"`, `" true"` and unset are false. Run it and see it fail.
 - [ ] **Step 2:** Implement `lib/mcp/flag.ts` (same shape as `lib/studio/flag.ts`). Run it and see it pass.
-- [ ] **Step 3:** Write `0025_mcp_server.sql` with the four tables from spec §8, plus `mcp_connections.locale text NOT NULL CHECK (locale IN ('en','zh-HK','zh-TW'))`.
+- [ ] **Step 3:** Write `0028_mcp_server.sql` with the four tables from spec §8, plus `mcp_connections.locale text NOT NULL CHECK (locale IN ('en','zh-HK','zh-TW'))`.
   - `mcp_connections.state` has `CHECK IN ('active','ended')`.
   - `ended_reason` has `CHECK IN ('disconnected','membership_lost','refresh_reuse')`.
   - `ended_by` has `CHECK IN ('owner','member','system')`.
@@ -101,7 +101,7 @@
   - `listConnections(ws, null)` returns every member's connections, and `listConnections(ws, userId)` returns only that member's.
   - A deleted workspace cascades its connections.
 - [ ] **Step 6:** Implement `lib/repositories/mcp.ts` with `getPool()` and parameterised SQL, following `lib/repositories/instagram-insights.ts`. Run the tests and see them pass.
-- [ ] **Step 7:** Commit: `feat(mcp): flag, 0025 migration and repository`.
+- [ ] **Step 7:** Commit: `feat(mcp): flag, 0028 migration and repository`.
 
 ### Task 2: OAuth core (no HTTP)
 

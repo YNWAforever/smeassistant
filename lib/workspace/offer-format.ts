@@ -25,14 +25,14 @@ export function formatOfferPrice(amount: number | null, currency: OfferCurrency 
   if (amount === null || currency === null) return null;
   try {
     const whole = Number.isInteger(amount);
-    return new Intl.NumberFormat(intlLocale(locale), {
-      style: "currency",
-      currency,
+    // Local currency formatting can omit the market (e.g. "$180" in zh-TW).
+    const amountText = new Intl.NumberFormat(intlLocale(locale), {
       minimumFractionDigits: whole ? 0 : 2,
       maximumFractionDigits: 2,
     }).format(amount);
+    return (currency === "TWD" ? "NT$" : "HK$") + amountText;
   } catch {
-    return `${currency} ${amount}`;
+    return (currency === "TWD" ? "NT$" : "HK$") + amount;
   }
 }
 

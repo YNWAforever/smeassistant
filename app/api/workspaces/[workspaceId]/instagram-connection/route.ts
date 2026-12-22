@@ -47,14 +47,20 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ works
     return NextResponse.json({ error: "unavailable" }, { status: 500 });
   }
 
-  // The observation rows belong to the withdrawn credential: remove them in the
-  // same request. Idempotent (a second disconnect deletes nothing) and
-  // best-effort: the credential is already revoked, so a failed delete must not
-  // turn the answer into an error; the next pull or disconnect retries it.
+  // The revoked connection's observations are stale now; delete only those
+  // (never the active generation's rows). deleteStale also removes pre-0026
+  // rows that carry no generation. It cannot touch a replacement connection a
+  // concurrent reconnect may be installing, so it is safe to retry; the read
+  // path requires an active generation regardless, so a failed cleanup cannot
+  // show withdrawn account numbers. `insightsCleanup` distinguishes a failed
+  // delete from a successful delete of zero rows.
   let insightsDeleted = 0;
+  let insightsCleanup: "deleted" | "none" | "failed" = "none";
   try {
-    insightsDeleted = await instagramInsightsRepository().deleteWorkspace(workspaceId);
+    insightsDeleted = await instagramInsightsRepository().deleteStale(workspaceId);
+    insightsCleanup = insightsDeleted > 0 ? "deleted" : "none";
   } catch {
+    insightsCleanup = "failed";
     console.error("Instagram insights cleanup failed", { category: "instagram_insights_delete_failed" });
   }
 
@@ -65,10 +71,10 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ works
         workspaceId, actorType: "user", actorId: auth.user.id,
         event: "integration.updated", entityType: "workspace", entityId: workspaceId,
         locale,
-        payload: { integration: "instagram", status: "revoked", insights_deleted: insightsDeleted },
+        payload: { integration: "instagram", status: "revoked", insights_deleted: insightsDeleted, insights_cleanup: insightsCleanup },
       });
     } catch { console.error("Instagram disconnect audit event not recorded"); }
   }
 
-  return NextResponse.json({ ok: true, disconnected, insightsDeleted });
+  return NextResponse.json({ ok: true, disconnected, insightsDeleted, insightsCleanup });
 }

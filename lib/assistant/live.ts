@@ -4,7 +4,7 @@ import { AGENTS, AGENT_LLM_OPTIONS, computeCostUsd, parseAgentOutput, type Agent
 import { inLocationScope, roleAtLeast, type Membership } from "@/lib/auth";
 import type { PrototypeLocale } from "@/lib/copy";
 import { localized } from "@/lib/domain";
-import { llmComplete, llmCompleteDetailed, llmConfigured, type LLMOutcome } from "@/lib/llm";
+import { llmComplete, llmCompleteDetailed, llmConfigured, llmTransportIdentity, type LLMOutcome } from "@/lib/llm";
 import { runErrorLabel } from "./draft-failure";
 import { blockingReviewWarnings, DRAFT_GROUNDING_VERSION, normalizeMerchantReviewOutput, scopeReviewReplyFacts, unconfirmedDraftBusinessFacts } from "@/lib/agents/draft-grounding";
 import { unusableExistingReviewQuestion } from "@/lib/agents/review-source";
@@ -69,6 +69,8 @@ export interface LiveRunInput {
   deferUsageSettlement?: (work: Promise<unknown>) => void;
   /** Optional caller-owned deadline, including work already spent before this draft. */
   executionBudget?: ExecutionBudget;
+  /** Server-only Studio conversation binding for protected pilot accounting. */
+  pilotAiConversationId?: string;
   /**
    * P4.3: whether answers may carry a `nextStep` link. Off (the default) strips
    * it from every answer, so the response is what it was before P4.3.
@@ -407,11 +409,20 @@ async function draft(intent: DraftIntent, input: LiveRunInput, db: LiveAssistant
     return completed(fallbackIntentFor(intent),input,ctx,[runErrorLabel(input.locale,"timeout")]);
   const prompt = agent.buildPrompt(agentCtx);
   const persistence = input.persistence ?? actionRunRepository();
+  const transport = input.llm || input.llmDetailed ? null : llmTransportIdentity();
   const attribution = {actorId:input.membership.userId,locale:input.locale};
   const runId = await persistence.queue({actionId:action.row.id,actorId:attribution.actorId,agentKey:spec.agent,
     input:{source:"assistant",intent,surface:input.surface,locale:input.locale,context:{...input.context,locationId:ctx.locationId},brand_revision_id:agentCtx.brand.revisionId ?? null,grounding_policy_version:DRAFT_GROUNDING_VERSION},
     promptVersion:agent.promptVersion,model:process.env.LLM_MODEL || null,now:(input.now ?? (()=>new Date()))()});
   await persistence.start({runId,...attribution});
+  const pilotAi = input.pilotAiConversationId ? {
+    workspaceId: input.context.workspaceId,
+    actorId: input.membership.userId,
+    purpose: "assistant_draft" as const,
+    conversationId: input.pilotAiConversationId,
+    runId,
+    providerSessionId: runId,
+  } : undefined;
   const timeoutMs = Math.min(AGENT_LLM_OPTIONS.timeoutMs, executionBudget
     ? executionBudget.signal.aborted ? 0 : executionBudget.remainingMs()
     : 55_000 - (Date.now()-started) - 5_000);
@@ -423,6 +434,8 @@ async function draft(intent: DraftIntent, input: LiveRunInput, db: LiveAssistant
     else outcome=await invokeProviderAttempt({
       persistence,attribution:{...attribution,runId,workspaceId:input.context.workspaceId},
       model:process.env.LLM_MODEL || null,
+      provider: transport?.provider,
+      pilotAi,
       options:{...AGENT_LLM_OPTIONS,timeoutMs,sessionId:runId,
         usageSettlementTimeoutMs:Math.min(timeoutMs+5_000, executionBudget
           ? executionBudget.cleanupRemainingMs?.() ?? executionBudget.remainingMs()
@@ -436,13 +449,16 @@ async function draft(intent: DraftIntent, input: LiveRunInput, db: LiveAssistant
     });
   } catch { outcome={ok:false,code:"network_error",retryable:true}; }
   const usage = (outcome.ok ? outcome.result.usage : outcome.usage) ?? { inputTokens: null, outputTokens: null };
+  const failureReason = outcome.ok ? "invalid_output"
+    : outcome.code === "ai_accounting_pending" || outcome.code === "ai_budget_reached" || outcome.code === "ai_paused"
+      ? outcome.code : outcome.usagePending ? "provider_usage_pending" : outcome.code;
   const failure = { actionId: action.row.id, agentKey: spec.agent, promptVersion: agent.promptVersion, intentId: intent, usage };
   const finishFailure = (reason:RecordAssistantDraftFailureInput["reason"],factsNeeded:string[]) => persistence.finishAssistantDraft({runId,result:{ok:false,failure:{...failure,
     ...attribution,workspaceId:input.context.workspaceId,surface:input.surface,model:process.env.LLM_MODEL || null,
     reason,factsNeeded,costUsd:computeCostUsd(usage),finishedAt:(input.now ?? (()=>new Date()))().toISOString()}}});
   const parsedOutput = parseAgentOutput(outcome.ok ? outcome.result.text : undefined, agent.outputSchema);
   if (!parsedOutput || unusableExistingReviewQuestion(agentCtx, parsedOutput)) {
-    const reason = outcome.ok ? "invalid_output" : outcome.usagePending ? "provider_usage_pending" : outcome.code;
+    const reason = failureReason;
     await finishFailure(reason, []);
     return completed(fallbackIntentFor(intent), input, ctx, [runErrorLabel(input.locale, reason)]);
   }

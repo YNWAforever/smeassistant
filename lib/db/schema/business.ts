@@ -955,6 +955,7 @@ export const workspaces = pgTable("workspaces", {
  tier: text("tier").notNull().default(sql.raw("'lite'::text")),
  createdAt: timestamp("created_at", {withTimezone:true, mode:"string"}).notNull().default(sql.raw("now()")),
  stripeCustomerId: text("stripe_customer_id"),
+ stripeSubscriptionId: text("stripe_subscription_id"),
  notifyRescanComplete: boolean("notify_rescan_complete").notNull().default(sql.raw("true")),
  notifyRegressionAlert: boolean("notify_regression_alert").notNull().default(sql.raw("true")),
  notifyMonthlyDigest: boolean("notify_monthly_digest").notNull().default(sql.raw("true")),
@@ -968,5 +969,6 @@ export const workspaces = pgTable("workspaces", {
  primaryKey({name:"workspaces_pkey",columns:[t.id]}),
  check("workspaces_tier_check", sql.raw("(tier = ANY (ARRAY['lite'::text, 'paid'::text]))")),
  uniqueIndex("workspaces_slug_key").using("btree", sql.raw("slug")).where(sql.raw("(slug IS NOT NULL)")),
+ uniqueIndex("workspaces_stripe_subscription_idx").using("btree", sql.raw("stripe_subscription_id")).where(sql.raw("(stripe_subscription_id IS NOT NULL)")),
  pgPolicy("server_application", {for:"all", to:"sme_app_runtime", using:sql`true`, withCheck:sql`true`}),
 ]).enableRLS();

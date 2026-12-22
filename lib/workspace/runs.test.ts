@@ -11,6 +11,8 @@ import { scannedReviewKey } from "./evidence-inputs";
 import { TASK_RUN_LLM_OPTIONS } from "@/lib/agents";
 import { AGENT_RUN_BUDGET_MS, offerSatisfied, runAgentForAction, snapshotEvidence } from "./runs";
 import type { Offer } from "./offers";
+import { CampaignError } from "@/lib/studio/campaign-command";
+import { CampaignReplay } from "@/lib/repositories/studio-campaign-run";
 const action = {
   id: "act-1",
   workspace_id: "ws-1",
@@ -146,8 +148,8 @@ function repository() {
     aiSpend24h,
   } as unknown as ArtifactRepository;
 }
-const run = (over: Record<string, unknown> = {}) =>
-  runAgentForAction(repository(), {
+const run = (over: Record<string, unknown> = {}, execute = runAgentForAction) =>
+  execute(repository(), {
     actionId: "act-1",
     actorId: "user-1",
     locale: "en",
@@ -1041,6 +1043,365 @@ describe("offer-backed promotion runs (spec §2.2)", () => {
   const promo = (body = "Autumn set dinner for two, HK$1,280. Valid 2026-10-05 to 2026-10-19.") =>
     good({ title: "Autumn set dinner", body });
   const offersOf = (offer: Offer | null) => ({ get: vi.fn(async () => offer) });
+
+  describe("Studio campaigns", () => {
+    const campaign = {
+      requestId: "fcaa419e-5315-4d60-8481-dc35f085f3b3", conversationId: "96665c73-fab9-4800-9951-bfb16babe577",
+      offerId: "12667bd7-ca3c-45a7-8fa2-41658a55514c", channel: "instagram", expectedOfferRevision: 3,
+      baseVersionId: "3187e306-c496-4813-9785-ac2dacacc25e", brief: { goal: "Group bookings", audience: "Teams", bookingInstruction: "Ask at reception" },
+      voice: "playful", refinement: "Shorter please",
+    };
+    const offer = { ...confirmed, id: campaign.offerId };
+    const prepareCampaign = vi.fn();
+    const llm = vi.fn(async (_prompt: string) => promo());
+    const submit = (over: Record<string, unknown> = {}, execute = runAgentForAction) => run({
+      campaign, offers: offersOf(offer), persistence: { ...persistence, prepareCampaign }, llm, ...over,
+    }, execute);
+    beforeEach(() => {
+      row = offerRow({ offer_id: campaign.offerId, provided_inputs: { approved_claim: "Prior task claim" }, evidence: { value: "Old evidence" } });
+      prepareCampaign.mockReset().mockResolvedValue({ offer, baseBody: "Authorized last edit" });
+    });
+
+    describe("provider identity", () => {
+      beforeEach(() => {
+        vi.resetModules();
+        vi.stubEnv("AI_DRAFTS_PAUSED", "");
+        vi.stubEnv("VERCEL_ENV", "");
+        vi.stubEnv("OPENCODE_API_KEY", "fixture-opencode-key");
+        vi.stubEnv("LLM_API_KEY", "");
+        vi.stubEnv("OPENROUTER_KEY", "fixture-openrouter-key");
+        vi.stubEnv("LLM_BASE_URL", "");
+        vi.stubEnv("LLM_MODEL", "");
+      });
+      afterEach(() => {
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+      });
+
+      it.each([
+        ["", true, "deepseek-v4.1-flash"],
+        ["https://opencode.ai/zen/go/v1", true, "deepseek-v4.1-flash"],
+        ["https://openrouter.ai/api/v1", false, "openai/gpt-4o-mini"],
+        ["https://custom.example.test/v1", false, "deepseek-v4.1-flash"],
+      ] as const)("records the actual model and OpenCode session for %s", async (baseUrl, opencode, model) => {
+        vi.stubEnv("LLM_BASE_URL", baseUrl);
+        const { runAgentForAction: nativeRun } = await import("./runs");
+        const beginProviderAttempt = vi.fn<ActionRunRepository["beginProviderAttempt"]>();
+        const attempted = { ...persistence, prepareCampaign, beginProviderAttempt, observeProviderAttempt: vi.fn() };
+        const response = ({ text, usage }: LLMResult) => Response.json({
+          ...(opencode && { id: "fixture-provider-request" }),
+          choices: [{ message: { content: text } }],
+          usage: { prompt_tokens: usage.inputTokens, completion_tokens: usage.outputTokens },
+        });
+        const fetch = vi.fn(async (_url: string, _init: RequestInit) => response(promo("HK$1,280. 2026-10-05 to 2026-10-19.")))
+          .mockResolvedValueOnce(response(promo()));
+        vi.stubGlobal("fetch", fetch);
+
+        const result = await submit({
+          campaign: { ...campaign, refinement: "At most 40 characters" }, llm: undefined, persistence: attempted,
+        }, nativeRun);
+
+        expect(result).toMatchObject({ runId: "run-1", state: "succeeded" });
+        expect(queue).toHaveBeenCalledWith(expect.objectContaining({ model }));
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(beginProviderAttempt).toHaveBeenCalledTimes(2);
+        expect(new Set(beginProviderAttempt.mock.calls.map(([attempt]) => attempt.attemptId)).size).toBe(2);
+        for (const [index, [url, request]] of fetch.mock.calls.entries()) {
+          const session = new Headers(request.headers).get("x-opencode-session");
+          const [attempt] = beginProviderAttempt.mock.calls[index];
+          expect(url).toBe(`${baseUrl || "https://opencode.ai/inference/go/v1"}/chat/completions`);
+          expect(JSON.parse(String(request.body)).model).toBe(model);
+          expect(attempt.model).toBe(model);
+          if (opencode) {
+            expect(session).toBe(result.runId);
+            expect(attempt).toMatchObject({ provider: "opencode", sessionId: session });
+          } else {
+            expect(session).toBeNull();
+            expect(attempt).not.toHaveProperty("provider");
+            expect(attempt).not.toHaveProperty("sessionId");
+          }
+        }
+      });
+
+      it("blocks a correction and saves no version when OpenCode omits the request ID", async () => {
+        const { runAgentForAction: nativeRun } = await import("./runs");
+        const observeProviderAttempt = vi.fn<ActionRunRepository["observeProviderAttempt"]>();
+        const attempted = { ...persistence, prepareCampaign, beginProviderAttempt: vi.fn(), observeProviderAttempt };
+        const result = promo();
+        const transport = vi.fn(async () => Response.json({
+          choices: [{ message: { content: result.text } }],
+          usage: { prompt_tokens: 100, completion_tokens: 50 },
+        }));
+        vi.stubGlobal("fetch", transport);
+        expect(await submit({ campaign: { ...campaign, refinement: "At most 40 characters" },
+          llm: undefined, persistence: attempted }, nativeRun)).toMatchObject({ state: "failed" });
+        expect(transport).toHaveBeenCalledOnce();
+        expect(finish).toHaveBeenCalledWith(expect.objectContaining({ output: null, reason: "provider_usage_pending" }));
+        expect(observeProviderAttempt).toHaveBeenCalledWith(expect.objectContaining({
+          observation: expect.objectContaining({ state: "unknown", usage: { inputTokens: 100, outputTokens: 50 } }),
+        }));
+      });
+
+      it.each(["llm", "llmDetailed"] as const)("omits transport provenance for injected %s", async adapter => {
+        const { runAgentForAction: nativeRun } = await import("./runs");
+        const beginProviderAttempt = vi.fn<ActionRunRepository["beginProviderAttempt"]>();
+        const fetch = vi.fn();
+        vi.stubGlobal("fetch", fetch);
+        const result = await submit({
+          llm: undefined,
+          [adapter]: adapter === "llm" ? async () => promo() : async () => ({ ok: true, result: promo() }),
+          persistence: { ...persistence, prepareCampaign, beginProviderAttempt, observeProviderAttempt: vi.fn() },
+        }, nativeRun);
+
+        expect(result).toMatchObject({ state: "succeeded" });
+        expect(beginProviderAttempt).toHaveBeenCalledOnce();
+        expect(beginProviderAttempt.mock.calls[0][0]).not.toHaveProperty("provider");
+        expect(beginProviderAttempt.mock.calls[0][0]).not.toHaveProperty("sessionId");
+        expect(fetch).not.toHaveBeenCalled();
+      });
+    });
+
+    it("stale offer costs zero preflight calls to the provider or budget", async () => {
+      prepareCampaign.mockRejectedValueOnce(new CampaignError("offer_changed"));
+      await expect(submit()).rejects.toMatchObject({ code: "offer_changed" });
+      expect(aiSpend24h).not.toHaveBeenCalled();
+      expect(queue).not.toHaveBeenCalled();
+      expect(llm).not.toHaveBeenCalled();
+    });
+
+    it("rejects mismatched channel, offer or template before any effects", async () => {
+      for (const command of [{ ...campaign, channel: "google" }, { ...campaign, offerId: campaign.requestId }]) {
+        await expect(submit({ campaign: command })).rejects.toMatchObject({ code: "forbidden" });
+      }
+      row = action;
+      await expect(submit()).rejects.toMatchObject({ code: "forbidden" });
+      expect(prepareCampaign).not.toHaveBeenCalled();
+      expect(llm).not.toHaveBeenCalled();
+    });
+
+    it("keeps the one-time brief and server base inside the evidence fence and out of reusable inputs", async () => {
+      expect(await submit()).toMatchObject({ versionId: "v-1" });
+      const prompt = llm.mock.calls[0][0];
+      const [before, rest] = prompt.split("-----BEGIN UNTRUSTED EVIDENCE-----");
+      const [evidence, after] = rest.split("-----END UNTRUSTED EVIDENCE-----");
+      expect(JSON.parse(evidence)).toMatchObject({ offer: { title: "Autumn set dinner" }, campaign: {
+        brief: campaign.brief, baseBody: "Authorized last edit", voice: "playful", refinement: campaign.refinement,
+      } });
+      expect(after).toContain("bookingInstruction");
+      expect(after).toContain("NT$");
+      expect(after).toContain("both four-digit years");
+      expect(after).toContain("owner-facing");
+      for (const text of ["Authorized last edit", campaign.brief.goal, campaign.refinement]) expect(before + after).not.toContain(text);
+      for (const text of ["Prior task claim", "Old evidence", "gbp.response_rate_pct", campaign.requestId, campaign.conversationId]) {
+        expect(prompt).not.toContain(text);
+      }
+      expect(queue).toHaveBeenCalledWith(expect.objectContaining({ agentKey: "promotion_copy", input: expect.objectContaining({ campaign }) }));
+      expect(queue).not.toHaveBeenCalledWith(expect.objectContaining({ providedInputs: expect.anything() }));
+      expect(finish.mock.calls[0][0].offerRevision).toBe(3);
+    });
+
+    it("corrects an overlong campaign once and counts both calls, including emoji as one character", async () => {
+      const short = "😋 HK$1,280\n2026-10-05 to 2026-10-19. #dinner";
+      const max = Array.from(short).length;
+      const provider = vi.fn(async (_prompt: string) => promo(short)).mockResolvedValueOnce(promo(short + "!"));
+      expect(await submit({ campaign: { ...campaign, refinement: `全篇控制在 ${max} 字以內，連標籤` }, llm: provider }))
+        .toMatchObject({ state: "succeeded" });
+      expect(provider).toHaveBeenCalledTimes(2);
+      expect(provider.mock.calls[0][0]).toContain(`at most ${max} characters`);
+      expect(provider.mock.calls[1][0]).toContain(`previous body had ${max + 1} characters`);
+      expect(finish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        output: expect.objectContaining({ body: short }), usage: { inputTokens: 200, outputTokens: 100 },
+      }));
+      expect(finish.mock.calls[0][0]).toHaveProperty("lengthCorrection", {
+        limit: 44, original: 45, final: 44, corrected: true,
+      });
+    });
+
+    it("never saves or truncates an overlong result, even when the second attempt is too long", async () => {
+      const provider = vi.fn(async () => promo());
+      expect(await submit({ campaign: { ...campaign, refinement: "At most 40 characters" }, llm: provider }))
+        .toMatchObject({ state: "failed" });
+      expect(provider).toHaveBeenCalledTimes(2);
+      expect(finish.mock.calls[0][0]).toMatchObject({
+        output: null, reason: "campaign_too_long", usage: { inputTokens: 200, outputTokens: 100 },
+      });
+      expect(finish.mock.calls[0][0]).toHaveProperty("lengthCorrection", {
+        limit: 40, original: 68, final: 68, corrected: false,
+      });
+    });
+
+    it("does not repeat a character correction with unknown provider usage", async () => {
+      const provider = vi.fn(async () => ({ ...promo(), usage: { inputTokens: null, outputTokens: null } }));
+      expect(await submit({ campaign: { ...campaign, refinement: "請精簡到40字之內" }, llm: provider }))
+        .toMatchObject({ state: "failed" });
+      expect(provider).toHaveBeenCalledOnce();
+      const terminal = finish.mock.calls[0][0];
+      expect(terminal).toMatchObject({
+        output: null, reason: "provider_usage_pending", usage: { inputTokens: null, outputTokens: null }, costUsd: null,
+      });
+      expect(terminal).not.toHaveProperty("lengthCorrection");
+    });
+
+    it("records a dispatched length correction with no measurable draft and keeps incomplete usage unknown", async () => {
+      const provider = vi.fn(async (): Promise<LLMResult> => ({
+        text: "private malformed response", usage: { inputTokens: 25, outputTokens: null },
+      })).mockResolvedValueOnce(promo());
+      expect(await submit({ campaign: { ...campaign, refinement: "At most 40 characters" }, llm: provider }))
+        .toMatchObject({ state: "failed" });
+      expect(provider).toHaveBeenCalledTimes(2);
+      const terminal = finish.mock.calls[0][0];
+      expect(terminal).toMatchObject({
+        output: null, reason: "provider_usage_pending", usage: { inputTokens: 125, outputTokens: null }, costUsd: null,
+      });
+      expect(terminal).toHaveProperty("lengthCorrection", {
+        limit: 40, original: 68, final: null, corrected: false,
+      });
+    });
+
+    it.each([
+      ["network_error", true],
+      ["ai_paused", false],
+      ["provider_unconfigured", false],
+    ] as const)("records length correction only after dispatch when the second attempt returns %s", async (code, dispatched) => {
+      const provider = vi.fn<typeof import("@/lib/llm").llmCompleteDetailed>()
+        .mockResolvedValueOnce({ ok: true, result: promo() })
+        .mockResolvedValueOnce({ ok: false, code, retryable: false });
+      expect(await submit({ campaign: { ...campaign, refinement: "At most 40 characters" }, llm: undefined, llmDetailed: provider }))
+        .toMatchObject({ state: "failed" });
+      expect(provider).toHaveBeenCalledTimes(2);
+      const terminal = finish.mock.calls[0][0];
+      expect(terminal).toMatchObject({
+        output: null, reason: code, usage: { inputTokens: null, outputTokens: null }, costUsd: null,
+      });
+      if (dispatched) {
+        expect(terminal).toHaveProperty("lengthCorrection", { limit: 40, original: 68, final: null, corrected: false });
+      } else {
+        expect(terminal).not.toHaveProperty("lengthCorrection");
+      }
+    });
+
+    it("omits length correction when an overrun arrives on the last attempt after a transport retry", async () => {
+      const provider = vi.fn<typeof import("@/lib/llm").llmCompleteDetailed>()
+        .mockResolvedValueOnce({ ok: false, code: "provider_unavailable", retryable: true, usage: { inputTokens: 0, outputTokens: 0 } })
+        .mockResolvedValueOnce({ ok: true, result: promo() });
+      expect(await submit({ campaign: { ...campaign, refinement: "At most 40 characters" }, llm: undefined, llmDetailed: provider }))
+        .toMatchObject({ state: "failed" });
+      expect(provider).toHaveBeenCalledTimes(2);
+      expect(provider.mock.calls[1][0]).not.toContain("previous body");
+      const terminal = finish.mock.calls[0][0];
+      expect(terminal).toMatchObject({ reason: "campaign_too_long", usage: { inputTokens: 100, outputTokens: 50 } });
+      expect(terminal).not.toHaveProperty("lengthCorrection");
+    });
+
+    it("omits length correction when the deadline prevents dispatch", async () => {
+      const now = vi.spyOn(Date, "now");
+      const base = 1_000_000;
+      now.mockReturnValue(base);
+      const provider = vi.fn(async () => {
+        now.mockReturnValue(base + AGENT_RUN_BUDGET_MS - 1_000);
+        return promo();
+      });
+      try {
+        expect(await submit({ campaign: { ...campaign, refinement: "At most 40 characters" }, llm: provider }))
+          .toMatchObject({ state: "failed" });
+        expect(provider).toHaveBeenCalledOnce();
+        const terminal = finish.mock.calls[0][0];
+        expect(terminal).toMatchObject({ reason: "campaign_too_long", usage: { inputTokens: 100, outputTokens: 50 } });
+        expect(terminal).not.toHaveProperty("lengthCorrection");
+      } finally {
+        now.mockRestore();
+      }
+    });
+
+    it("omits length correction when the provider attempt cannot be recorded before dispatch", async () => {
+      const provider = vi.fn(async () => promo());
+      const beginProviderAttempt = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("fixture reservation failure"));
+      const trackedPersistence = { ...persistence, prepareCampaign, beginProviderAttempt, observeProviderAttempt: vi.fn() };
+      expect(await submit({ campaign: { ...campaign, refinement: "At most 40 characters" }, persistence: trackedPersistence, llm: provider }))
+        .toMatchObject({ state: "failed" });
+      expect(beginProviderAttempt).toHaveBeenCalledTimes(2);
+      expect(provider).toHaveBeenCalledOnce();
+      expect(finish.mock.calls[0][0]).toMatchObject({ reason: "usage_record_failed" });
+      expect(finish.mock.calls[0][0]).not.toHaveProperty("lengthCorrection");
+    });
+
+    it("replays a queued request without start, finish or provider calls", async () => {
+      queue.mockRejectedValueOnce(new CampaignReplay("existing", "queued"));
+      expect(await submit()).toEqual({ runId: "existing", state: "queued", replayed: true });
+      expect(start).not.toHaveBeenCalled();
+      expect(finish).not.toHaveBeenCalled();
+      expect(llm).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      "Make it shorter, don't change the price", "Don’t change the price", "Please do not change our price",
+      "短啲，唔好改價錢", "唔使更改價錢", "請不要調整價格", "請勿修改售價", "別改價格，語氣親切一點",
+      "請別調整價格", "簡短些，別改價格", "請你別調整價格", "請您別改售價",
+    ])("accepts a wording refinement that preserves the confirmed price for %s", async refinement => {
+      const result = await submit({ campaign: { ...campaign, refinement } });
+      expect(result).toMatchObject({ state: "succeeded", versionId: "v-1" });
+      expect(llm).toHaveBeenCalledOnce();
+      expect(llm.mock.calls[0][0]).toContain(refinement);
+    });
+
+    it.each([
+      ["HK$99, 2026-10-05 to 2026-10-19.", "offer_price_mismatch"],
+      ["HK$1,280 today.", "offer_dates_missing"],
+      ["HK$1,280, 2026-10-05 to 2026-10-19 and 2026-11-01.", "offer_dates_missing"],
+      ["Cheapest HK$1,280, 2026-10-05 to 2026-10-19.", "offer_prohibited_term"],
+    ])("classifies the rejected offer without saving its text for %s", async (body, offerIssue) => {
+      expect(await submit({ llm: async () => promo(body) })).toMatchObject({ state: "failed", error: "offer_conflict" });
+      expect(finish.mock.calls[0][0]).toMatchObject({ output: null, offerIssue });
+    });
+
+    it("requests a direct campaign draft and never spends again after an empty completion", async () => {
+      const provider = vi.fn(async () => ({ ok: false, code: "no_model_output", retryable: false,
+        usage: { inputTokens: 1392, outputTokens: 6000 } }));
+      const result = await submit({ llm: undefined, llmDetailed: provider });
+      expect(provider).toHaveBeenCalledTimes(1);
+      expect(provider).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ directDraft: true, maxTokens: 6000 }));
+      expect(result.state).toBe("failed");
+      expect(finish).toHaveBeenCalledWith(expect.objectContaining({ output: null, reason: "no_model_output",
+        usage: { inputTokens: 1392, outputTokens: 6000 } }));
+    });
+
+    it("still blocks a provider price mismatch after a preservation request", async () => {
+      const result = await submit({
+        campaign: { ...campaign, refinement: "唔好改價錢" },
+        llm: async () => promo("HK$99, 2026-10-05 to 2026-10-19."),
+      });
+      expect(result).toMatchObject({ state: "failed", error: "offer_conflict" });
+      expect(result.versionId).toBeUndefined();
+    });
+
+    it.each(["change the price", "改價錢", "調整價格", "Make it HK$99", "Extend the dates", "Remove the terms", "Ends 2026-10-28",
+      "請按會員級別調整價格", "依商品類別調整價格", "請分別調整價格",
+      "Don't change the price, but extend the dates", "唔好改價錢，但延長優惠期限", "不要改價格，修改條款",
+      "Don't change the price, use HK$99", "Do not shorten the post. Change the price."])(
+      "refers commercial changes to Offers without spending or creating a version for %s", async refinement => {
+        const result = await submit({ campaign: { ...campaign, refinement } });
+        expect(result).toMatchObject({ state: "succeeded", factsNeeded: ["offer_change_required"] });
+        expect(result.versionId).toBeUndefined();
+        expect(finish.mock.calls[0][0]).toMatchObject({ offerRevision: 3, costUsd: 0, output: null });
+        expect(llm).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["HK$99, 2026-10-05 to 2026-10-19.", "HK$1,280 today.", "Cheapest HK$1,280, 2026-10-05 to 2026-10-19.",
+      "HK$1,280, 2026-10-05 to 2026-10-19. Extension until 2026-11-01."])(
+      "blocks a conflicting promotion without losing usage for %s", async body => {
+        const result = await submit({ llm: async () => promo(body) });
+        expect(result).toMatchObject({ state: "failed", error: "offer_conflict" });
+        expect(finish.mock.calls[0][0]).toMatchObject({ usage: { inputTokens: 100, outputTokens: 50 }, output: null });
+      },
+    );
+
+    it("passes unresolved provider facts through without treating the empty body as a price conflict", async () => {
+      const result = await submit({ llm: async () => good({ body: "", facts_needed: ["Booking method"] }) });
+      expect(result).toMatchObject({ state: "succeeded", factsNeeded: ["Booking method"] });
+      expect(result.versionId).toBeUndefined();
+    });
+  });
 
   beforeEach(() => vi.stubEnv("OFFER_PROMOTIONS_ENABLED", "true"));
   afterEach(() => vi.unstubAllEnvs());
