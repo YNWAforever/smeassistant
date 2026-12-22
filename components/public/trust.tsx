@@ -74,6 +74,7 @@ export function TrustPage({ locale, consentPolicyVersion = CONSENT_POLICY_VERSIO
           <div>
             <h2 id="pl-retention-title">{t.retention.title}</h2>
             <p>{t.retention.body}</p>
+            <p>{t.retention.aiApps}</p>
             <Link className="pl-link" href={`/${locale}/methodology`}>{t.retention.link}</Link>
           </div>
         </aside>

@@ -66,6 +66,9 @@ export const AUDIT_EVENT_LABELS: Record<string, { en: string; zh: string; zhTW?:
   "offer.confirmed": { en: "Offer confirmed", zh: "優惠已確認" },
   "offer.archived": { en: "Offer archived", zh: "優惠已封存" },
   "pack.started": { en: "Starter pack started", zh: "已開始入門套裝", zhTW: "已開始入門套組" },
+  "ai_connection.created": { en: "Connected an AI app", zh: "已連接 AI 應用程式" },
+  "ai_connection.revoked": { en: "Disconnected an AI app", zh: "已中斷 AI 應用程式連接" },
+  "ai_tool.read": { en: "An AI app read your shop", zh: "AI 應用程式讀取咗你間店嘅資料", zhTW: "AI 應用程式讀取了你的店家資料" },
 };
 
 type AuditActor = "user" | "agent" | "system" | "scanner";

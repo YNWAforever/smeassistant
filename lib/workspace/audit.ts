@@ -1,4 +1,4 @@
-import { recordClaimAuditEvent } from "@/lib/repositories/claims";
+import { insertAuditEvent, recordClaimAuditEvent } from "@/lib/repositories/claims";
 import { requestFingerprint } from "@/lib/security/request-fingerprint";
 
 /**
@@ -25,6 +25,7 @@ export const AUDIT_EVENTS = [
   "pack.started",
   "insights.pulled",
   "report.recovery_requested", "report.recovery_redeemed",
+  "ai_connection.created", "ai_connection.revoked", "ai_tool.read",
 ] as const;
 
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
@@ -43,6 +44,8 @@ export const SCAN_AUTO_CLOSED_EVENT = "scan.auto_closed" satisfies AuditEvent;
 export const SCAN_RELEASED_EVENT = "ops.scan.released" satisfies AuditEvent;
 /** Written from raw SQL inside startPack's transaction (lib/repositories/packs.ts). */
 export const PACK_STARTED_EVENT = "pack.started" satisfies AuditEvent;
+/** Written from raw SQL in lib/repositories/mcp.ts (hourly grouped AI reads). */
+export const AI_TOOL_READ_EVENT = "ai_tool.read" satisfies AuditEvent;
 export type AuditActorType = "user" | "agent" | "system" | "scanner";
 
 export interface AuditEventInput {
@@ -73,23 +76,35 @@ export function ipHashFor(req: Request): string | null {
   }
 }
 
+function auditRow(input: AuditEventInput) {
+  const payload: Record<string, unknown> = { locale: input.locale ?? null, ...(input.ipHash ? { ip_hash: input.ipHash } : {}), ...(input.payload ?? {}) };
+  return {
+    workspace_id: input.workspaceId,
+    location_id: input.locationId ?? null,
+    actor_type: input.actorType,
+    actor_id: input.actorId ?? null,
+    event: input.event,
+    entity_type: input.entityType ?? null,
+    entity_id: input.entityId ?? null,
+    payload,
+  };
+}
+
 /** Best-effort: a failed audit insert is logged, never thrown, so it cannot undo the mutation it describes. */
 export async function recordNeonEvent(input: AuditEventInput, executor?: Parameters<typeof recordClaimAuditEvent>[1]): Promise<void> {
-  const payload: Record<string, unknown> = { locale: input.locale ?? null, ...(input.ipHash ? { ip_hash: input.ipHash } : {}), ...(input.payload ?? {}) };
   try {
-    const row = {
-      workspace_id: input.workspaceId,
-      location_id: input.locationId ?? null,
-      actor_type: input.actorType,
-      actor_id: input.actorId ?? null,
-      event: input.event,
-      entity_type: input.entityType ?? null,
-      entity_id: input.entityId ?? null,
-      payload,
-    };
+    const row = auditRow(input);
     if (executor) await recordClaimAuditEvent(row, executor);
     else await recordClaimAuditEvent(row);
   } catch {
     console.error("[workspace/audit] event not recorded", { category: "audit_insert_failed", event: input.event });
   }
+}
+
+/**
+ * Strict: throws when the row is not written. For an event that must exist before the step it describes
+ * goes ahead (an AI app connection is recorded before its authorisation code is issued).
+ */
+export async function recordNeonEventOrThrow(input: AuditEventInput): Promise<void> {
+  await insertAuditEvent(auditRow(input));
 }

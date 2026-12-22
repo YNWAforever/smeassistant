@@ -26,6 +26,10 @@ export type DatabaseRows = {
   "leads": typeof schema.leads.$inferSelect;
   "locations": typeof schema.locations.$inferSelect;
   "mail_outbox": typeof schema.mailOutbox.$inferSelect;
+  "mcp_auth_codes": typeof schema.mcpAuthCodes.$inferSelect;
+  "mcp_clients": typeof schema.mcpClients.$inferSelect;
+  "mcp_connections": typeof schema.mcpConnections.$inferSelect;
+  "mcp_tokens": typeof schema.mcpTokens.$inferSelect;
   "notification_events": typeof schema.notificationEvents.$inferSelect;
   "oauth_connections": typeof schema.oauthConnections.$inferSelect;
   "offers": typeof schema.offers.$inferSelect;
@@ -81,6 +85,10 @@ export type DatabaseInserts = {
   "leads": typeof schema.leads.$inferInsert;
   "locations": typeof schema.locations.$inferInsert;
   "mail_outbox": typeof schema.mailOutbox.$inferInsert;
+  "mcp_auth_codes": typeof schema.mcpAuthCodes.$inferInsert;
+  "mcp_clients": typeof schema.mcpClients.$inferInsert;
+  "mcp_connections": typeof schema.mcpConnections.$inferInsert;
+  "mcp_tokens": typeof schema.mcpTokens.$inferInsert;
   "notification_events": typeof schema.notificationEvents.$inferInsert;
   "oauth_connections": typeof schema.oauthConnections.$inferInsert;
   "offers": typeof schema.offers.$inferInsert;

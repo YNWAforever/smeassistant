@@ -30,14 +30,19 @@ export const additionalIndexes = [
   { tablename: "workspaces", indexname: "workspaces_stripe_subscription_idx", indexdef: "CREATE UNIQUE INDEX workspaces_stripe_subscription_idx ON public.workspaces USING btree (stripe_subscription_id) WHERE (stripe_subscription_id IS NOT NULL)" },
   { tablename: "instagram_insights", indexname: "instagram_insights_connection_idx", indexdef: "CREATE INDEX instagram_insights_connection_idx ON public.instagram_insights USING btree (workspace_id, connection_id, observed_at DESC, id DESC)" },
   { tablename: "instagram_insights", indexname: "instagram_insights_latest_idx", indexdef: "CREATE INDEX instagram_insights_latest_idx ON public.instagram_insights USING btree (workspace_id, observed_at DESC, id DESC)" },
+  { tablename: "mcp_connections", indexname: "mcp_connections_workspace_state_idx", indexdef: "CREATE INDEX mcp_connections_workspace_state_idx ON public.mcp_connections USING btree (workspace_id, state)" },
+  { tablename: "mcp_tokens", indexname: "mcp_tokens_connection_idx", indexdef: "CREATE INDEX mcp_tokens_connection_idx ON public.mcp_tokens USING btree (connection_id)" },
 ];
 // Tables added by 0021/0022 (Conversation Studio). They have no independently
 // captured legacy counterpart, so verifyCatalog excludes them from the legacy
 // deepEqual and asserts their exact catalog below; each carries one
 // server_application policy, so the policy count is offset by three.
 export const additionalTables = ["studio_conversations", "studio_messages", "studio_conversation_members"] as const;
-// Tables added after the legacy capture, each with a server_application policy.
-export const postStudioTables = ["instagram_insights", "workspace_billing_checkouts"] as const;
+// Tables added after the legacy capture, each with one server_application policy
+// (0024 instagram_insights, 0025 workspace_billing_checkouts, 0028 the four mcp_*
+// tables). They are excluded from the legacy deepEqual, their RLS presence is
+// asserted, and the policy count is offset by one per table.
+export const postStudioTables = ["instagram_insights", "workspace_billing_checkouts", "mcp_clients", "mcp_connections", "mcp_auth_codes", "mcp_tokens"] as const;
 export type ExpectedColumn = { table_name: string; column_name: string; data_type: string; udt_name: string; is_nullable: string; column_default: string | null };
 export type ExpectedConstraint = { table_name: string; name: string; type: string; definition: string };
 export type ExpectedIndex = { tablename: string; indexname: string; indexdef: string };

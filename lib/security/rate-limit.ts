@@ -50,7 +50,11 @@ export type RateLimitScope =
   | "instagram_publish_global"
   | "instagram_reconcile"
   | "instagram_insights_pull"
-  | "invitation_resend";
+  | "invitation_resend"
+  | "mcp_register"
+  | "mcp_token"
+  | "mcp_revoke"
+  | "mcp_read";
 
 export const RATE_LIMITS: Record<RateLimitScope, { limit: number; windowSeconds: number }> = {
   scan_start: { limit: 10, windowSeconds: 60 * 60 },
@@ -210,6 +214,16 @@ export const RATE_LIMITS: Record<RateLimitScope, { limit: number; windowSeconds:
   // member id from any network (enforceRecipientRateLimit: no fingerprint in
   // the inner key), fail-closed.
   invitation_resend: { limit: 3, windowSeconds: 24 * 60 * 60 },
+  // POST /api/mcp/oauth/register (Kinnso MCP server, spec §4): unauthenticated
+  // dynamic client registration, keyed on the source-IP HMAC, fail-closed.
+  mcp_register: { limit: 20, windowSeconds: 60 * 60 },
+  // POST /api/mcp/oauth/token: unauthenticated code exchange and refresh, keyed on
+  // client_id plus the source-IP HMAC, fail-closed.
+  mcp_token: { limit: 60, windowSeconds: 60 * 60 },
+  // POST /api/mcp/oauth/revoke (RFC 7009): unauthenticated, keyed on the source-IP HMAC, fail-closed.
+  mcp_revoke: { limit: 60, windowSeconds: 60 * 60 },
+  // MCP tool reads (spec §8): per connection, one unit per tools/call message at the MCP endpoint.
+  mcp_read: { limit: 60, windowSeconds: 60 * 60 },
 };
 
 export interface RateLimitDecision {
