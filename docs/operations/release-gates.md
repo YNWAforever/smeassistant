@@ -1,5 +1,9 @@
 # T-05 / F-03 — release gate evidence and proposed change
 
+## Current status — 2026-12-22
+
+`main` was unprotected when this note was written: `GET /repos/YNWAforever/smeassistant/branches/main/protection` returned 404, and the repository ruleset list was empty. The serving commit `6ec5e2aff550b3131f5c139ac9a0161db2c9f766` had successful GitHub Actions checks `verify` and `Kinnso enabled acceptance`, both from app id 15368. The owner asked for `main` to require CI. The protection applied after that request requires both checks to be up to date, requires the pull-request path with no extra approving review, enforces the rule for admins, and disallows force pushes and branch deletion. Vercel alias promotion is still a separate gate; a GitHub rule does not by itself hold the production alias. The 2026-10-07 snapshot below is historical.
+
 Read-only snapshot, 2026-10-07. No GitHub/Vercel setting was changed. Repository: YNWAforever/smeassistant; Vercel project prj_Hbox4o4NhM3p0yxRxmY8Xq1mjtb5.
 
 Observed: `main/protection` returns HTTP 404 "Branch not protected"; repository rulesets are `[]`. The exact GitHub Actions check is `verify`, app id 15368 (`github-actions`). Baseline d1cbc7bd8a2bc7989c774d15001f7971274bed8d passed [run 37401133680](https://github.com/YNWAforever/smeassistant/actions/runs/37401133680). A later PR SHA daace535ff12b3d8f73fbee65c4119b2912c640d failed [run 37412773979](https://github.com/YNWAforever/smeassistant/actions/runs/37412773979); this does not reopen the historical T-04 baseline fix and is not this local remediation's CI result.

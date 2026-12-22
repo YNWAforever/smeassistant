@@ -86,6 +86,15 @@ On production (deploy 3a24d6b2, which includes #212 to #217), in the English UAT
 - **Kinnso asks for the business name.** Non-review drafts are given the location's name, not the business name. In this workspace the location is called "UAT primary cb1419df", so the model asked. Real shops usually name the location after the business, so this may only show on test data.
 - **Typed answers are hidden while follow-up questions are open.** "Your answers" shows only when no question form is open, so the typed claim appears only inside the follow-up question's wording.
 
+**Fixed in #219 (c663118c):** a claim typed into **Approved claim** counts as approved for that task's drafts (except review replies, which use only the current shop profile's claims). Drafts are given the business name when it differs from the location name. "Your answers" stays visible beside follow-up questions, without **Edit answers** until they're answered.
+
+**Re-checked on production (deploy c663118c), same test task:** **Write a draft** produced a draft with no follow-up questions. It names the business ("SMEAssistant UAT cb1419df") and uses the typed claim ("open since 2020"). The draft was not confirmed, copied or exported.
+
+Two things seen during the re-check, not changed:
+
+- Kinnso's follow-up questions are kept only in the open page. After a reload the task card still says **Needs details**, but the task page shows the saved answers and **Write a draft** instead of the questions. That path still works.
+- Once a draft exists, the task page moves to the confirm step, which doesn't show "Your answers". They come back when the draft is edited.
+
 ## Test cases
 
 | ID | Journey step | Steps | Expected | Result |
@@ -156,11 +165,11 @@ On production (deploy 3a24d6b2, which includes #212 to #217), in the English UAT
 - **What you did this month.** A Results section of owner effort only (replies written, posts confirmed, facts added) — counts of what the owner did, never claimed results, per the 2026-10-26 decision.
 - **Coverage builder.** Each missing source (Instagram, website, Google) as a one-step card with how much more Kinnso could check after connecting it, then an automatic rescan.
 
-## Later local follow-up — 2026-12-22
+## Later follow-up — 2026-12-22
 
-Both items left open after the #219 production re-check are addressed in the local prelaunch candidate:
+Both items left open after the #219 production re-check are addressed on `main` at `6ec5e2af`:
 
 - Kinnso's follow-up questions survive a reload. The task reads `facts_needed` from the latest successful run when its state is `needs_input`, then falls back to the required missing inputs as before.
 - Saved answers stay visible while a draft waits for confirmation or has been approved. The confirm and approved steps show the read-only answers section without the edit or save controls; the existing change-draft action remains the way back to Edit.
 
-These are local code and test results only; hosted UX acceptance has not been re-run.
+These code paths are on the serving commit. Hosted UX acceptance of the two follow-up items has not been re-run.
