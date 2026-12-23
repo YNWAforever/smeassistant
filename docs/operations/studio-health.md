@@ -88,3 +88,5 @@ After the quiet window ended, one bounded probe ran against a Production deploym
 ```
 
 The call took 4,075 ms wall time. It touched no database. After the probe, `STUDIO_HEALTH_TOKEN` was removed from Production, the token-bearing temporary deployment was deleted, and Production was redeployed from clean main with the token absent. `/api/ops/studio-health` then returned **404** both without a token and with the retired token. Database checks before and after showed `mail_outbox` 0, `workspace_billing_checkouts` 0 and `workspace_scan_completions` 0, with zero new scan, mail, billing, publishing or delivery records.
+
+See [owner Studio production acceptance — 2026-12-23](owner-studio-production-acceptance-2026-12-23.md) for the subsequent signed-in Studio generation, exact-version approval and single counted export.
