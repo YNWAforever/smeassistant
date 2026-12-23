@@ -63,3 +63,28 @@ The provider occasionally corrupts the small JSON completion (observed as `{"int
 - The probe uses small fixed prompts and does not select owner content or DB rows.
 - The route is intentionally not linked from the UI.
 - Rotate the token and remove it when no longer needed; a deployment without it answers 404.
+
+## Live production probe — 2026-12-23
+
+After the quiet window ended, one bounded probe ran against a Production deployment built from clean `main` at `5716d04980e5c37aee0ad131aee107c428b5eec7`. A temporary Production-only sensitive `STUDIO_HEALTH_TOKEN` was added for the call, then removed. `POST https://smeassistant.vercel.app/api/ops/studio-health` returned **HTTP 200**:
+
+```json
+{
+  "ok": true,
+  "model": "deepseek-v4.1-flash",
+  "latencyMs": 3313,
+  "checks": {
+    "classifierCompleted": true,
+    "classifierJsonParsed": true,
+    "classifierIntentAnswer": true,
+    "streamCompleted": true,
+    "streamUsedDeltas": true,
+    "streamTextNonEmpty": true,
+    "deltasMatchText": true
+  },
+  "classifier": { "ok": true, "text": "{\"intent\":\"answer\"}", "attempts": 1 },
+  "stream": { "ok": true, "streamed": true, "characters": 32 }
+}
+```
+
+The call took 4,075 ms wall time. It touched no database. After the probe, `STUDIO_HEALTH_TOKEN` was removed from Production, the token-bearing temporary deployment was deleted, and Production was redeployed from clean main with the token absent. `/api/ops/studio-health` then returned **404** both without a token and with the retired token. Database checks before and after showed `mail_outbox` 0, `workspace_billing_checkouts` 0 and `workspace_scan_completions` 0, with zero new scan, mail, billing, publishing or delivery records.
