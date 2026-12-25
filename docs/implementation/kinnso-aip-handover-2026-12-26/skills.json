@@ -1,0 +1,82 @@
+[
+  {
+    "id": "branch.brief",
+    "owner": "Kinnso read client",
+    "input": "explicit authorized branch and locale",
+    "output": "dated task and link",
+    "mode": "read_only",
+    "live": false,
+    "providerSlug": null,
+    "publish": false
+  },
+  {
+    "id": "offer.prepare",
+    "owner": "Kinnso Studio",
+    "input": "confirmed offer + checked brand revision",
+    "output": "draft and CTA",
+    "mode": "draft_only",
+    "live": false,
+    "providerSlug": null,
+    "publish": false
+  },
+  {
+    "id": "art.background",
+    "owner": "Optional mock renderer",
+    "input": "preset, palette and aspectRatio",
+    "output": "one unreviewed background",
+    "mode": "explicit_release",
+    "live": false,
+    "providerSlug": null,
+    "publish": false
+  },
+  {
+    "id": "campaign.proof",
+    "owner": "Kinnso",
+    "input": "distinct receipt and channel evidence",
+    "output": "coverage-aware outcomes",
+    "mode": "read_only",
+    "live": false,
+    "providerSlug": null,
+    "publish": false
+  },
+  {
+    "id": "counter.card",
+    "owner": "Kinnso local renderer",
+    "input": "approved artwork + separate placement",
+    "output": "print proof",
+    "mode": "draft_only",
+    "live": false,
+    "providerSlug": null,
+    "publish": false
+  },
+  {
+    "id": "local.demand",
+    "owner": "Curated research",
+    "input": "permitted topic, region, locale and window",
+    "output": "dated question with evidence",
+    "mode": "future_release",
+    "live": false,
+    "providerSlug": null,
+    "publish": false
+  },
+  {
+    "id": "creative.review",
+    "owner": "Design review adapter",
+    "input": "separately cleared public artwork",
+    "output": "predicted creative properties",
+    "mode": "future_release",
+    "live": false,
+    "providerSlug": null,
+    "publish": false
+  },
+  {
+    "id": "owner.inbox",
+    "owner": "Authorized channel",
+    "input": "identity-bound question",
+    "output": "private status handoff",
+    "mode": "future_read",
+    "live": false,
+    "providerSlug": null,
+    "publish": false
+  }
+]
