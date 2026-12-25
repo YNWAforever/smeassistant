@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InstagramGraphError } from "@/lib/oauth/instagram-graph";
 import { InstagramInsightsConnectionChangedError } from "@/lib/repositories/instagram-insights";
 import { InstagramConnectionError } from "./instagram-connection";
-import { pullInstagramInsights, INSTAGRAM_INSIGHTS_RETENTION_DAYS, type PullInstagramInsightsDeps } from "./instagram-insights-pull";
+import { pullInstagramInsights, INSTAGRAM_INSIGHTS_OPERATION_BUDGET_MS, INSTAGRAM_INSIGHTS_RETENTION_DAYS, type PullInstagramInsightsDeps } from "./instagram-insights-pull";
 
 const unexpectedFetch = vi.fn(async () => { throw new Error("Instagram pull tests require a Graph fixture"); });
 beforeEach(() => {
@@ -236,6 +236,65 @@ describe("pullInstagramInsights", () => {
 
     const failing = setup({ retention: "throw" });
     await expect(pullInstagramInsights({ workspaceId: WORKSPACE }, failing.deps)).resolves.toMatchObject({ ok: true });
+  });
+  it("shares one Graph deadline across sequential calls and records unavailable rows after it expires", async () => {
+    const { deps, inserted } = setup();
+    let clock = NOW;
+    const timeouts: Array<number | undefined> = [];
+    deps.now = () => clock;
+    deps.graph = {
+      ...deps.graph,
+      getAccountInsights: (async (_token: string, _account: string, _input: unknown, options: { timeoutMs?: number }) => {
+        timeouts.push(options.timeoutMs);
+        clock += 15_000;
+        return [{ metric: "impressions", period: "day", endTime: "2026-11-17T08:00:00+0000", value: 120 }];
+      }) as unknown as NonNullable<PullInstagramInsightsDeps["graph"]>["getAccountInsights"],
+      listRecentMedia: (async (_token: string, _account: string, options: { timeoutMs?: number }) => {
+        timeouts.push(options.timeoutMs);
+        clock += 30_000;
+        return [{ id: "media-1", permalink: null, timestamp: null, caption: null }];
+      }) as unknown as NonNullable<PullInstagramInsightsDeps["graph"]>["listRecentMedia"],
+      getMediaInsights: vi.fn() as unknown as NonNullable<PullInstagramInsightsDeps["graph"]>["getMediaInsights"],
+    };
+    const result = await pullInstagramInsights({ workspaceId: WORKSPACE }, deps);
+    expect(timeouts).toEqual([10_000, 10_000]);
+    expect(deps.graph!.getMediaInsights).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: true, mediaScanned: 1, mediaUnavailable: null });
+    const rows = inserted.flat();
+    expect(rows.filter((row) => row.scope === "media")).toHaveLength(6);
+    expect(rows.filter((row) => row.scope === "media").every((row) => row.value === null && row.unavailableReason === "provider_error")).toBe(true);
+  });
+  it("keeps one absolute deadline when the token helper retries a 401", async () => {
+    const { deps } = setup();
+    let clock = NOW;
+    const timeouts: Array<number | undefined> = [];
+    deps.now = () => clock;
+    let attempts = 0;
+    deps.withToken = (async (_workspaceId: string, fn: (token: string, account: typeof ACCOUNT, connection: typeof CONNECTION) => Promise<unknown>) => {
+      try {
+        return await fn("first-token", ACCOUNT, CONNECTION);
+      } catch (error) {
+        if (error instanceof InstagramGraphError && error.code === "unauthorized") return fn("second-token", ACCOUNT, CONNECTION);
+        throw error;
+      }
+    }) as unknown as PullInstagramInsightsDeps["withToken"];
+    deps.graph = {
+      ...deps.graph,
+      getAccountInsights: (async (_token: string, _account: string, _input: unknown, options: { timeoutMs?: number }) => {
+        timeouts.push(options.timeoutMs);
+        attempts += 1;
+        if (attempts === 1) {
+          clock += INSTAGRAM_INSIGHTS_OPERATION_BUDGET_MS - 10_000;
+          throw new InstagramGraphError("unauthorized", 190);
+        }
+        clock += 10_000;
+        return [];
+      }) as unknown as NonNullable<PullInstagramInsightsDeps["graph"]>["getAccountInsights"],
+    };
+    const result = await pullInstagramInsights({ workspaceId: WORKSPACE }, deps);
+    expect(timeouts).toEqual([10_000, 10_000]);
+    expect(attempts).toBe(2);
+    expect(result).toMatchObject({ ok: true, mediaUnavailable: "provider_error" });
   });
 
   it("lets an unauthorized error escape so the token helper can refresh or expire the row", async () => {

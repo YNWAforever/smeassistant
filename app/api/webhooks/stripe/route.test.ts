@@ -339,6 +339,23 @@ describe("POST /api/webhooks/stripe", () => {
     expect(db.workspaces.get(WS)).toMatchObject({ tier: "paid", stripe_subscription_id: "sub_new" });
   });
 
+  it("keeps a paid entitlement when leftover checkout cleanup fails", async () => {
+    db.workspaces.set(WS, { id: WS, tier: "lite", stripe_customer_id: "cus_abc" });
+    constructEvent.mockReturnValue(checkoutCompletedEvent("cleanup", WS, "cus_abc"));
+    retrieveSubscription.mockResolvedValue(currentSubscription("sub_cleanup", "cus_abc", "active", WS));
+    listCheckouts.mockRejectedValue(new Error("stripe unavailable"));
+    expect((await POST(webhookRequest())).status).toBe(200);
+    expect(db.workspaces.get(WS)).toMatchObject({ tier: "paid", stripe_subscription_id: "sub_cleanup" });
+  });
+
+  it("accepts uppercase workspace metadata and stores the canonical entitlement", async () => {
+    db.workspaces.set(WS, { id: WS, tier: "lite", stripe_customer_id: "cus_abc" });
+    constructEvent.mockReturnValue(checkoutCompletedEvent("case", WS.toUpperCase(), "cus_abc"));
+    retrieveSubscription.mockResolvedValue(currentSubscription("sub_case", "cus_abc", "active", WS.toUpperCase()));
+    expect((await POST(webhookRequest())).status).toBe(200);
+    expect(db.workspaces.get(WS)?.tier).toBe("paid");
+  });
+
   it("reconciles every subscription page before applying a cancellation", async () => {
     db.workspaces.set(WS, { id: WS, tier: "paid", stripe_customer_id: "cus_abc" });
     constructEvent.mockReturnValue(subscriptionEvent("old", "customer.subscription.deleted", "cus_abc", "canceled"));

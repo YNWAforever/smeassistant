@@ -131,6 +131,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ version
       workspaceId: subject.workspaceId,
       deliveryId: begun.deliveryId,
       actorId: auth.user.id,
+      accountId: account.id,
       imageUrl,
       caption: subject.body,
     });

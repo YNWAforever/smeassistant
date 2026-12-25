@@ -4,6 +4,7 @@ import { getPool } from "../db/client";
 import type { ReportStore, PublicReportJob, AuthorizedJobData, LoadedAuthorizedFinding } from "../report/store";
 import type { ViewerGrantRecord } from "../report-access/authorize-report";
 export function reportsRepository(client?: Pick<Pool, "query">): ReportStore & {
+    readAuthorizedJobDataMany(jobIds: string[]): Promise<Map<string, AuthorizedJobData>>;
     revokeViewerGrant(grantId: string, tokenHash: string): Promise<void>;
     readUnlockJob(slug: string): Promise<{
         id: string;
@@ -56,6 +57,18 @@ LIMIT 25 OFFSET $2`, [jobId, offset]);
             if (!row)
                 throw new Error("authorized_report_missing");
             return row;
+        },
+        async readAuthorizedJobDataMany(jobIds) {
+            const ids = [...new Set(jobIds)];
+            if (!ids.length) return new Map<string, AuthorizedJobData>();
+            if (ids.length > 100) throw new Error("authorized_report_batch_too_large");
+            const found = await rows<AuthorizedJobData & { id: string }>(
+                "SELECT id,raw_data,summary_zh,summary_en,summary_tw FROM audit_jobs WHERE id=ANY($1::uuid[])",
+                [ids],
+            );
+            return new Map(found.map(({ id, raw_data, summary_zh, summary_en, summary_tw }) => [
+                id, { raw_data, summary_zh, summary_en, summary_tw },
+            ]));
         },
         readAuthorizedFindings: jobId => rows<LoadedAuthorizedFinding>(`SELECT ${findingColumns},owner_message_zh,owner_message_en,owner_message_tw,owner_action_zh,owner_action_en,evidence,v02_agent_hint FROM audit_findings WHERE job_id=$1 ORDER BY score_impact ASC NULLS LAST`, [jobId]),
         async readApprovedAgentRuns(jobId) {

@@ -39,6 +39,18 @@ export function studioTurnStore(repository: StudioRepository = studioRepository(
         : repository.appendMessage(args));
       return { message: toStudioMessage(result.message, args.actorId), conversation: toStudioConversation(result.conversation) };
     },
+    reserveAssistantTurn: async (args) => {
+      const result = await (deadline
+        ? withExecutionBudget(deadline.work, () => repository.reserveAssistantTurn(args))
+        : repository.reserveAssistantTurn(args));
+      return { message: toStudioMessage(result.message, args.actorId), conversation: toStudioConversation(result.conversation) };
+    },
+    finalizeAssistantTurn: async (args) => {
+      const result = await (deadline
+        ? withExecutionBudget(deadline.finalization, () => repository.finalizeAssistantTurn(args))
+        : repository.finalizeAssistantTurn(args));
+      return { message: toStudioMessage(result.message, args.actorId), conversation: toStudioConversation(result.conversation) };
+    },
   };
 }
 

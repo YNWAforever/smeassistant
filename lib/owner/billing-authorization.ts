@@ -32,6 +32,7 @@ export async function loadWorkspaceBillingContext(
 ): Promise<{
   access: RouteAuth;
   workspace: WorkspaceBillingRow | null;
+  unavailable?: true;
 }> {
   const access = await authorizeWorkspaceRequest(
     { id: workspaceId },
@@ -41,9 +42,15 @@ export async function loadWorkspaceBillingContext(
     return { access, workspace: null };
   }
 
-  const workspace = await billingRepository()
-    .workspace(workspaceId)
-    .catch(() => null);
+  let workspace: WorkspaceBillingRow | null;
+  try {
+    workspace = await billingRepository().workspace(workspaceId);
+  } catch {
+    console.error("[billing] workspace context read failed", {
+      category: "billing_workspace_read_failed",
+    });
+    return { access, workspace: null, unavailable: true };
+  }
 
   return { access, workspace: workspace ?? null };
 }

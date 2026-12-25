@@ -2,6 +2,7 @@ import "server-only";
 import type { Pool, QueryResultRow } from "pg";
 import type { MonthWindow } from "../workspace/month-window";
 import { getPool } from "../db/client";
+import { withTransaction } from "../db/transaction";
 import type { WorkspaceRow, LocationRow, UsageRow, SnapshotRow, LocationCardRow } from "../workspace/queries";
 
 import type { ActionState } from "../domain";
@@ -101,13 +102,35 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
         WHERE l.workspace_id=ANY($1::uuid[])
         ORDER BY l.is_primary DESC, l.name ASC`, [workspaceIds]);
     },
-    async usage(workspaceId: string, period: string, allowance: number | null): Promise<UsageRow> {
-      // Insert and re-read in separate statements: a concurrent conflict winner is
-      // visible to the second READ COMMITTED snapshot without changing its allowance.
-      await rows("INSERT INTO workspace_usage(workspace_id, period, allowance) VALUES($1,$2,$3) ON CONFLICT (workspace_id,period) DO NOTHING", [workspaceId, period, allowance]);
-      const [row] = await rows<UsageRow>("SELECT period, approved_deliveries, allowance FROM workspace_usage WHERE workspace_id=$1 AND period=$2", [workspaceId, period]);
-      if (!row) throw new Error("workspace_read_unavailable");
-      return row;
+    async usage(workspaceId: string, period: string): Promise<UsageRow> {
+      // The workspace lock serializes first-row creation with tier changes;
+      // the allowance comes from the live tier, never a caller's snapshot.
+      const run = async (executor: Pick<Pool, "query">): Promise<UsageRow> => {
+        const locked = await executor.query<{ tier: string | null }>("SELECT tier FROM workspaces WHERE id=$1 FOR UPDATE", [workspaceId]);
+        if (!locked.rows[0]) throw Object.assign(new Error("workspace_read_unavailable"), { code: "P0002" });
+        const allowance = locked.rows[0].tier === "paid" ? null : 3;
+        await executor.query(
+          "INSERT INTO workspace_usage(workspace_id,period,allowance) VALUES($1,$2,$3) ON CONFLICT(workspace_id,period) DO NOTHING",
+          [workspaceId, period, allowance],
+        );
+        const [row] = (await executor.query<UsageRow>(
+          "SELECT period,approved_deliveries,allowance FROM workspace_usage WHERE workspace_id=$1 AND period=$2",
+          [workspaceId, period],
+        )).rows;
+        if (!row) throw new Error("workspace_read_unavailable");
+        return row;
+      };
+      try {
+        const candidate = client as Partial<Pool> | undefined;
+        if (!client) return await withTransaction(run, getPool());
+        if (typeof candidate?.connect === "function" && typeof (client as { release?: unknown }).release !== "function") {
+          return await withTransaction(run, client as unknown as Pick<Pool, "connect">);
+        }
+        return await run(client);
+      } catch (error) {
+        const code = (error as { code?: unknown } | null)?.code;
+        throw Object.assign(new Error("workspace_read_unavailable"), typeof code === "string" ? { code } : {});
+      }
     },
     async unreadNotifications(workspaceId: string, userId: string): Promise<number> {
       const [row] = await rows<{ count: number }>("SELECT count(*)::int AS count FROM workspace_notifications WHERE workspace_id=$1 AND user_id=$2 AND read_at IS NULL", [workspaceId, userId]);

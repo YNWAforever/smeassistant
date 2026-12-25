@@ -52,11 +52,7 @@ describe("typed usage read/upsert", () => {
         allowance: tier === "paid" ? null : 3,
         tier,
       });
-      expect(usage).toHaveBeenCalledWith(
-        "w",
-        "2026-10",
-        tier === "paid" ? null : 3,
-      );
+      expect(usage).toHaveBeenCalledWith("w", "2026-10");
     },
   );
   it("preserves stored allowance and concurrent winner", async () => {

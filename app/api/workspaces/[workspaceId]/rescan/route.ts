@@ -7,6 +7,7 @@ import { tierAllows } from "@/lib/commercial/contract";
 import { rescanRepository } from "@/lib/repositories/rescan";
 import { ipHashFor } from "@/lib/workspace/audit";
 import { parseScanConsent } from "@/lib/scan/consent";
+import { assertScanConsent } from "@/lib/scan/consent-gate";
 import { enqueueRescan, ensureMonthlySchedule } from "@/lib/workspace/rescan";
 import { resolveAnalyticsSession } from "@/lib/analytics/record-event";
 
@@ -79,11 +80,23 @@ export async function POST(req: Request, { params }: { params: Promise<{ workspa
   // F-13: a retry after a lost response, or a second press, while this
   // location's rescan is still under way gets that job back -- before the
   // limiter, so it never spends one of the day's rescans. enqueueRescan
-  // re-checks atomically for presses that arrive together.
+  // re-checks atomically for presses that arrive together. A stale-consent
+  // job whose lease is reclaimable is retired first; fresh submitted consent
+  // then starts its replacement instead of returning a permanently refused id.
   let live: string | null;
   try { live = await repo.inFlightJob(workspaceId, locationId); }
   catch { return NextResponse.json({ error: "unavailable" }, { status: 503 }); }
-  if (live) return NextResponse.json({ jobId: live, existing: true }, { status: 200 });
+  const anonymousSessionId = resolveAnalyticsSession(req).id;
+  if (live) {
+    const refused = await assertScanConsent(live, anonymousSessionId);
+    if (!refused.ok) {
+      try { live = await repo.inFlightJob(workspaceId, locationId); }
+      catch { return NextResponse.json({ error: "unavailable" }, { status: 503 }); }
+      if (live) return NextResponse.json({ jobId: live, existing: true }, { status: 200 });
+    } else {
+      return NextResponse.json({ jobId: live, existing: true }, { status: 200 });
+    }
+  }
 
   const decision = await enforceRateLimit({ req, scope: "rescan", identifiers: [workspaceId], failClosed: true });
   if (!decision.allowed) return rateLimitedResponse(decision.retryAfterSeconds);
@@ -92,7 +105,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ workspa
 
   let result: Awaited<ReturnType<typeof enqueueRescan>>;
   try {
-    result = await enqueueRescan(repo, { workspaceId, locationId, actorId: auth.user.id, anonymousSessionId: resolveAnalyticsSession(req).id, consent: consent.consent, now, locale, ipHash: ipHashFor(req) });
+    result = await enqueueRescan(repo, { workspaceId, locationId, actorId: auth.user.id, anonymousSessionId, consent: consent.consent, now, locale, ipHash: ipHashFor(req) });
   } catch {
     console.error("[api/workspaces/rescan] failed", { category: "rescan_failed" });
     return NextResponse.json({ error: "unavailable" }, { status: 503 });

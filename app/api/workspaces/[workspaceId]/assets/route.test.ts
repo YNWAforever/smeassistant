@@ -10,7 +10,11 @@ const mocks = vi.hoisted(() => ({
   loadWorkspaceContext: vi.fn(async () => ({ locations: [{ id: "11111111-1111-4111-8111-111111111111", name: "Yik Yam Street" }] })),
 }));
 
-vi.mock("@/lib/auth", () => ({ authorizeWorkspaceRequest: mocks.authorizeWorkspaceRequest }));
+vi.mock("@/lib/auth", () => ({
+  authorizeWorkspaceRequest: mocks.authorizeWorkspaceRequest,
+  inLocationScope: (membership: { role?: string; locationScope?: string[] | null }, locationId: string | null) =>
+    membership.role !== "manager" || membership.locationScope == null || (locationId !== null && membership.locationScope.includes(locationId)),
+}));
 vi.mock("@/lib/security/rate-limit", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/security/rate-limit")>();
   return { ...original, enforceRateLimit: mocks.enforceRateLimit };
@@ -48,13 +52,23 @@ describe("POST /api/workspaces/[workspaceId]/assets", () => {
     mocks.insertAsset.mockResolvedValue({ id: "33333333-3333-4333-8333-333333333333", storage_path: `${WORKSPACE}/33333333-3333-4333-8333-333333333333/lunch.jpg`, filename: "lunch.jpg" });
   });
 
-  it("validates the multipart body before touching auth or storage", async () => {
+  it("validates the bounded multipart body after auth and before storage", async () => {
     expect((await POST(multipart({ kind: "image" }), params)).status).toBe(400);
     expect((await POST(multipart({ kind: "poster" }, { bytes: 10, type: "image/jpeg" }), params)).status).toBe(400);
     expect((await POST(multipart({ kind: "image" }, { bytes: 10, type: "image/svg+xml" }), params)).status).toBe(415);
     expect((await POST(multipart({ kind: "image" }, { bytes: 5 * 1024 * 1024 + 1, type: "image/png" }), params)).status).toBe(413);
     expect((await POST(multipart({ kind: "image", location_id: "not-a-uuid" }, { bytes: 10, type: "image/png" }), params)).status).toBe(400);
-    expect(mocks.authorizeWorkspaceRequest).not.toHaveBeenCalled();
+    expect(mocks.authorizeWorkspaceRequest).toHaveBeenCalledWith({ id: WORKSPACE }, { minRole: "manager" });
+    expect(mocks.insertAsset).not.toHaveBeenCalled();
+  });
+
+  it("rejects an oversized declared multipart body before reading or parsing it", async () => {
+    const req = new Request(`https://app.test/api/workspaces/${WORKSPACE}/assets`, {
+      method: "POST",
+      headers: { "content-type": "multipart/form-data; boundary=fixture", "content-length": String(6 * 1024 * 1024) },
+      body: "small",
+    });
+    expect((await POST(req, params)).status).toBe(413);
     expect(mocks.insertAsset).not.toHaveBeenCalled();
   });
 
@@ -70,18 +84,25 @@ describe("POST /api/workspaces/[workspaceId]/assets", () => {
 
     expect(response.status).toBe(415);
     expect(await response.json()).toEqual({ error: "unsupported_type" });
-    expect(mocks.authorizeWorkspaceRequest).not.toHaveBeenCalled();
+    expect(mocks.authorizeWorkspaceRequest).toHaveBeenCalledWith({ id: WORKSPACE }, { minRole: "manager" });
     expect(mocks.insertAsset).not.toHaveBeenCalled();
     expect(mocks.recordNeonEvent).not.toHaveBeenCalled();
   });
 
-  it("401s without a session and 403s a viewer or out-of-scope manager, with the location passed to the scope check", async () => {
+  it("401s without a session and 403s a viewer or an out-of-scope manager", async () => {
     mocks.authorizeWorkspaceRequest.mockResolvedValueOnce({ ok: false, status: 401, code: "unauthenticated" });
     expect((await POST(multipart({ kind: "image" }, { bytes: 10, type: "image/jpeg" }), params)).status).toBe(401);
     mocks.authorizeWorkspaceRequest.mockResolvedValueOnce({ ok: false, status: 403, code: "forbidden" });
     const res = await POST(multipart({ kind: "image", location_id: LOCATION }, { bytes: 10, type: "image/jpeg" }), params);
     expect(res.status).toBe(403);
-    expect(mocks.authorizeWorkspaceRequest).toHaveBeenLastCalledWith({ id: WORKSPACE }, { minRole: "manager", locationId: LOCATION });
+    expect(mocks.authorizeWorkspaceRequest).toHaveBeenLastCalledWith({ id: WORKSPACE }, { minRole: "manager" });
+    mocks.authorizeWorkspaceRequest.mockResolvedValueOnce({
+      ok: true,
+      user: USER,
+      membership: { ...MEMBER, role: "manager", locationScope: ["55555555-5555-4555-8555-555555555555"] },
+    });
+    const outOfScope = await POST(multipart({ kind: "image", location_id: LOCATION }, { bytes: 10, type: "image/jpeg" }), params);
+    expect(outOfScope.status).toBe(403);
     expect(mocks.insertAsset).not.toHaveBeenCalled();
     expect(mocks.recordNeonEvent).not.toHaveBeenCalled();
   });

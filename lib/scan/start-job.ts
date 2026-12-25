@@ -65,6 +65,7 @@ const IG_MATCH_PROVENANCE = new Set<string>(["manual_typed", "picker_confirmed",
 const TEMPLATE_KEYS = new Set<string>(TEMPLATES.map((t) => t.key));
 const LOCALES = new Set<string>(["en", "zh-HK", "zh-TW"]);
 const OBJECTIVES = new Set<string>(["more_leads", "better_visibility", "improve_trust", "understand_performance"]);
+const MAX_MARKET_LABEL = 200;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 /** 32 random bytes as base64url is 43 characters; allow a little room either side. */
 const SUBMISSION_KEY_RE = /^[A-Za-z0-9_-]{22,128}$/;
@@ -118,8 +119,8 @@ export function parseScanStartBody(raw: unknown): ScanStartParse {
     : null;
   const website = parseOptionalWebsiteUrl(body.website_url);
   const websiteUrl = website.ok ? website.value ?? "" : "";
-  const industry = typeof body.industry === "string" ? body.industry : "";
-  const district = typeof body.district === "string" ? body.district : "";
+  const industry = typeof body.industry === "string" ? body.industry.trim() : "";
+  const district = typeof body.district === "string" ? body.district.trim() : "";
   const locale = typeof body.locale === "string" ? body.locale : "";
   const market = body.market;
   const placeId = typeof body.place_id === "string" && body.place_id.trim()
@@ -140,7 +141,7 @@ export function parseScanStartBody(raw: unknown): ScanStartParse {
   const address = normalizeOptionalString(body.address) ?? "";
   const mapsUrl = normalizeOptionalString(body.maps_url) ?? "";
   const facebookUrl = normalizeOptionalString(body.facebook_url) ?? "";
-  const objective = body.objective;
+  const objective = typeof body.objective === "string" ? body.objective.trim() : "";
   const parentJobId = typeof body.parent_job_id === "string" && body.parent_job_id
     ? body.parent_job_id
     : null;
@@ -153,9 +154,11 @@ export function parseScanStartBody(raw: unknown): ScanStartParse {
 
   if (!businessName) return { ok: false, error: "business_name is required" };
   if (market !== "HK" && market !== "TW") return { ok: false, error: "market must be HK or TW" };
-  if (!industry || !district) return { ok: false, error: "industry and district are required" };
+  if (!industry || !district || industry.length > MAX_MARKET_LABEL || district.length > MAX_MARKET_LABEL) {
+    return { ok: false, error: "industry and district are required" };
+  }
   if (!LOCALES.has(locale)) return { ok: false, error: "locale is invalid" };
-  if (!OBJECTIVES.has(String(objective))) return { ok: false, error: "objective is invalid" };
+  if (!OBJECTIVES.has(objective)) return { ok: false, error: "objective is invalid" };
   const confidenceValid = placeMatchConfidence === "high" ||
     placeMatchConfidence === "medium" ||
     placeMatchConfidence === "low";
@@ -206,7 +209,7 @@ export function parseScanStartBody(raw: unknown): ScanStartParse {
       district,
       locale: locale as ScanLocale,
       market,
-      objective: String(objective) as ScanObjective,
+      objective: objective as ScanObjective,
       placeId,
       dataId,
       dataCid,

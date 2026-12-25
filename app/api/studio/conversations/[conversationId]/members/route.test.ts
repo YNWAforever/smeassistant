@@ -136,4 +136,13 @@ describe("conversation members", () => {
     mocks.removeConversationMember.mockResolvedValueOnce(false);
     expect((await remove()).status).toBe(404);
   });
+  it("hides a shared conversation outside a scoped manager's stored location scope", async () => {
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", ["77777777-7777-4777-8777-777777777777"]));
+    expect((await get()).status).toBe(404);
+    expect((await post({ workspaceId: WORKSPACE_ID, userId: MEMBER_ID, role: "editor" })).status).toBe(404);
+    expect((await remove()).status).toBe(404);
+    expect(mocks.listConversationMembers).not.toHaveBeenCalled();
+    expect(mocks.addConversationMember).not.toHaveBeenCalled();
+    expect(mocks.removeConversationMember).not.toHaveBeenCalled();
+  });
 });

@@ -108,8 +108,17 @@ describe("loadWorkspaceBillingContext", () => {
     mocks.workspaceMaybeSingle.mockRejectedValue(
       new Error("database unavailable"),
     );
-    const result = await loadWorkspaceBillingContext("ws-1");
-    expect(result.access.ok).toBe(true);
-    expect(result.workspace).toBeNull();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = await loadWorkspaceBillingContext("ws-1");
+      expect(result.access.ok).toBe(true);
+      expect(result.workspace).toBeNull();
+      expect(result.unavailable).toBe(true);
+      expect(logged).toHaveBeenCalledWith("[billing] workspace context read failed", {
+        category: "billing_workspace_read_failed",
+      });
+    } finally {
+      logged.mockRestore();
+    }
   });
 });

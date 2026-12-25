@@ -3,7 +3,7 @@ import { beforeAll, afterAll, beforeEach, describe, expect, it, vi } from "vites
 import { applyMigrations } from "../../scripts/neon/migrations";
 import { startNeonDatabaseFixture, type NeonDatabaseFixture } from "./neon-database";
 import { resolveApplicationUser } from "../../lib/identity/users";
-import { accessRequestRepository, resolveAccessRequest } from "../../lib/repositories/access-requests";
+import { accessRequestRepository, resolveAccessRequest, submitAccessRequest } from "../../lib/repositories/access-requests";
 
 const ports = vi.hoisted(() => ({ pool: undefined as Pool | undefined }));
 vi.mock("../../lib/db/client", () => ({ getPool: () => ports.pool }));
@@ -90,6 +90,36 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Assisted ownership assignm
     expect(JSON.stringify(own)).not.toContain("Other Private Cafe");
     expect(await accessRequestRepository().latestForUser(outsider.id)).toBeNull();
     expect((await runtime.query("SELECT id FROM workspace_members WHERE user_id=$1", [requester.id])).rows).toEqual([]);
+  });
+
+  it("commits submitted intent with the request and rolls both back when details cannot be written", async () => {
+    const requester = await resolveApplicationUser(identity("submitter", "submitter@example.test"));
+    const job = (await runtime.query<{ id: string }>(
+      "INSERT INTO audit_jobs(share_slug,business_name,region,status) VALUES('submit-details','Submit Cafe','hk','done') RETURNING id",
+    )).rows[0];
+    const payload = { intent: "I run this shop", contact_identifier: "+85255550000" };
+    const submitted = await submitAccessRequest({ jobId: job.id, userId: requester.id, payload }, runtime);
+    expect(submitted.id).toMatch(/^[0-9a-f-]{36}$/);
+    const events = (await runtime.query(
+      "SELECT actor_id,entity_type,payload FROM audit_events WHERE entity_id=$1 AND event='access_request.submitted'",
+      [submitted.id],
+    )).rows;
+    expect(events).toEqual([{ actor_id: requester.id, entity_type: "workspace_access_request", payload }]);
+
+    await submitAccessRequest({ jobId: job.id, userId: requester.id, payload: { ...payload, intent: "Updated intent" } }, runtime);
+    expect((await runtime.query("SELECT count(*)::int AS n FROM workspace_access_requests WHERE job_id=$1", [job.id])).rows[0].n).toBe(1);
+    expect((await runtime.query("SELECT count(*)::int AS n FROM audit_events WHERE entity_id=$1 AND event='access_request.submitted'", [submitted.id])).rows[0].n).toBe(2);
+
+    const otherJob = (await runtime.query<{ id: string }>(
+      "INSERT INTO audit_jobs(share_slug,business_name,region,status) VALUES('submit-rollback','Rollback Cafe','hk','done') RETURNING id",
+    )).rows[0];
+    await expect(submitAccessRequest({
+      jobId: otherJob.id,
+      userId: requester.id,
+      payload: { impossible: BigInt(1) },
+    }, runtime)).rejects.toThrow();
+    expect((await runtime.query("SELECT id FROM workspace_access_requests WHERE job_id=$1", [otherJob.id])).rows).toEqual([]);
+    expect((await runtime.query("SELECT id FROM audit_events WHERE entity_id=$1", [otherJob.id])).rows).toEqual([]);
   });
 
   it.each(["pending", "approved", "rejected", "closed"])("T22 finds this report's older %s request instead of a newer report", async status => {

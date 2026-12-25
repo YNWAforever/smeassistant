@@ -14,6 +14,7 @@ import type { ActionState } from '../domain';
 import type { ActionScope, VersionScope } from '../workspace/versions';
 import { bindOfferMeta } from '../workspace/offer-binding';
 import { RUN_STALE_AFTER_MS } from '../workspace/run-stale';
+import { REPORT_SUMMARY_RETRY_SECONDS } from '../report/executive-summary';
 import { CampaignError, parseCampaignCommand } from '../studio/campaign-command';
 import { admitCampaign, appendCampaignMarker, CampaignReplay, checkCampaignFinish, prepareCampaign, type RunTarget } from './studio-campaign-run';
 import { beginProviderUsage, providerUsageFromInput, settleProviderUsage, type ProviderAttempt, type ProviderUsageObservation, type ProviderUsageRecord } from '../workspace/provider-usage';
@@ -236,22 +237,34 @@ export function artifactRepository(client?: Executor) {
   },
   /**
    * Recorded AI spend in the last 24 hours (P3.5a), globally and for one
-   * workspace, in one read over action_runs_created_idx. A run with no
-   * recorded cost remains nullable. Tracked unknown usage supplies a known
-   * subtotal plus uncertainty flags, so budgets cannot treat it as a full zero.
+   * workspace. Action runs, Studio assistant turns and report summaries share the ledger: live
+   * Studio drafts are already in action_runs, while Studio chat/classifier
+   * spend lives on its assistant message. A null cost marks unknown usage so
+   * budgets cannot treat it as zero.
    */
-  aiSpend24h(workspaceId: string) {
+  aiSpend24h(workspaceId: string | null) {
    return operation(async () => {
-    const row=(await db().query<{global_usd:number;workspace_usd:number;global_unknown:boolean;workspace_unknown:boolean}>(`SELECT
-     coalesce(sum(coalesce(cost_usd,(input #>> '{provider_usage,knownCostUsd}')::numeric)),0)::float8 AS global_usd,
-     coalesce(sum(coalesce(cost_usd,(input #>> '{provider_usage,knownCostUsd}')::numeric)) FILTER (WHERE workspace_id=$1),0)::float8 AS workspace_usd,
-     coalesce(bool_or((cost_usd IS NULL AND NOT (coalesce(input,'{}'::jsonb) ? 'provider_usage') AND state NOT IN ('queued','running'))
-       OR input #>> '{provider_usage,status}' IN ('unknown','partial')
-       OR (state NOT IN ('queued','running') AND input #>> '{provider_usage,status}'='pending')),false) AS global_unknown,
-     coalesce(bool_or((cost_usd IS NULL AND NOT (coalesce(input,'{}'::jsonb) ? 'provider_usage') AND state NOT IN ('queued','running'))
-       OR input #>> '{provider_usage,status}' IN ('unknown','partial')
-       OR (state NOT IN ('queued','running') AND input #>> '{provider_usage,status}'='pending')) FILTER (WHERE workspace_id=$1),false) AS workspace_unknown
-     FROM action_runs WHERE created_at > now() - interval '24 hours'`,[workspaceId])).rows[0];
+    const row=(await db().query<{global_usd:number;workspace_usd:number;global_unknown:boolean;workspace_unknown:boolean}>(`WITH spend AS (
+      SELECT workspace_id,
+        coalesce(cost_usd,(input #>> '{provider_usage,knownCostUsd}')::numeric) AS cost,
+        (cost_usd IS NULL AND NOT (coalesce(input,'{}'::jsonb) ? 'provider_usage') AND state NOT IN ('queued','running'))
+          OR input #>> '{provider_usage,status}' IN ('unknown','partial')
+          OR (state NOT IN ('queued','running') AND input #>> '{provider_usage,status}'='pending') AS usage_unknown
+      FROM action_runs WHERE created_at > now() - interval '24 hours'
+      UNION ALL
+      SELECT c.workspace_id, m.cost_usd AS cost, (m.cost_usd IS NULL) AS usage_unknown
+      FROM studio_messages m JOIN studio_conversations c ON c.id=m.conversation_id AND c.workspace_id=m.workspace_id
+      WHERE m.role='assistant' AND m.message_state='complete' AND m.created_at > now() - interval '24 hours'
+      UNION ALL
+      SELECT workspace_id, cost_usd AS cost,
+        cost_usd IS NULL AND (finished_at IS NOT NULL OR started_at <= now() - $2::int * interval '1 second') AS usage_unknown
+      FROM report_summary_runs WHERE started_at > now() - interval '24 hours'
+    ) SELECT
+      coalesce(sum(cost),0)::float8 AS global_usd,
+      coalesce(sum(cost) FILTER (WHERE workspace_id=$1),0)::float8 AS workspace_usd,
+      coalesce(bool_or(usage_unknown),false) AS global_unknown,
+      coalesce(bool_or(usage_unknown) FILTER (WHERE workspace_id=$1),false) AS workspace_unknown
+      FROM spend`,[workspaceId, REPORT_SUMMARY_RETRY_SECONDS])).rows[0];
     return {globalUsd:Number(row.global_usd),workspaceUsd:Number(row.workspace_usd),
      ...(row.global_unknown?{globalUsageUnknown:true}:{}),...(row.workspace_unknown?{workspaceUsageUnknown:true}:{})};
    });
@@ -547,8 +560,9 @@ export function actionRunRepository(transaction: RunTransaction = withTransactio
      AND input #>> '{provider_usage,status}' IN ('pending','unknown','partial') LIMIT 1`,[input.actionId])).rows[0];
     if(uncertain) throw new ActionRunUsageUncertainError();
     if(input.providedInputs) await client.query('UPDATE actions SET provided_inputs=$2,updated_at=$3 WHERE id=$1',[input.actionId,JSON.stringify(input.providedInputs),input.now]);
+    const base=campaign ? campaign.command.baseVersionId : (await client.query<{id:string}>('SELECT id FROM output_versions WHERE action_id=$1 ORDER BY version_no DESC,id DESC LIMIT 1',[input.actionId])).rows[0]?.id??null;
     const row=(await client.query<{id:string}>(`INSERT INTO action_runs(workspace_id,action_id,agent_key,state,input,prompt_version,model,requested_by,created_at)
-     VALUES($1,$2,$3,'queued',$4,$5,$6,$7,$8) RETURNING id`,[scope.workspaceId,input.actionId,input.agentKey,JSON.stringify(input.input),input.promptVersion,input.model,input.actorId,input.now])).rows[0];
+     VALUES($1,$2,$3,'queued',$4,$5,$6,$7,$8) RETURNING id`,[scope.workspaceId,input.actionId,input.agentKey,JSON.stringify({...input.input,base_version_id:base}),input.promptVersion,input.model,input.actorId,input.now])).rows[0];
     if(!row) throw new Error('run_insert_failed');
     if (campaign) await appendCampaignMarker(client, campaign, scope.workspaceId, row.id, input.input.locale);
     return row.id;
@@ -622,24 +636,21 @@ export function actionRunRepository(transaction: RunTransaction = withTransactio
     let version: {version_id:string;version_no:number} | undefined;
     if(!input.error && !factsNeeded.length && input.output) {
      const output=input.output;
-     const create = () => artifactRepository(client).createOutputVersion({actionId:row.action_id,actor:input.actorId,authorType:'agent',actionRunId:row.id,
-      body:output.body,alt:output.alt_text ?? null,meta:{title:output.title,acceptance_criteria:output.acceptance_criteria,warnings:output.warnings,facts_used:output.facts_used,agent_key:row.agent_key,prompt_version:row.prompt_version} as Json,
-      baseVersionId:campaign?.command.baseVersionId ?? null,offerRevision:input.offerRevision ?? null});
-     if (!campaign) {
-      version = await create();
-     } else {
-      // A server-side conflict aborts the statement's transaction. Undo only
-      // version creation, keeping the terminal run and measured usage writable.
-      await client.query('SAVEPOINT campaign_version');
-      try {
-       version = await create();
-      } catch (error) {
-       if (!(error instanceof Error) || error.message !== 'version_conflict') throw error;
-       await client.query('ROLLBACK TO SAVEPOINT campaign_version');
-       input = { ...input, output: null, reason: 'version_conflict', error: 'version_conflict' };
-      }
-      await client.query('RELEASE SAVEPOINT campaign_version');
+     const storedBase=asRecord(row.input).base_version_id;
+     const baseVersionId=campaign ? campaign.command.baseVersionId : typeof storedBase==='string' ? storedBase : null;
+     // A server-side conflict aborts the statement's transaction. Undo only
+     // version creation, keeping the terminal run and measured usage writable.
+     await client.query('SAVEPOINT run_version');
+     try {
+      version = await artifactRepository(client).createOutputVersion({actionId:row.action_id,actor:input.actorId,authorType:'agent',actionRunId:row.id,
+       body:output.body,alt:output.alt_text ?? null,meta:{title:output.title,acceptance_criteria:output.acceptance_criteria,warnings:output.warnings,facts_used:output.facts_used,agent_key:row.agent_key,prompt_version:row.prompt_version} as Json,
+       baseVersionId,offerRevision:input.offerRevision ?? null});
+     } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'version_conflict') throw error;
+      await client.query('ROLLBACK TO SAVEPOINT run_version');
+      input = { ...input, output: campaign ? null : output, reason: 'version_conflict', error: 'version_conflict' };
      }
+     await client.query('RELEASE SAVEPOINT run_version');
     }
     const state=input.error?'failed':'succeeded';
     // Only the server's category survives rejection. Never store the failed copy.

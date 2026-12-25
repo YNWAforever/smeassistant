@@ -141,7 +141,7 @@ export async function buildStudioUsageReport(
   const workspaceId = options.workspaceId ?? null;
   if (workspaceId !== null && !UUID.test(workspaceId)) throw new Error("workspaceId must be a UUID");
   const params = [since.toISOString(), workspaceId];
-  const scope = "m.created_at >= $1::timestamptz AND ($2::uuid IS NULL OR c.workspace_id=$2::uuid)";
+  const scope = "m.created_at >= $1::timestamptz AND ($2::uuid IS NULL OR c.workspace_id=$2::uuid) AND (m.role='user' OR m.message_state='complete')";
 
   const totals = (
     await pool.query<{
@@ -154,7 +154,8 @@ export async function buildStudioUsageReport(
          count(*) FILTER (WHERE m.role='user')::int AS user_messages,
          count(*) FILTER (WHERE m.role='assistant')::int AS assistant_messages,
          count(*) FILTER (WHERE m.role='assistant' AND EXISTS (
-           SELECT 1 FROM jsonb_array_elements(m.parts) part WHERE part->>'kind'='warning'))::int AS failed_turns,
+           SELECT 1 FROM jsonb_array_elements(m.parts) part
+           WHERE part->>'kind'='warning' AND part->>'code' IN ('ai_unavailable','stream_interrupted')))::int AS failed_turns,
          COALESCE(sum(m.input_tokens),0)::int AS input_tokens,
          COALESCE(sum(m.output_tokens),0)::int AS output_tokens,
          COALESCE(sum(m.cost_usd),0)::float8 AS cost_usd,

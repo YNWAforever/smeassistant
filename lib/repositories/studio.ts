@@ -288,6 +288,8 @@ export const STUDIO_IMPORT_MAX_THREADS = 50;
 export const STUDIO_IMPORT_MAX_TOTAL_NOTES = STUDIO_IMPORT_MAX_THREADS * STUDIO_IMPORT_MAX_NOTES;
 /** Upper bound on unique document versions in one batch (lookups are chunked). */
 export const STUDIO_IMPORT_MAX_TOTAL_DOCUMENTS = STUDIO_IMPORT_MAX_THREADS * STUDIO_IMPORT_MAX_DOCUMENTS;
+/** One bounded DB page while an export streams through the whole conversation. */
+export const STUDIO_TRANSCRIPT_PAGE_SIZE = 500;
 
 export type StudioListMessagesInput = StudioConversationRef & {
   limit?: number;
@@ -524,7 +526,13 @@ async function insertImportedThread(
     // The deterministic id is derived from workspace+actor+location, so a
     // collision outside this scope is not a valid idempotent retry.
     if (!existing) throw new StudioImportConflictError();
-    return { conversation: existing, messageCount: 0, deduplicated: true };
+    return resumeImportedThread(tx, existing, {
+      workspaceId: input.workspaceId,
+      actorId: input.actorId,
+      title,
+      notes,
+      documents: input.documents,
+    });
   }
   // One parameterised INSERT per thread (not one per note): a full local
   // thread is 40 notes and a full scope is 50 threads, so per-row round trips
@@ -547,13 +555,81 @@ async function insertImportedThread(
   );
   const updated = (
     await tx.query<StudioConversationRow>(
-      `UPDATE studio_conversations SET last_message_at=now(),updated_at=now()
+      `UPDATE studio_conversations SET last_message_at=now(),updated_at=now(),imported_note_count=$4
        WHERE id=$1 AND workspace_id=$2 AND created_by=$3
        RETURNING ${conversationColumns()}`,
-      [conversation.id, input.workspaceId, input.actorId],
+      [conversation.id, input.workspaceId, input.actorId, notes.length],
     )
   ).rows[0];
   return { conversation: updated, messageCount: notes.length, deduplicated: false };
+}
+
+async function resumeImportedThread(
+  tx: Executor,
+  existing: StudioConversationRow,
+  input: { workspaceId: string; actorId: string; title: string; notes: string[]; documents?: StudioCitationRef[] },
+): Promise<{ conversation: StudioConversationRow; messageCount: number; deduplicated: boolean }> {
+  const locked = (
+    await tx.query<StudioConversationRow & { imported_note_count: number }>(
+      `SELECT ${conversationColumns()}, imported_note_count FROM studio_conversations
+       WHERE id=$1 AND workspace_id=$2 AND created_by=$3 FOR UPDATE`,
+      [existing.id, input.workspaceId, input.actorId],
+    )
+  ).rows[0];
+  if (!locked) throw new StudioImportConflictError();
+  const messages = (
+    await tx.query<{ seq: number; role: string; content: string; parts: unknown }>(
+      `SELECT seq, role, content, parts FROM studio_messages
+       WHERE conversation_id=$1 AND workspace_id=$2 ORDER BY seq`,
+      [existing.id, input.workspaceId],
+    )
+  ).rows;
+  const storedCount = locked.imported_note_count > 0
+    ? locked.imported_note_count
+    : messages.findIndex((message) => message.role !== "user");
+  const importedCount = storedCount < 0 ? messages.length : storedCount;
+  const imported = messages.slice(0, importedCount);
+  if (imported.length !== importedCount || imported.some((message) => message.role !== "user")) throw new StudioImportConflictError();
+  if (locked.title !== input.title && locked.title !== "") throw new StudioImportConflictError();
+  const prefixMatches = imported.every((message, index) => message.content === input.notes[index]);
+  if (!prefixMatches || input.notes.length < imported.length) throw new StudioImportConflictError();
+  const storedDocuments = imported[0] && Array.isArray(imported[0].parts)
+    ? (imported[0].parts as Array<{ kind?: string; refs?: unknown }>).find((part) => part.kind === "citation")?.refs ?? []
+    : [];
+  const incomingDocuments = (input.documents ?? []).slice(0, STUDIO_IMPORT_MAX_DOCUMENTS);
+  if (JSON.stringify(storedDocuments) !== JSON.stringify(incomingDocuments) && (storedDocuments as unknown[]).length + incomingDocuments.length > 0) {
+    throw new StudioImportConflictError();
+  }
+  if (input.notes.length === imported.length) {
+    if (locked.imported_note_count === 0 && imported.length > 0) {
+      await tx.query(
+        "UPDATE studio_conversations SET imported_note_count=$2 WHERE id=$1 AND imported_note_count=0",
+        [locked.id, imported.length],
+      );
+    }
+    return { conversation: locked, messageCount: 0, deduplicated: true };
+  }
+  if (messages.length > imported.length) throw new StudioImportConflictError();
+  const additions = input.notes.slice(imported.length);
+  const start = messages.length;
+  const sequences = additions.map((_, index) => start + index + 1);
+  const partsByNote = additions.map((note) => JSON.stringify([{ kind: "text", text: note }]));
+  await tx.query(
+    `INSERT INTO studio_messages(conversation_id,workspace_id,seq,role,author_id,content,parts,intent,model,prompt_version,input_tokens,output_tokens,cost_usd)
+     SELECT $1::uuid,$2::uuid,note.seq,'user',$3::uuid,note.content,note.parts::jsonb,NULL,NULL,NULL,NULL,NULL,NULL
+       FROM unnest($4::int[],$5::text[],$6::text[]) AS note(seq,content,parts)
+      ORDER BY note.seq`,
+    [locked.id, input.workspaceId, input.actorId, sequences, additions, partsByNote],
+  );
+  const updated = (
+    await tx.query<StudioConversationRow>(
+      `UPDATE studio_conversations SET last_message_at=now(),updated_at=now(),imported_note_count=$4
+       WHERE id=$1 AND workspace_id=$2 AND created_by=$3
+       RETURNING ${conversationColumns()}`,
+      [locked.id, input.workspaceId, input.actorId, input.notes.length],
+    )
+  ).rows[0];
+  return { conversation: updated, messageCount: additions.length, deduplicated: false };
 }
 
 const ARTIFACT_TYPES: ReadonlySet<string> = new Set(["review_reply", "social_post", "faq", "menu_translation", "validation_plan"]);
@@ -767,6 +843,42 @@ export function toStudioMessage(row: StudioMessageRow, readerId?: string): Studi
 
 export function studioRepository(client?: Executor, transaction: StudioTransaction = withTransaction) {
   const db = (): Executor => client ?? getPool();
+  const settleStaleAssistantTurns = async (executor: Executor, input: StudioConversationRef) => {
+    const notice = "The answer was interrupted before it could be saved.";
+    await executor.query(
+      `UPDATE studio_messages m
+       SET message_state='complete', content=$4, parts=$5::jsonb, cost_usd=NULL
+       FROM studio_conversations c
+       WHERE c.id=$1 AND c.workspace_id=$2 AND m.conversation_id=c.id AND m.workspace_id=c.workspace_id
+         AND ${memberScope("$3")}
+         AND (c.created_by=$3 OR EXISTS(
+           SELECT 1 FROM studio_conversation_members sm
+           WHERE sm.conversation_id=c.id AND sm.workspace_id=c.workspace_id AND sm.user_id=$3))
+         AND m.role='assistant' AND m.message_state='pending'
+         AND m.created_at < now() - interval '60 seconds'`,
+      [input.conversationId, input.workspaceId, input.actorId, notice, JSON.stringify([{ kind: "text", text: notice }, { kind: "warning", code: "stream_interrupted", text: notice }])],
+    );
+  };
+  const lockWritableConversation = async (tx: Executor, input: StudioConversationRef) => {
+    const conversation = (
+      await tx.query<StudioConversationRow>(
+        `SELECT ${conversationColumns("c.")},
+                CASE WHEN c.created_by=$3 THEN 'owner' ELSE sm.role END AS access_role
+         FROM studio_conversations c
+         LEFT JOIN studio_conversation_members sm
+           ON sm.conversation_id=c.id AND sm.workspace_id=$2 AND sm.user_id=$3
+         WHERE c.id=$1 AND c.workspace_id=$2
+           AND ${memberScope("$3")}
+           AND (c.created_by=$3 OR sm.user_id IS NOT NULL)
+         FOR UPDATE OF c`,
+        [input.conversationId, input.workspaceId, input.actorId],
+      )
+    ).rows[0];
+    if (!conversation) throw new StudioConversationNotFoundError();
+    if (conversation.status !== "active") throw new StudioConversationArchivedError();
+    if (conversation.access_role === "viewer") throw new StudioConversationForbiddenError();
+    return conversation;
+  };
 
   return {
     /** The rail: this member's active conversations in the workspace, newest first. */
@@ -1102,13 +1214,17 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
     },
 
     /**
-     * Full ordered transcript for export (read-only). The join is the same
-     * access proof as `listMessages`; the row cap keeps memory bounded while
-     * still covering a very long conversation.
+     * Ordered transcript page for export (read-only). Callers advance with
+     * `afterSeq` until a short page; no message is silently omitted at 1,000.
      */
-    listConversationTranscript(input: StudioConversationRef): Promise<StudioMessageRow[]> {
+    listConversationTranscript(input: StudioConversationRef & { afterSeq?: number; limit?: number }): Promise<StudioMessageRow[]> {
       if (!isUuid(input.conversationId)) return Promise.resolve([]);
+      const afterSeq = typeof input.afterSeq === "number" && Number.isInteger(input.afterSeq) && input.afterSeq >= 0 ? input.afterSeq : null;
+      const limit = typeof input.limit === "number" && Number.isInteger(input.limit)
+        ? Math.max(1, Math.min(input.limit, STUDIO_TRANSCRIPT_PAGE_SIZE))
+        : STUDIO_TRANSCRIPT_PAGE_SIZE;
       return operation(async () => {
+        if (afterSeq === null) await settleStaleAssistantTurns(db(), input);
         return (
           await db().query<StudioMessageRow>(
             `SELECT ${messageColumns("m.")} FROM studio_messages m
@@ -1118,8 +1234,10 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
                AND (c.created_by=$3 OR EXISTS(
                  SELECT 1 FROM studio_conversation_members sm
                  WHERE sm.conversation_id=c.id AND sm.workspace_id=$1 AND sm.user_id=$3))
-             ORDER BY m.seq ASC LIMIT 1000`,
-            [input.workspaceId, input.conversationId, input.actorId],
+               AND m.message_state='complete'
+               AND ($4::integer IS NULL OR m.seq > $4::integer)
+             ORDER BY m.seq ASC LIMIT $5`,
+            [input.workspaceId, input.conversationId, input.actorId, afterSeq, limit],
           )
         ).rows;
       });
@@ -1138,6 +1256,7 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
           ? input.beforeSeq
           : null;
       return operation(async () => {
+        await settleStaleAssistantTurns(db(), input);
         const rows = (
           await db().query<StudioMessageRow>(
             `SELECT ${messageColumns("m.")} FROM studio_messages m
@@ -1147,6 +1266,7 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
                AND (c.created_by=$3 OR EXISTS(
                  SELECT 1 FROM studio_conversation_members sm
                  WHERE sm.conversation_id=c.id AND sm.workspace_id=$1 AND sm.user_id=$3))
+               AND m.message_state='complete'
                AND ($4::integer IS NULL OR m.seq < $4)
              ORDER BY m.seq DESC LIMIT $5`,
             [input.workspaceId, input.conversationId, input.actorId, beforeSeq, limit],
@@ -1176,23 +1296,7 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
         typeof input.intent === "string" && isAssistantIntentId(input.intent) ? input.intent : null;
       return operation(() =>
         transaction(async (tx) => {
-          const conversation = (
-            await tx.query<StudioConversationRow>(
-              `SELECT ${conversationColumns("c.")},
-                      CASE WHEN c.created_by=$3 THEN 'owner' ELSE sm.role END AS access_role
-               FROM studio_conversations c
-               LEFT JOIN studio_conversation_members sm
-                 ON sm.conversation_id=c.id AND sm.workspace_id=$2 AND sm.user_id=$3
-               WHERE c.id=$1 AND c.workspace_id=$2
-                 AND ${memberScope("$3")}
-                 AND (c.created_by=$3 OR sm.user_id IS NOT NULL)
-               FOR UPDATE OF c`,
-              [input.conversationId, input.workspaceId, input.actorId],
-            )
-          ).rows[0];
-          if (!conversation) throw new StudioConversationNotFoundError();
-          if (conversation.status !== "active") throw new StudioConversationArchivedError();
-          if (conversation.access_role === "viewer") throw new StudioConversationForbiddenError();
+          const conversation = await lockWritableConversation(tx, input);
 
           const seq = (
             await tx.query<{ seq: number }>(
@@ -1231,6 +1335,90 @@ export function studioRepository(client?: Executor, transaction: StudioTransacti
                WHERE id=$1 AND workspace_id=$2 AND created_by=$3
                RETURNING ${conversationColumns()}`,
               [input.conversationId, input.workspaceId, conversation.created_by, title],
+            )
+          ).rows[0];
+          return { message, conversation: { ...updated, access_role: conversation.access_role } };
+        }),
+      );
+    },
+
+    reserveAssistantTurn(input: { workspaceId: string; actorId: string; conversationId: string }): Promise<StudioAppendMessageResult> {
+      if (!isUuid(input.conversationId)) return Promise.reject(new StudioConversationNotFoundError());
+      return operation(() =>
+        transaction(async (tx) => {
+          const conversation = await lockWritableConversation(tx, input);
+          await settleStaleAssistantTurns(tx, input);
+          const pending = (
+            await tx.query<{ id: string }>(
+              "SELECT id FROM studio_messages WHERE conversation_id=$1 AND workspace_id=$2 AND role='assistant' AND message_state='pending' LIMIT 1",
+              [input.conversationId, input.workspaceId],
+            )
+          ).rows[0];
+          if (pending) throw new Error("studio_turn_pending");
+          const seq = (
+            await tx.query<{ seq: number }>(
+              "SELECT COALESCE(max(seq),0)+1 AS seq FROM studio_messages WHERE conversation_id=$1 AND workspace_id=$2",
+              [input.conversationId, input.workspaceId],
+            )
+          ).rows[0].seq;
+          const message = (
+            await tx.query<StudioMessageRow>(
+              `INSERT INTO studio_messages(conversation_id,workspace_id,seq,role,author_id,content,parts,message_state)
+               VALUES($1,$2,$3,'assistant',NULL,'','[]'::jsonb,'pending')
+               RETURNING ${messageColumns()}`,
+              [input.conversationId, input.workspaceId, seq],
+            )
+          ).rows[0];
+          return { message, conversation };
+        }),
+      );
+    },
+
+    finalizeAssistantTurn(input: StudioAppendMessageInput & { messageId: string }): Promise<StudioAppendMessageResult> {
+      if (!isUuid(input.conversationId) || !isUuid(input.messageId)) return Promise.reject(new StudioConversationNotFoundError());
+      const parts = Array.isArray(input.parts) ? input.parts : [];
+      const usage = input.usage ?? null;
+      const content = typeof input.content === "string" ? input.content : "";
+      const intent = typeof input.intent === "string" && isAssistantIntentId(input.intent) ? input.intent : null;
+      return operation(() =>
+        transaction(async (tx) => {
+          const conversation = await lockWritableConversation(tx, input);
+          const updatedMessage = (
+            await tx.query<StudioMessageRow>(
+              `UPDATE studio_messages
+               SET message_state='complete', content=$4, parts=$5::jsonb, intent=$6, model=$7, prompt_version=$8,
+                   input_tokens=$9, output_tokens=$10, cost_usd=$11
+               WHERE id=$1 AND conversation_id=$2 AND workspace_id=$3 AND role='assistant' AND message_state='pending'
+               RETURNING ${messageColumns()}`,
+              [
+                input.messageId,
+                input.conversationId,
+                input.workspaceId,
+                content,
+                JSON.stringify(parts),
+                intent,
+                input.model ?? null,
+                input.promptVersion ?? null,
+                nonNegativeInteger(usage?.inputTokens),
+                nonNegativeInteger(usage?.outputTokens),
+                nonNegativeNumber(usage?.costUsd),
+              ],
+            )
+          ).rows[0];
+          const message = updatedMessage ?? (
+            await tx.query<StudioMessageRow>(
+              `SELECT ${messageColumns()} FROM studio_messages
+               WHERE id=$1 AND conversation_id=$2 AND workspace_id=$3 AND role='assistant' AND message_state='complete'`,
+              [input.messageId, input.conversationId, input.workspaceId],
+            )
+          ).rows[0];
+          if (!message || message.content !== content) throw new Error("studio_turn_finalize_conflict");
+          const updated = (
+            await tx.query<StudioConversationRow>(
+              `UPDATE studio_conversations SET last_message_at=now(),updated_at=now()
+               WHERE id=$1 AND workspace_id=$2
+               RETURNING ${conversationColumns()}`,
+              [input.conversationId, input.workspaceId],
             )
           ).rows[0];
           return { message, conversation: { ...updated, access_role: conversation.access_role } };

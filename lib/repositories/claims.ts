@@ -95,7 +95,7 @@ export const claimsRepository = {
  async disconnectGoogleConnection(workspaceId:string):Promise<boolean> {
   return withTransaction(async db => {
    await db.query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE",[workspaceId]);
-   const result=await db.query("UPDATE oauth_connections SET status='revoked',access_token_encrypted='',refresh_token_encrypted=NULL,updated_at=now() WHERE workspace_id=$1 AND provider='google_gbp' AND status='active'",[workspaceId]);
+   const result=await db.query("UPDATE oauth_connections SET status='revoked',access_token_encrypted='',refresh_token_encrypted=NULL,updated_at=now() WHERE workspace_id=$1 AND provider='google_gbp' AND (status IN ('active','expired','error') OR access_token_encrypted <> '' OR refresh_token_encrypted IS NOT NULL)",[workspaceId]);
    return (result.rowCount??0)>0;
   });
  },
@@ -103,8 +103,8 @@ export const claimsRepository = {
   return withTransaction(async db => {
    // The old credential survives any insert/revoke/promote failure.
    await db.query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE",[input.workspaceId]);
+   await db.query("UPDATE oauth_connections SET status='revoked',access_token_encrypted='',refresh_token_encrypted=NULL,updated_at=now() WHERE workspace_id=$1 AND provider='google_gbp' AND (status IN ('active','expired','error') OR access_token_encrypted <> '' OR refresh_token_encrypted IS NOT NULL)",[input.workspaceId]);
    const row=(await db.query<{id:string}>("INSERT INTO oauth_connections(workspace_id,provider,account_ref,access_token_encrypted,refresh_token_encrypted,scopes,expires_at,status) VALUES($1,'google_gbp',$2,$3,$4,$5,$6,'expired') RETURNING id",[input.workspaceId,input.accountRef??null,input.accessTokenEncrypted,input.refreshTokenEncrypted,input.scopes,input.expiresAt])).rows[0];
-   await db.query("UPDATE oauth_connections SET status='revoked',updated_at=now() WHERE workspace_id=$1 AND provider='google_gbp' AND status='active'",[input.workspaceId]);
    await db.query("UPDATE oauth_connections SET status='active',updated_at=now() WHERE id=$1 AND status='expired'",[row.id]);
    // The "reconnect Google" action is only derived on a snapshot build, so without
    // this it stayed open after a successful connect until the next scan (never, on
@@ -155,11 +155,11 @@ export const claimCompletionStore = {
   * take the primary row unconditionally and rewrite its identity.
   */
  async primaryLocation(workspaceId:string):Promise<{id:string;place_id:string|null}|null> {
-  return (await getPool().query<{id:string;place_id:string|null}>("SELECT id,place_id FROM locations WHERE workspace_id=$1 AND is_primary=true",[workspaceId])).rows[0]??null;
+  return (await getPool().query<{id:string;place_id:string|null}>("SELECT id,place_id FROM locations WHERE workspace_id=$1 AND is_primary=true ORDER BY created_at,id",[workspaceId])).rows[0]??null;
  },
  /** Workspace-scoped on purpose: a job's location_id is only usable while that location is still this workspace's. */
- async location(workspaceId:string,locationId:string):Promise<{id:string;place_id:string|null;is_primary:boolean}|null> {
-  return (await getPool().query<{id:string;place_id:string|null;is_primary:boolean}>("SELECT id,place_id,is_primary FROM locations WHERE id=$1 AND workspace_id=$2",[locationId,workspaceId])).rows[0]??null;
+ async location(workspaceId:string,locationId:string):Promise<{id:string;place_id:string|null;is_primary:boolean;district:string|null;ig_handle:string|null;website_url:string|null}|null> {
+  return (await getPool().query<{id:string;place_id:string|null;is_primary:boolean;district:string|null;ig_handle:string|null;website_url:string|null}>("SELECT id,place_id,is_primary,district,ig_handle,website_url FROM locations WHERE id=$1 AND workspace_id=$2",[locationId,workspaceId])).rows[0]??null;
  },
  async updateLocation(id:string,fields:LocationFields):Promise<void> {
   await getPool().query("UPDATE locations SET name=$2,address=$3,district=$4,place_id=$5,ig_handle=$6,website_url=$7 WHERE id=$1",[id,fields.name,fields.address,fields.district,fields.place_id,fields.ig_handle,fields.website_url]);
@@ -182,8 +182,10 @@ export const claimCompletionStore = {
    [workspaceId,brand?.voice??null,brand?.approvedClaims?.length?brand.approvedClaims:null],
   );
  },
- async ensureUsage(input:{workspace_id:string;period:string;allowance:number|null}):Promise<void> {
-  await getPool().query("INSERT INTO workspace_usage(workspace_id,period,allowance) VALUES($1,$2,$3) ON CONFLICT(workspace_id,period) DO NOTHING",[input.workspace_id,input.period,input.allowance]);
+  async ensureUsage(input:{workspace_id:string;period:string}):Promise<void> {
+   await getPool().query(`INSERT INTO workspace_usage(workspace_id,period,allowance)
+    SELECT w.id,$2::text,CASE WHEN w.tier='paid' THEN NULL ELSE 3 END FROM workspaces w WHERE w.id=$1
+    ON CONFLICT(workspace_id,period) DO NOTHING`,[input.workspace_id,input.period]);
  },
  async hasClaimEvent(jobId:string):Promise<boolean> {return Boolean((await getPool().query("SELECT id FROM audit_events WHERE event='workspace.claimed' AND entity_id=$1 LIMIT 1",[jobId])).rows.length);},
  auditEvent: recordClaimAuditEvent,

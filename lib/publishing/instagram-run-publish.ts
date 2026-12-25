@@ -90,7 +90,7 @@ function definiteReason(code: InstagramGraphError["code"]): PublishFailureReason
 const isUnauthorized = (error: unknown): boolean => error instanceof InstagramGraphError && error.code === "unauthorized";
 
 export async function runInstagramPublish(
-  input: { workspaceId: string; deliveryId: string; actorId: string; imageUrl: string; caption: string },
+  input: { workspaceId: string; deliveryId: string; actorId: string; accountId: string; imageUrl: string; caption: string },
   deps: RunInstagramPublishDeps = {},
 ): Promise<RunInstagramPublishResult> {
   const repository = deps.repository ?? publishingRepository();
@@ -159,7 +159,12 @@ export async function runInstagramPublish(
 
   let outcome: Outcome;
   try {
-    outcome = await withToken(input.workspaceId, attempt);
+    outcome = await withToken(input.workspaceId, async (token, account) => {
+      // The delivery names one account. Active-connection changes must never
+      // redirect its write; fail before creating even a media container.
+      if (account.id !== input.accountId) return { kind: "failed", reason: "connection_missing" };
+      return attempt(token, account);
+    });
   } catch (error) {
     if (error instanceof InstagramConnectionError) {
       // Raised only before fn ran or after an unauthorized refusal: nothing was written.

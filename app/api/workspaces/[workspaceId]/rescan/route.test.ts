@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   tier: "paid" as string | null,
   readTier: vi.fn(),
   inFlightJob: vi.fn(),
+  assertScanConsent: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => ({ authorizeWorkspaceRequest: (...args: unknown[]) => mocks.authorizeWorkspaceRequest(...args) }));
@@ -20,6 +21,7 @@ vi.mock("@/lib/workspace/rescan", () => ({
   ensureMonthlySchedule: (...args: unknown[]) => mocks.ensureMonthlySchedule(...args),
 }));
 vi.mock("@/lib/repositories/rescan", () => ({ rescanRepository: () => ({tier: (...args: unknown[]) => mocks.readTier(...args), inFlightJob: (...args: unknown[]) => mocks.inFlightJob(...args)}) }));
+vi.mock("@/lib/scan/consent-gate", () => ({ assertScanConsent: (...args: unknown[]) => mocks.assertScanConsent(...args) }));
 
 const WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
 const LOCATION_ID = "22222222-2222-4222-8222-222222222222";
@@ -52,6 +54,7 @@ beforeEach(() => {
   mocks.tier = "paid";
   mocks.readTier.mockImplementation(async () => mocks.tier);
   mocks.inFlightJob.mockResolvedValue(null);
+  mocks.assertScanConsent.mockResolvedValue({ ok: true });
   mocks.enforceRateLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 1 });
   mocks.enqueueRescan.mockResolvedValue({ ok: true, jobId: "job-new", sourceJob: { id: "job-src", status: "done", place_id: "place-1", created_at: "2026-08-15T10:00:00Z", input_snapshot: { version: 2 } } });
   mocks.ensureMonthlySchedule.mockResolvedValue({ created: true });
@@ -231,6 +234,16 @@ describe("POST /api/workspaces/[workspaceId]/rescan reuses a live rescan", () =>
     expect(mocks.enforceRateLimit).not.toHaveBeenCalled();
     expect(mocks.enqueueRescan).not.toHaveBeenCalled();
     expect(mocks.ensureMonthlySchedule).not.toHaveBeenCalled();
+  });
+  it("retires a stale-consent live rescan and enqueues a fresh consented replacement", async () => {
+    mocks.authorizeWorkspaceRequest.mockResolvedValue(auth("owner"));
+    mocks.inFlightJob.mockResolvedValueOnce("job-stale").mockResolvedValueOnce(null);
+    mocks.assertScanConsent.mockResolvedValue({ ok: false, code: "consent_policy_stale", status: 403, correlationId: "c1" });
+    const res = await post({ locationId: LOCATION_ID });
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ jobId: "job-new" });
+    expect(mocks.assertScanConsent).toHaveBeenCalledWith("job-stale", expect.any(String));
+    expect(mocks.enqueueRescan).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ consent: expect.objectContaining({ policyVersion: "2026-07-28" }) }));
   });
   it("still refuses a lite workspace and a viewer before looking for a live rescan", async () => {
     mocks.authorizeWorkspaceRequest.mockResolvedValue(auth("owner"));

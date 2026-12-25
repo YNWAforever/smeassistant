@@ -1,4 +1,5 @@
 import type { Finding } from "@sme-scanner/scoring";
+import type { SummaryInput } from "@/lib/llm-summary";
 import { weightedImpact } from "./weighted-impact";
 
 /**
@@ -26,6 +27,7 @@ import { weightedImpact } from "./weighted-impact";
 
 export type SummaryLocale = "zh-HK" | "en" | "zh-TW";
 export type SummaryColumn = "summary_zh" | "summary_en" | "summary_tw";
+export const REPORT_SUMMARY_RETRY_SECONDS = 60;
 
 export interface ExecutiveSummarySource {
   jobId: string;
@@ -40,19 +42,7 @@ export interface ExecutiveSummarySource {
 export interface ExecutiveSummaryDeps {
   configured: () => boolean;
   generate: (
-    input: {
-      business_name: string;
-      industry: string;
-      district: string;
-      overall_score: number;
-      top_findings: Array<{
-        module: string;
-        message: string;
-        score_impact: number;
-        /** Same finding's effect on the headline: score_impact x the module weight. */
-        overall_impact: number;
-      }>;
-    },
+    input: SummaryInput,
     locale: SummaryLocale,
   ) => Promise<string | null>;
   /** Persist the generated value. Fire-and-forget: never awaited on the render path. */
@@ -111,7 +101,7 @@ export async function resolveExecutiveSummary(
         };
       }),
     },
-    locale as SummaryLocale,
+    locale === "en" || locale === "zh-TW" ? locale : "zh-HK",
   );
 
   // llmComplete returns null on every failure — timeout, bad key, malformed

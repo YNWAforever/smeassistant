@@ -1,5 +1,4 @@
 import type { ClaimCompletionStore } from "@/lib/repositories/claims";
-import { deliveryAllowanceForTier } from "@/lib/workspace/entitlement";
 import { slugify } from "@/lib/workspace/slug";
 
 /**
@@ -202,15 +201,22 @@ export async function completeWorkspaceClaim(
   // resumes at step 4 and re-sends the first shop's prefilled name. So for any
   // other location the name and address come from the claimed job's own
   // evidence, which is what this claim is actually about.
+  const stored = target ? await db.location(workspace.id, target.id) : null;
+  // Replay of an already attached job must not restore scan metadata over a
+  // handle, website or district the owner has since edited. A new job for the
+  // same listing still refreshes those fields from the new scan.
+  const replayingAttachedJob = Boolean(attached && stored);
   const locationFields = {
     name: (targetIsPrimary ? input.primaryLocation.name.trim() : optionalString(job.business_name)) || input.primaryLocation.name.trim(),
     address: (targetIsPrimary ? optionalString(input.primaryLocation.address) : null) ?? snapshotString(snapshot, [["address"]]),
-    district: optionalString(job.district) ?? snapshotString(snapshot, [["district"]]),
-    place_id: placeId,
-    ig_handle: normaliseHandle(
+    // A replay must not restore scan metadata over a handle, website or
+    // district the owner has already confirmed or edited.
+    district: replayingAttachedJob && stored && "district" in stored ? stored.district : optionalString(job.district) ?? snapshotString(snapshot, [["district"]]),
+    place_id: replayingAttachedJob ? stored?.place_id ?? placeId : placeId,
+    ig_handle: replayingAttachedJob && stored && "ig_handle" in stored ? stored.ig_handle : normaliseHandle(
       optionalString(job.ig_handle) ?? snapshotString(snapshot, [["instagramHandle"], ["ig_handle"], ["ig", "handle"]]),
     ),
-    website_url: optionalString(job.website_url) ?? snapshotString(snapshot, [["websiteUrl"], ["website_url"]]),
+    website_url: replayingAttachedJob && stored && "website_url" in stored ? stored.website_url : optionalString(job.website_url) ?? snapshotString(snapshot, [["websiteUrl"], ["website_url"]]),
   };
 
   let locationId: string;
@@ -219,13 +225,25 @@ export async function completeWorkspaceClaim(
     await db.updateLocation(locationId, locationFields);
   } else {
     const slug = await db.locationSlug(workspace.id, slugify(locationFields.name));
-    const created = await db.insertLocation({ workspace_id: workspace.id, slug, is_primary: primary === null, ...locationFields });
-    locationId = created.id;
+    try {
+      const created = await db.insertLocation({ workspace_id: workspace.id, slug, is_primary: primary === null, ...locationFields });
+      locationId = created.id;
+    } catch (error) {
+      const primaryRace = typeof error === "object" && error && "code" in error && error.code === "23505" && "constraint" in error && error.constraint === "locations_one_primary_idx";
+      if (!(primary === null && primaryRace)) throw error;
+      const raced = await db.primaryLocation(workspace.id);
+      if (!raced) throw error;
+      if (placeId && raced.place_id === placeId) locationId = raced.id;
+      else {
+        const created = await db.insertLocation({ workspace_id: workspace.id, slug: await db.locationSlug(workspace.id, slugify(locationFields.name)), is_primary: false, ...locationFields });
+        locationId = created.id;
+      }
+    }
   }
   await db.attachLocation(job.id, locationId);
   // Conflict-ignore preserves previously edited brand and money-bearing usage.
   await db.ensureBrand(workspace.id, { voice: input.brandVoice ?? null, approvedClaims: input.approvedClaims ?? null });
-  await db.ensureUsage({ workspace_id: workspace.id, period: claimPeriod(timezone, now()), allowance: deliveryAllowanceForTier(workspace.tier) });
+  await db.ensureUsage({ workspace_id: workspace.id, period: claimPeriod(timezone, now()) });
 
   await buildSnapshot(job.id, workspace.id, locationId);
   await deriveActions(job.id, workspace.id, locationId);

@@ -309,6 +309,16 @@ describe("pre-stream failures are JSON with the assistant route's status mapping
     expect(await res.json()).toEqual({ error: "not_found" });
     expect(mocks.enforceRateLimit).not.toHaveBeenCalled();
   });
+  it("refuses a substituted location and a conversation outside the manager's stored scope", async () => {
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", [LOCATION_ID, OTHER_LOCATION_ID]));
+    expect((await send(body({ locationId: OTHER_LOCATION_ID }))).status).toBe(404);
+    expect(mocks.runStudioTurn).not.toHaveBeenCalled();
+    mocks.enforceRateLimit.mockClear();
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", [LOCATION_ID]));
+    mocks.getConversation.mockResolvedValueOnce({ ...row, location_id: OTHER_LOCATION_ID });
+    expect((await send(body())).status).toBe(404);
+    expect(mocks.runStudioTurn).not.toHaveBeenCalled();
+  });
 
   it("rate-limits per user under studio_message, fail-closed, before the budget", async () => {
     mocks.enforceRateLimit.mockResolvedValue({ allowed: false, retryAfterSeconds: 42 });

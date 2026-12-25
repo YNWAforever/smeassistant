@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { Pool } from "pg";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { additionalFunctions, additionalIndexes, additionalTables, additionalTriggers, billingColumns, billingConstraints, catalogQueries, changedFunctions, insightConnectionColumn, insightConnectionFk, postStudioTables, studioColumns, studioConstraints, studioIndexes, verifyCatalog } from "./catalog";
+import { additionalFunctions, additionalIndexes, additionalTables, additionalTriggers, billingColumns, billingConstraints, catalogQueries, changedFunctions, insightConnectionColumn, insightConnectionFk, postStudioTables, reportSummaryColumns, reportSummaryConstraints, studioColumns, studioConstraints, studioIndexes, unlockFingerprintColumn, verifyCatalog } from "./catalog";
 
 vi.mock("node:fs/promises", () => ({ readFile: vi.fn() }));
 
@@ -13,7 +13,7 @@ const resourceTables=["conversation_document_versions","conversation_research_ac
 const notNull = { table_name: "workspaces", column_name: "timezone", convalidated: true, conenforced: true, key_count: 1 };
 const revisionColumn=(table_name:string,column_name:string,data_type:string,udt_name:string,is_nullable:string,column_default:string|null)=>({table_name,column_name,data_type,udt_name,is_nullable,column_default});
 const revisionColumns=[revisionColumn('brand_profiles','current_revision_id','uuid','uuid','YES',null),revisionColumn('brand_revisions','id','uuid','uuid','NO','gen_random_uuid()'),revisionColumn('brand_revisions','workspace_id','uuid','uuid','NO',null),revisionColumn('brand_revisions','profile','jsonb','jsonb','NO',null),revisionColumn('brand_revisions','actor_id','uuid','uuid','YES',null),revisionColumn('brand_revisions','created_at','timestamp with time zone','timestamptz','NO','now()'),revisionColumn('brand_revisions','source','text','text','NO',null)];
-const revisionNotNull=revisionColumns.filter(c=>c.is_nullable==='NO').map(c=>({...notNull,table_name:c.table_name,column_name:c.column_name}));
+const additionalNotNull=[...revisionColumns,...studioColumns,...billingColumns,...reportSummaryColumns].filter(c=>c.is_nullable==='NO').map(c=>({...notNull,table_name:c.table_name,column_name:c.column_name}));
 const constraint=(table_name:string,name:string,type:string,definition:string)=>({table_name,name,type,definition});
 const revisionConstraints=[constraint('brand_profiles','brand_profiles_current_revision_fkey','f','FOREIGN KEY (workspace_id, current_revision_id) REFERENCES brand_revisions(workspace_id, id)'),constraint('brand_revisions','brand_revisions_actor_id_fkey','f','FOREIGN KEY (actor_id) REFERENCES app_users(id)'),constraint('brand_revisions','brand_revisions_pkey','p','PRIMARY KEY (id)'),constraint('brand_revisions','brand_revisions_profile_check','c',"CHECK ((jsonb_typeof(profile) = 'object'::text))"),constraint('brand_revisions','brand_revisions_source_check','c',"CHECK ((source = ANY (ARRAY['baseline'::text, 'save'::text])))"),constraint('brand_revisions','brand_revisions_workspace_id_fkey','f','FOREIGN KEY (workspace_id) REFERENCES workspaces(id)'),constraint('brand_revisions','brand_revisions_workspace_id_id_key','u','UNIQUE (workspace_id, id)')];
 const revisionIndexes=[{tablename:'brand_revisions',indexname:'brand_revisions_history_idx',indexdef:'CREATE INDEX brand_revisions_history_idx ON public.brand_revisions USING btree (workspace_id, created_at DESC, id DESC)'},{tablename:'brand_revisions',indexname:'brand_revisions_pkey',indexdef:'CREATE UNIQUE INDEX brand_revisions_pkey ON public.brand_revisions USING btree (id)'},{tablename:'brand_revisions',indexname:'brand_revisions_workspace_id_id_key',indexdef:'CREATE UNIQUE INDEX brand_revisions_workspace_id_id_key ON public.brand_revisions USING btree (workspace_id, id)'}];
@@ -22,9 +22,12 @@ function metadataPool(options: { version?: number; notNullRows?: Row[]; nullable
   const version = options.version ?? 180006;
   const metadata: Record<string, Row[]> = {
     tables: [...legacy.tables, { name: "app_users", rls: true }, { name: "auth_identities", rls: true },{name:'brand_revisions',rls:true},...resourceTables.map(name=>({name,rls:true})),...additionalTables.map(name=>({name,rls:true})),...postStudioTables.map(name=>({name,rls:true}))],
-    columns: [...revisionColumns,{ ...column, is_nullable: options.nullable ? "YES" : "NO" },...studioColumns,...billingColumns,insightConnectionColumn],
-    constraints: [constraint("oauth_connections","oauth_connections_provider_check","c", "CHECK ((provider = ANY (ARRAY['instagram'::text, 'google_gbp'::text, 'ga4'::text, 'google_gsc'::text])))"),...revisionConstraints,...studioConstraints,...billingConstraints,insightConnectionFk,options.changedCheck ? { ...check, definition: "CHECK ((timezone <> 'UTC'::text))" } : check, ...(version >= 180000 ? [notNull,...revisionNotNull].map(c=>({table_name:c.table_name,name:`${c.column_name}_not_null`,type:'n',definition:`NOT NULL ${c.column_name}`})) : [])],
-    indexes: [...revisionIndexes,...additionalIndexes.filter(index => !index.indexname.startsWith("studio_")),...studioIndexes],
+    columns: [...revisionColumns,{ ...column, is_nullable: options.nullable ? "YES" : "NO" },...studioColumns,...billingColumns,...reportSummaryColumns,insightConnectionColumn,unlockFingerprintColumn],
+    constraints: [constraint("oauth_connections","oauth_connections_provider_check","c", "CHECK ((provider = ANY (ARRAY['instagram'::text, 'google_gbp'::text, 'ga4'::text, 'google_gsc'::text])))"),...revisionConstraints,...studioConstraints,...billingConstraints,...reportSummaryConstraints,insightConnectionFk,options.changedCheck ? { ...check, definition: "CHECK ((timezone <> 'UTC'::text))" } : check, ...(version >= 180000 ? [notNull,...additionalNotNull].map(c=>({table_name:c.table_name,name:`${c.column_name}_not_null`,type:'n',definition:`NOT NULL ${c.column_name}`})) : [])],
+    indexes: [...revisionIndexes,...additionalIndexes.filter(index => !index.indexname.startsWith("studio_")),...studioIndexes, {
+      tablename: 'deliveries', indexname: 'deliveries_active_publish_target_key',
+      indexdef: "CREATE UNIQUE INDEX deliveries_active_publish_target_key ON public.deliveries USING btree (target_ref) WHERE ((mode = 'publish'::text) AND (((channel = 'google_business'::text) AND (state = ANY (ARRAY['publishing'::text, 'published'::text]))) OR ((channel = 'instagram'::text) AND (state = 'publishing'::text))))",
+    }],
     triggers: additionalTriggers.map(name => ({ name })),
     functions: [...additionalFunctions, ...changedFunctions].map(name => ({ name })),
     enums: [],
@@ -34,10 +37,11 @@ function metadataPool(options: { version?: number; notNullRows?: Row[]; nullable
     let rows: Row[];
     if (category) rows = metadata[category];
     else if (sql.includes("server_version_num")) rows = [{ version }];
-    else if (sql.includes("attnotnull")) rows = [...revisionNotNull,notNull].map(({table_name,column_name})=>({table_name,column_name}));
-    else if (sql.includes("k.contype='n'")) rows = [...revisionNotNull,...(options.notNullRows ?? [notNull])];
+    else if (sql.includes("attnotnull")) rows = [...additionalNotNull,notNull].map(({table_name,column_name})=>({table_name,column_name}));
+    else if (sql.includes("k.contype='n'")) rows = [...additionalNotNull,...(options.notNullRows ?? [notNull])];
     else if (sql.includes("FROM pg_policies")) rows = [...["workspaces", "app_users", "auth_identities"].map(tablename => ({ tablename, roles: ["sme_app_runtime"], cmd: "ALL", qual: "true", with_check: "true" })),{tablename:'brand_revisions',roles:['sme_app_runtime'],cmd:'INSERT',qual:null,with_check:'true'},{tablename:'brand_revisions',roles:['sme_app_runtime'],cmd:'SELECT',qual:'true',with_check:null},...resourceTables.flatMap(tablename=>(tablename==='conversation_document_versions'?['INSERT','SELECT']:['INSERT','SELECT','UPDATE']).map(cmd=>({tablename,roles:['sme_app_runtime'],cmd,qual:cmd==='INSERT'?null:'true',with_check:cmd==='SELECT'?null:'true'}))),...additionalTables.map(tablename=>({tablename,roles:['sme_app_runtime'],cmd:'ALL',qual:'true',with_check:'true'})),...postStudioTables.map(tablename=>({tablename,roles:['sme_app_runtime'],cmd:'ALL',qual:'true',with_check:'true'}))];
     else if(sql.includes("role_table_grants") && (sql.includes("table_name='brand_revisions'")||sql.includes("table_name='conversation_document_versions'"))) rows=[{privilege_type:'INSERT'},{privilege_type:'SELECT'}];
+    else if (sql.includes("role_table_grants") && sql.includes("table_name='report_summary_runs'")) rows = ['INSERT', 'SELECT', 'UPDATE'].map(privilege_type => ({ privilege_type }));
     else if (sql.includes("role_table_grants") || sql.includes("aclexplode")) rows = [];
     else if (sql.startsWith("SELECT count(*) AS count FROM public.")) rows = [{ count: "0" }];
     else throw new Error(`Unexpected verifier query: ${sql}`);
@@ -50,10 +54,10 @@ beforeEach(() => { vi.mocked(readFile).mockResolvedValue(JSON.stringify(legacy))
 
 describe("T-19 PostgreSQL NOT NULL catalog compatibility", () => {
   it("accepts the unchanged PostgreSQL 16 representation", async () => {
-    await expect(verifyCatalog(metadataPool({ version: 160014 }).pool)).resolves.toMatchObject({ constraints: 38, seededRows: 0 });
+    await expect(verifyCatalog(metadataPool({ version: 160014 }).pool)).resolves.toMatchObject({ constraints: 44, seededRows: 0 });
   });
   it("accepts PostgreSQL 18 only after validating its redundant NOT NULL metadata", async () => {
-    await expect(verifyCatalog(metadataPool().pool)).resolves.toMatchObject({ constraints: 38, notNullConstraints: 6, seededRows: 0 });
+    await expect(verifyCatalog(metadataPool().pool)).resolves.toMatchObject({ constraints: 44, notNullConstraints: additionalNotNull.length + 1, seededRows: 0 });
   });
   it.each([
     ["missing constraint", []],

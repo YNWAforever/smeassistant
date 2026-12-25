@@ -3,7 +3,7 @@ import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // Only immutable SQL and explicitly recorded migration evidence are historical.
 const historical = new Set(['docs/integration/neon-dependency-map.json','test/integration/fixtures/legacy-final-catalog.json']);
-const ignoredDirectories = new Set(['node_modules','.git','.next','.superpowers','test-results','playwright-report']);
+const ignoredDirectories = new Set(['node_modules','.git','.next','.superpowers','.team','.worktrees','test-results','playwright-report']);
 const retired = 'supa' + 'base';
 const forbidden = new RegExp('@'+retired+'(?:/|\\b)|'+retired+'(?:Client|Server)|'+retired+'\\.(?:co|in)|(?:NEXT_PUBLIC_)?'+retired+'_\\w+|(?:from|import|require\\s*\\()[^\\n]*(?:lib/|\\.\\.?/)'+retired+'|post'+'grest|/rest/'+'v1', 'i');
 // User-approved exception: runtime-reachable Neon error helpers, not a service client.

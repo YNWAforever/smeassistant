@@ -49,7 +49,8 @@
     "factsNeeded": "Needed more facts",
     "unconfirmedBusinessFact": "The draft includes an unconfirmed address or visit invitation and was withheld. Confirm the current business facts before trying again; your existing draft is safe.",
     "invalidOutput": "Draft could not be read",
-    "noModelOutput": "The AI returned no text. No new draft was saved."
+    "noModelOutput": "The AI returned no text. No new draft was saved.",
+    "newerVersionSaved": "A newer draft was saved while this draft was generating. Your newer draft is unchanged; reload before trying again."
   },
   "problems": {
     "homeTitle": "Needs attention",

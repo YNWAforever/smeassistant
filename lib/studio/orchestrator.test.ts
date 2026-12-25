@@ -260,7 +260,7 @@ describe("shared Studio work deadline", () => {
     }));
     const assistant = log.appends.find(message => message.role === "assistant");
     expect(assistant?.content).toContain("Useful partial answer");
-    expect(assistant?.usage).toMatchObject({ inputTokens: 12, outputTokens: null });
+    expect(assistant?.usage).toEqual({ inputTokens: 32, outputTokens: null, costUsd: null });
     expect(result).toMatchObject({ ok: false, persisted: true });
     expect(log.events.at(-1)?.type).toBe("done");
   });
@@ -424,7 +424,7 @@ describe("runStudioTurn", () => {
       intent: null,
       model: "deepseek-v4.1-flash",
       promptVersion: "2026-12-10.studio.2",
-      usage: { inputTokens: 100, outputTokens: 40, costUsd: 0.000123 },
+      usage: { inputTokens: 120, outputTokens: 48, costUsd: 0.000123 },
     });
     expect(log.appends[1].parts[0]).toEqual({ kind: "text", text: "Hello owner" });
   });
@@ -744,9 +744,21 @@ describe("runStudioTurn", () => {
     expect(liveCalls[0]).toMatchObject({ intentId: "explain_priority", surface: "studio", locale: "en", context: { workspaceId: WORKSPACE_ID, locationId: LOCATION_ID, actionId: ACTION_ID } });
     const assistant = log.appends.at(-1)!;
     expect(assistant.intent).toBe("explain_priority");
+    expect(assistant.usage).toEqual({ inputTokens: 20, outputTokens: 8, costUsd: 0.000123 });
     expect(assistant.parts.map((part) => part.kind)).toEqual(["text", "evidence", "next_step", "warning"]);
     expect(assistant.parts[2]).toEqual({ kind: "next_step", step: { kind: "open_action", actionId: ACTION_ID } });
     expect(eventTypes(log)).toEqual(["status:reading", "user", "status:drafting", "status:finishing", "message", "done"]);
+  });
+  it("records an unmeasured classifier attempt as unknown rather than zero", async () => {
+    const log: CallLog = { events: [], appends: [], order: [] };
+    const llm = makeLlm(log, { classification: { intent: "answer" } });
+    llm.classify = async () => { throw new Error("transport lost after send"); };
+    const result = await runStudioTurn(baseInput(log, {
+      llm,
+      cost: (usage) => usage.inputTokens === null || usage.outputTokens === null ? null : 0.000123,
+    }));
+    expect(result.ok).toBe(true);
+    expect(log.appends.at(-1)?.usage).toEqual({ inputTokens: null, outputTokens: null, costUsd: null });
   });
 
   it("executes a draft intent and carries the action, version and stored run id on the artifact", async () => {
@@ -927,7 +939,7 @@ describe("Stop (server-side cancel)", () => {
     expect(assistant[0].content).not.toContain("Half an ans");
     expect(assistant[0].parts).toEqual([{ kind: "text", text: studioText("en").notices.stopped }]);
     // Tokens already used are recorded; nothing further is spent.
-    expect(assistant[0].usage).toEqual({ inputTokens: 90, outputTokens: 3, costUsd: 0.000123 });
+    expect(assistant[0].usage).toEqual({ inputTokens: 110, outputTokens: 11, costUsd: 0.000123 });
     expect(eventTypes(log).slice(-2)).toEqual(["message", "done"]);
   });
 

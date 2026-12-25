@@ -56,12 +56,11 @@ export function IntegrationsView({ locale, workspaceSlug, workspaceId, timezone,
       capability: googleCapability,
       lastSync: model.google.updatedAt ? formatDateTime(model.google.updatedAt, locale, timezone) : "—",
       scope: pc.readProfileAndReviews,
-      // Disconnect is offered only while a connection is actually active:
-      // there is nothing to withdraw from an expired or revoked one, and the
-      // route would answer `disconnected: false` anyway.
+      // Expired/error/revoked rows remain withdrawable so old sealed tokens can
+      // be cleared, not merely hidden behind an "active" status.
       // Without OAuth configuration the start route answers 503 JSON, so the
       // link would strand the owner on a raw error body; say so here instead.
-      action: <>{googleNeedsReauth && googleConfigured && <p className="limitation-note" role="status"><TriangleAlert /> {reauthNote}</p>}{!googleConfigured && <p className="limitation-note" role="status"><TriangleAlert /> {googleUnavailableNote}</p>}{googleConfigured ? <Button asChild variant={googleOk ? "outline" : "default"}><a href={`/api/oauth/google/start?workspace=${encodeURIComponent(workspaceSlug)}&locale=${locale}`}>{googleConnectLabel}</a></Button> : <Button variant="outline" disabled>{googleConnectLabel}</Button>}{googleOk && <GoogleDisconnectButton locale={locale} workspaceId={workspaceId} />}</>,
+      action: <>{googleNeedsReauth && googleConfigured && <p className="limitation-note" role="status"><TriangleAlert /> {reauthNote}</p>}{!googleConfigured && <p className="limitation-note" role="status"><TriangleAlert /> {googleUnavailableNote}</p>}{googleConfigured ? <Button asChild variant={googleOk ? "outline" : "default"}><a href={`/api/oauth/google/start?workspace=${encodeURIComponent(workspaceSlug)}&locale=${locale}`}>{googleConnectLabel}</a></Button> : <Button variant="outline" disabled>{googleConnectLabel}</Button>}{(googleOk || googleNeedsReauth) && <GoogleDisconnectButton locale={locale} workspaceId={workspaceId} />}</>,
       badge: null,
     },
     {

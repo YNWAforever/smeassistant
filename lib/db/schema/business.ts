@@ -354,7 +354,7 @@ export const deliveries = pgTable("deliveries", {
  check("deliveries_state_check", sql.raw("(state = ANY (ARRAY['export_ready'::text, 'exported'::text, 'scheduled'::text, 'publishing'::text, 'published'::text, 'failed'::text, 'cancelled'::text]))")),
  foreignKey({name:"deliveries_version_id_fkey",columns:[t.versionId],foreignColumns:[((): AnyPgColumn => outputVersions.id)()]}).onDelete("cascade"),
  foreignKey({name:"deliveries_workspace_id_fkey",columns:[t.workspaceId],foreignColumns:[((): AnyPgColumn => workspaces.id)()]}).onDelete("cascade"),
- uniqueIndex("deliveries_active_publish_target_key").using("btree", sql.raw("target_ref")).where(sql.raw("((mode = 'publish'::text) AND (state = ANY (ARRAY['publishing'::text, 'published'::text])))")),
+ uniqueIndex("deliveries_active_publish_target_key").using("btree", sql.raw("target_ref")).where(sql.raw("((mode = 'publish'::text) AND (((channel = 'google_business'::text) AND (state = ANY (ARRAY['publishing'::text, 'published'::text]))) OR ((channel = 'instagram'::text) AND (state = 'publishing'::text))))")),
  uniqueIndex("deliveries_active_publish_version_key").using("btree", sql.raw("version_id")).where(sql.raw("((mode = 'publish'::text) AND (state = ANY (ARRAY['publishing'::text, 'published'::text])))")),
  pgPolicy("server_application", {for:"all", to:"sme_app_runtime", using:sql`true`, withCheck:sql`true`}),
 ]).enableRLS();
@@ -607,6 +607,7 @@ export const reportAccessGrants = pgTable("report_access_grants", {
  revokedAt: timestamp("revoked_at", {withTimezone:true, mode:"string"}),
  lastUsedAt: timestamp("last_used_at", {withTimezone:true, mode:"string"}),
  createdAt: timestamp("created_at", {withTimezone:true, mode:"string"}).notNull().default(sql.raw("now()")),
+ requestFingerprint: text("request_fingerprint"),
 }, t => [
  check("report_access_grants_idempotency_key_check", sql.raw("(btrim(idempotency_key) <> ''::text)")),
  foreignKey({name:"report_access_grants_job_id_fkey",columns:[t.jobId],foreignColumns:[((): AnyPgColumn => auditJobs.id)()]}).onDelete("cascade"),

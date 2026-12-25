@@ -23,6 +23,7 @@ vi.mock("@/lib/auth", async (importOriginal) => ({
 }));
 vi.mock("@/lib/repositories/studio", () => ({
   studioRepository: () => ({ getConversation: mocks.getConversation, listConversationTranscript: mocks.listConversationTranscript }),
+  STUDIO_TRANSCRIPT_PAGE_SIZE: 500,
   toStudioConversation: (row: Record<string, unknown>) => ({
     id: row.id,
     title: row.title,
@@ -118,6 +119,21 @@ describe("conversation transcript export", () => {
     }));
     expect(JSON.stringify(mocks.recordNeonEvent.mock.calls)).not.toContain("Start with reviews.");
   });
+  it("exports every page instead of truncating the transcript at one bounded read", async () => {
+    const page = Array.from({ length: 500 }, (_, index) => ({ ...messages[0], id: `m${index + 1}`, seq: index + 1, content: index === 0 ? "Opening note" : index === 499 ? "Page one tail" : `Note ${index + 1}` }));
+    const tail = [{ ...messages[1], id: "m501", seq: 501, content: "Newest saved answer" }];
+    mocks.listConversationTranscript.mockReset().mockResolvedValueOnce(page).mockResolvedValueOnce(tail);
+    const response = await get();
+    expect(response.status).toBe(200);
+    const markdown = await response.text();
+    expect(markdown).toContain("Opening note");
+    expect(markdown).toContain("Page one tail");
+    expect(markdown).toContain("Newest saved answer");
+    expect(mocks.listConversationTranscript).toHaveBeenCalledTimes(2);
+    expect(mocks.listConversationTranscript.mock.calls[0][0]).toMatchObject({ limit: 500 });
+    expect(mocks.listConversationTranscript.mock.calls[1][0]).toMatchObject({ limit: 500, afterSeq: 500 });
+    expect(mocks.recordNeonEvent).toHaveBeenCalledWith(expect.objectContaining({ payload: { surface: "conversation", messages: 501 } }));
+  });
 
   it("allows a shared viewer and returns 404 for a foreign conversation", async () => {
     mocks.getConversation.mockResolvedValueOnce({ ...row, access_role: "viewer" });
@@ -126,6 +142,13 @@ describe("conversation transcript export", () => {
     mocks.getConversation.mockResolvedValueOnce(null);
     expect((await get()).status).toBe(404);
     expect(mocks.listConversationTranscript).toHaveBeenCalledTimes(1);
+  });
+  it("does not export a conversation outside a scoped manager's stored location scope", async () => {
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", ["77777777-7777-4777-8777-777777777777"]));
+    const response = await get();
+    expect(response.status).toBe(404);
+    expect(mocks.listConversationTranscript).not.toHaveBeenCalled();
+    expect(mocks.recordNeonEvent).not.toHaveBeenCalled();
   });
 
   it("maps a limiter refusal to 429 and an unexpected failure to 503", async () => {

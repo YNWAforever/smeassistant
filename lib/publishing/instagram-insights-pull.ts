@@ -44,6 +44,8 @@ export const INSTAGRAM_INSIGHT_WINDOW_DAYS = 7;
 export const INSTAGRAM_INSIGHTS_RECENT_MEDIA = 5;
 /** Retention chosen in the plan (§9 decision 6): observations older than a year are removed on the next pull. */
 export const INSTAGRAM_INSIGHTS_RETENTION_DAYS = 365;
+/** Shared Graph-call budget inside the 60 s route, leaving room for storage/audit. */
+export const INSTAGRAM_INSIGHTS_OPERATION_BUDGET_MS = 40_000;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -175,6 +177,12 @@ export async function pullInstagramInsights(
   };
   const withToken = deps.withToken ?? withInstagramAccessToken;
   const now = deps.now ?? Date.now;
+  const deadline = now() + INSTAGRAM_INSIGHTS_OPERATION_BUDGET_MS;
+  const remainingTimeout = (): number => {
+    const remaining = deadline - now();
+    if (!Number.isFinite(remaining) || remaining <= 0) throw new InstagramGraphError("provider_unavailable", null);
+    return Math.max(1, Math.min(10_000, Math.floor(remaining)));
+  };
 
   try {
     return await withToken(
@@ -190,7 +198,7 @@ export async function pullInstagramInsights(
             period: "day",
             since: Math.floor(now() / 1000) - INSTAGRAM_INSIGHT_WINDOW_DAYS * 24 * 60 * 60,
             until: Math.floor(now() / 1000),
-          });
+          }, { timeoutMs: remainingTimeout() });
           for (const metric of INSTAGRAM_ACCOUNT_METRICS) {
             rows.push(...pointRows(generation.id, account.id, "account", null, metric, points.filter((point) => point.metric === metric), "day"));
           }
@@ -205,7 +213,7 @@ export async function pullInstagramInsights(
         let mediaUnavailable: InstagramInsightsUnavailableReason | null = null;
         let media: InstagramRecentMedia[] = [];
         try {
-          media = await graph.listRecentMedia(accessToken, account.id, { limit: INSTAGRAM_INSIGHTS_RECENT_MEDIA });
+          media = await graph.listRecentMedia(accessToken, account.id, { limit: INSTAGRAM_INSIGHTS_RECENT_MEDIA, timeoutMs: remainingTimeout() });
           mediaScanned = media.length;
         } catch (error) {
           if (error instanceof InstagramGraphError && error.code === "unauthorized") throw error;
@@ -213,7 +221,7 @@ export async function pullInstagramInsights(
         }
         for (const item of media) {
           try {
-            const points = await graph.getMediaInsights(accessToken, item.id, INSTAGRAM_MEDIA_METRICS);
+            const points = await graph.getMediaInsights(accessToken, item.id, INSTAGRAM_MEDIA_METRICS, { timeoutMs: remainingTimeout() });
             for (const metric of INSTAGRAM_MEDIA_METRICS) {
               rows.push(...pointRows(generation.id, account.id, "media", item.id, metric, points.filter((point) => point.metric === metric), "lifetime"));
             }

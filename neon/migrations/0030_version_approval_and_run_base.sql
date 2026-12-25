@@ -1,0 +1,144 @@
+-- Version state fences for in-flight work (24 Dec 2026).
+--
+-- 1. A review decision may close a draft, never revoke an approval. Approval is
+--    the authority an export names; a stale review tab must receive
+--    version_closed instead of clearing approved_by/approved_at.
+-- 2. Every generated version names the head it was queued against (an explicit
+--    null for empty history). A newer save wins; stale generation is preserved
+--    on its failed run and never supersedes the owner's draft.
+--
+-- Forward-only: earlier migrations and their replay checks are unchanged.
+CREATE OR REPLACE FUNCTION public.decide_output_version(p_version_id uuid, p_actor uuid, p_decision text, p_comment text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+declare
+  v public.output_versions%rowtype;
+begin
+  if p_decision not in ('changes_requested', 'rejected') then
+    raise exception using errcode = 'P0001', message = 'invalid_decision';
+  end if;
+
+  select * into v from public.output_versions where id = p_version_id for update;
+  if not found then
+    raise exception using errcode = 'P0001', message = 'version_not_found';
+  end if;
+  if v.approval_state in ('approved', 'rejected', 'superseded') then
+    raise exception using errcode = 'P0001', message = 'version_closed';
+  end if;
+  if v.approval_state = p_decision then
+    return jsonb_build_object('kind', 'already-decided', 'version_id', v.id, 'version_no', v.version_no, 'decision', p_decision);
+  end if;
+
+  update public.output_versions
+  set approval_state = p_decision,
+      reviewer_comment = p_comment,
+      approved_by = null,
+      approved_at = null,
+      delivery_state = case when delivery_state = 'export_ready' then 'not_requested' else delivery_state end
+  where id = v.id;
+
+  insert into public.audit_events (workspace_id, actor_type, actor_id, event, entity_type, entity_id, payload)
+  values (v.workspace_id, 'user', p_actor,
+          case when p_decision = 'rejected' then 'version.rejected' else 'version.changes_requested' end,
+          'output_version', v.id,
+          jsonb_build_object('version_no', v.version_no, 'action_id', v.action_id, 'comment', p_comment));
+
+  return jsonb_build_object('kind', 'decided', 'version_id', v.id, 'version_no', v.version_no, 'decision', p_decision);
+end;
+$function$;
+
+REVOKE ALL ON FUNCTION public.decide_output_version(uuid, uuid, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.decide_output_version(uuid, uuid, text, text) TO sme_app_runtime;
+
+CREATE OR REPLACE FUNCTION public.create_output_version(p_action_id uuid, p_actor uuid, p_author_type text, p_action_run_id uuid, p_body text, p_alt text, p_meta jsonb, p_base_version_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+declare
+  a public.actions%rowtype;
+  r public.action_runs%rowtype;
+  previous public.output_versions%rowtype;
+  latest_id uuid;
+  next_no int;
+  new_id uuid;
+  assistant_draft boolean := false;
+  request_key text;
+begin
+  select * into a from public.actions where id = p_action_id for update;
+  if not found then
+    raise exception using errcode = 'P0001', message = 'version_not_found';
+  end if;
+
+  if p_action_run_id is not null then
+    select * into r from public.action_runs
+    where id = p_action_run_id and action_id = a.id and workspace_id = a.workspace_id;
+    if not found then
+      raise exception using errcode = 'P0001', message = 'artifact_scope_mismatch';
+    end if;
+    assistant_draft := coalesce(r.input->>'source' = 'assistant', false);
+    if assistant_draft then
+      if r.state <> 'succeeded' or p_author_type <> 'agent'
+         or p_base_version_id::text is distinct from r.input #>> '{context,versionId}' then
+        raise exception using errcode = 'P0001', message = 'version_conflict';
+      end if;
+      select * into previous from public.output_versions
+      where action_id = a.id and workspace_id = a.workspace_id
+        and action_run_id = r.id and author_type = 'agent'
+      order by version_no limit 1;
+      if found then
+        return jsonb_build_object('kind', 'created', 'version_id', previous.id, 'version_no', previous.version_no);
+      end if;
+    end if;
+  end if;
+
+  if p_author_type = 'user' then
+    request_key := 'version-save:' || encode(sha256(convert_to(jsonb_build_object(
+      'action', a.id, 'actor', p_actor, 'run', p_action_run_id, 'base', p_base_version_id,
+      'body', p_body, 'alt', p_alt, 'meta', coalesce(p_meta, '{}'::jsonb)
+    )::text, 'UTF8')), 'hex');
+    select v.* into previous from public.audit_events e
+    join public.output_versions v on v.id = e.entity_id
+      and v.workspace_id = e.workspace_id and v.action_id = a.id
+    where e.idempotency_key = request_key and e.workspace_id = a.workspace_id
+      and e.event = 'version.created' and e.entity_type = 'output_version';
+    if found then
+      return jsonb_build_object('kind', 'created', 'version_id', previous.id, 'version_no', previous.version_no);
+    end if;
+  end if;
+
+  select id into latest_id from public.output_versions
+  where action_id = a.id order by version_no desc limit 1;
+  -- The caller must name the head it read. Null explicitly means empty history,
+  -- including generated runs; no actor gets to append without checking a base.
+  if p_base_version_id is distinct from latest_id then
+    raise exception using errcode = 'P0001', message = 'version_conflict';
+  end if;
+
+  select coalesce(max(version_no), 0) + 1 into next_no
+  from public.output_versions where action_id = a.id;
+  update public.output_versions set approval_state = 'superseded'
+  where action_id = a.id and approval_state in ('draft', 'changes_requested');
+  insert into public.output_versions (
+    workspace_id, action_id, version_no, body, alt_text, meta,
+    author_type, author_user_id, action_run_id
+  ) values (
+    a.workspace_id, a.id, next_no, p_body, p_alt, coalesce(p_meta, '{}'::jsonb),
+    p_author_type, case when p_author_type = 'user' then p_actor else null end, p_action_run_id
+  ) returning id into new_id;
+
+  insert into public.audit_events (
+    workspace_id, location_id, actor_type, actor_id, event, entity_type, entity_id, payload, idempotency_key
+  ) values (
+    a.workspace_id, a.location_id, 'user', p_actor, 'version.created', 'output_version', new_id,
+    jsonb_build_object('version_no', next_no, 'action_id', a.id, 'author_type', p_author_type,
+      'base_version_id', p_base_version_id, 'action_run_id', p_action_run_id), request_key
+  );
+  return jsonb_build_object('kind', 'created', 'version_id', new_id, 'version_no', next_no);
+end;
+$function$;
+
+REVOKE ALL ON FUNCTION public.create_output_version(uuid, uuid, text, uuid, text, text, jsonb, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.create_output_version(uuid, uuid, text, uuid, text, text, jsonb, uuid) TO sme_app_runtime;

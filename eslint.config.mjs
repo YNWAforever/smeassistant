@@ -19,9 +19,12 @@ const eslintConfig = defineConfig([
     "test-results/**",
     // Generated local workflow logs and helper scripts; never application source.
     ".superpowers/**",
+    "work/**",
     "docs/archive/**",
     // Local agent worktrees and settings.
     ".claude/**",
+    ".team/**",
+    ".worktrees/**",
   ]),
   {
     // A leading underscore marks a parameter or binding that is unused on

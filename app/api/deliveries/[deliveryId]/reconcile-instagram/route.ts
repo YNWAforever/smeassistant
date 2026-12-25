@@ -3,7 +3,7 @@ import { authorizeWorkspaceRequest } from "@/lib/auth";
 import { consumeInstagramPublishLimits } from "@/lib/publishing/instagram-limits";
 import { reconcileInstagramDelivery, type InstagramReconcileResult } from "@/lib/publishing/instagram-reconcile";
 import { limitRefusal, readPublishUsage, unavailableResponse } from "@/lib/publishing/route-support";
-import { RECONCILE_AFTER_MS } from "@/lib/publishing/timing";
+import { INSTAGRAM_RECONCILE_AFTER_MS } from "@/lib/publishing/timing";
 import { publishingRepository, type PublishDelivery } from "@/lib/repositories/publishing";
 import { sendDeliveryNotices } from "@/lib/workspace/delivery-notices";
 
@@ -17,7 +17,7 @@ import { sendDeliveryNotices } from "@/lib/workspace/delivery-notices";
  * flag is off, so an uncertain row never strands after a rollback. A delivery
  * of another channel is not found here (its own route owns it). Owner, or
  * manager in the delivery's location. A delivery that is not `publishing`
- * reports its state; one younger than `RECONCILE_AFTER_MS` answers `too_soon`.
+ * reports its state; one younger than `INSTAGRAM_RECONCILE_AFTER_MS` answers `too_soon`.
  * A delivery this call newly counts sends the export route's in-app notices.
  */
 export const runtime = "nodejs";
@@ -51,7 +51,7 @@ export async function POST(_req: Request, { params }: { params: Promise<{ delive
   if (delivery.state !== "publishing") {
     return json({ deliveryId, state: delivery.state, counted: delivery.counted });
   }
-  if (Date.now() - Date.parse(delivery.createdAt) < RECONCILE_AFTER_MS) {
+  if (Date.now() - Date.parse(delivery.createdAt) < INSTAGRAM_RECONCILE_AFTER_MS) {
     return json({ deliveryId, state: "publishing", counted: false, reason: "too_soon" });
   }
 

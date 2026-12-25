@@ -1,5 +1,5 @@
-import { authorizeWorkspaceRequest } from "@/lib/auth";
-import { studioRepository, toStudioConversation, toStudioMessage } from "@/lib/repositories/studio";
+import { authorizeWorkspaceRequest, inLocationScope } from "@/lib/auth";
+import { STUDIO_TRANSCRIPT_PAGE_SIZE, studioRepository, toStudioConversation, toStudioMessage } from "@/lib/repositories/studio";
 import { authorizationOrUnavailable } from "@/lib/security/authorization-boundary";
 import { enforceRateLimit, rateLimitedResponse } from "@/lib/security/rate-limit";
 import { conversationStudioEnabled } from "@/lib/studio/flag";
@@ -53,13 +53,23 @@ export async function GET(
       actorId: auth.user.id,
       conversationId,
     });
-    if (!conversation) return studioError("not_found");
-    const rows = await repository.listConversationTranscript({
-      workspaceId,
-      actorId: auth.user.id,
-      conversationId,
-    });
-    const messages = rows.map((row) => toStudioMessage(row, auth.user.id));
+    if (!conversation || !inLocationScope(auth.membership, conversation.location_id)) return studioError("not_found");
+    const messages = [];
+    let afterSeq: number | undefined;
+    for (;;) {
+      const rows = await repository.listConversationTranscript({
+        workspaceId,
+        actorId: auth.user.id,
+        conversationId,
+        limit: STUDIO_TRANSCRIPT_PAGE_SIZE,
+        ...(afterSeq === undefined ? {} : { afterSeq }),
+      });
+      messages.push(...rows.map((row) => toStudioMessage(row, auth.user.id)));
+      if (rows.length < STUDIO_TRANSCRIPT_PAGE_SIZE) break;
+      const last = rows.at(-1)?.seq;
+      if (typeof last !== "number" || last === afterSeq) throw new Error("transcript_cursor_invalid");
+      afterSeq = last;
+    }
     const markdown = studioTranscriptMarkdown({
       locale,
       conversation: toStudioConversation(conversation),

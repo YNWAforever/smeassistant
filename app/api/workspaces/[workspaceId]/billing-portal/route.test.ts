@@ -52,10 +52,14 @@ describe("billing-portal", () => {
     const response = await request();
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ url: "https://billing.stripe.test/fixture" });
-    expect(state.portal).toHaveBeenCalledWith({
-      customer: "cus_fixture",
-      return_url: `http://localhost/en/owner/fixture/settings/billing`,
-    });
+    expect(state.portal).toHaveBeenCalledWith(
+      {
+        customer: "cus_fixture",
+        return_url: `http://localhost/en/owner/fixture/settings/billing`,
+      },
+      expect.objectContaining({ timeout: expect.any(Number), maxNetworkRetries: 0 }),
+    );
+    expect(state.portal.mock.calls[0][1].timeout).toBeLessThanOrEqual(5_000);
   });
 
   it("returns 409 no_subscription when open but the workspace has no Stripe customer yet", async () => {
@@ -67,6 +71,13 @@ describe("billing-portal", () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: "no_subscription" });
     expect(state.portal).not.toHaveBeenCalled();
+  });
+
+  it("returns 503 when the portal provider call exceeds its deadline", async () => {
+    state.portal.mockRejectedValue(new Error("billing_provider_deadline"));
+    const response = await request();
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "unavailable" });
   });
 
   it.each(["COMMERCIAL_CONTRACT_APPROVED", "STRIPE_HK_TIER_PRICE_ID", "STRIPE_TW_TIER_PRICE_ID", "STRIPE_WEBHOOK_SECRET"])("keeps existing customer management available when %s closes new sales", async (setting) => {
@@ -90,6 +101,14 @@ describe("billing-portal", () => {
     });
     const response = await request();
     expect(response.status).toBe(403);
+    expect(state.portal).not.toHaveBeenCalled();
+  });
+
+  it("reports a billing storage outage as 503, not an authorization denial", async () => {
+    state.load.mockResolvedValue({ access: { ok: true }, workspace: null, unavailable: true });
+    const response = await request();
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "unavailable" });
     expect(state.portal).not.toHaveBeenCalled();
   });
 });

@@ -253,6 +253,21 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon scan persistence", ()
    await assertScanConsent(claimed, randomUUID());
    expect((await runtime.query("SELECT status FROM audit_jobs WHERE id=$1", [claimed])).rows[0].status).toBe("collecting");
   });
+  it("retires only a consent-refused in-flight job whose lease is reclaimable, with one terminal event", async () => {
+   const stale = (await runtime.query("INSERT INTO audit_jobs(business_name,status,attempt_count,last_attempt_at) VALUES('Stale refused','collecting',1,now()-interval '31 minutes') RETURNING id")).rows[0].id;
+   const fresh = (await runtime.query("INSERT INTO audit_jobs(business_name,status,attempt_count,last_attempt_at) VALUES('Fresh refused','collecting',1,now()) RETURNING id")).rows[0].id;
+   for(const id of [stale,fresh]) await runtime.query("INSERT INTO consent_records(job_id,consent_type,granted,policy_version,locale) VALUES($1,'public_evidence',true,'previous','en')",[id]);
+   const nextPolicy={NODE_ENV:process.env.NODE_ENV,REPORT_CONSENT_POLICY_VERSION:"new"};
+   expect(await assertScanConsent(stale,randomUUID(),undefined,nextPolicy)).toMatchObject({ok:false,code:"consent_policy_stale",status:403});
+   expect((await runtime.query("SELECT status,failure_category FROM audit_jobs WHERE id=$1",[stale])).rows[0]).toEqual({status:"failed",failure_category:"consent_policy_stale"});
+   expect((await runtime.query("SELECT count(*)::int AS n FROM scan_events WHERE job_id=$1 AND event_name='scan_completed'",[stale])).rows[0].n).toBe(1);
+   expect(await jobsRepository.failRefusedScan(stale,"consent_policy_stale",randomUUID(),randomUUID())).toBe(false);
+   expect(await assertScanConsent(fresh,randomUUID(),undefined,nextPolicy)).toMatchObject({ok:false,code:"consent_policy_stale"});
+   expect((await runtime.query("SELECT status FROM audit_jobs WHERE id=$1",[fresh])).rows[0].status).toBe("collecting");
+   expect(await jobsRepository.failRefusedScan(fresh,"consent_policy_stale",randomUUID(),randomUUID())).toBe(false);
+   await runtime.query("UPDATE audit_jobs SET last_attempt_at=now()-interval '31 minutes' WHERE id=$1",[fresh]);
+   expect(await jobsRepository.failRefusedScan(fresh,"consent_policy_stale",randomUUID(),randomUUID())).toBe(true);
+  });
 
   // failQueued is the third terminal writer (after persist and fail): a
   // consent-refused scan gets its scan_completed so it is not a permanent

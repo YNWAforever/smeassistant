@@ -16,6 +16,16 @@ describe("retired transport exit gate", () => {
   const root=await mkdtemp(join(tmpdir(),'exit-gate-'));
   try { await mkdir(join(root,'sup'+'abase','migrations'),{recursive:true}); await writeFile(join(root,'sup'+'abase','migrations','0001.sql'),'-- historical'); await mkdir(join(root,'lib','historical'),{recursive:true}); await writeFile(join(root,'lib','historical','x.ts'),'const x = "SUP'+'ABASE_URL"'); expect(await scan(root)).toEqual(['lib/historical/x.ts']); } finally {await rm(root,{recursive:true,force:true});}
  });
+ it('does not scan local ignored nested checkouts', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'exit-gate-'));
+  try {
+   await mkdir(join(root, '.team', 'owner-weekly-pilot'), { recursive: true });
+   await writeFile(join(root, '.team', 'owner-weekly-pilot', 'old.ts'), "import x from '@supa" + "base/supabase-js'");
+   await mkdir(join(root, '.worktrees', 'old'), { recursive: true });
+   await writeFile(join(root, '.worktrees', 'old', 'old.ts'), 'const url = "https://project.supa' + 'base.co/rest/' + 'v1/jobs"');
+   expect(await scan(root)).toEqual([]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+ });
 });
 import { readFile } from "node:fs/promises";
 const legacy = '@' + 'supa' + 'base/auth-js';

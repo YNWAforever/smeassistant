@@ -8,39 +8,18 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { extname, join, relative, resolve } from "node:path";
+import { createSentinels } from "./secret-boundary-sentinels.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const uuid = () => crypto.randomUUID();
-
-const sentinels = {
-  BLOB_READ_WRITE_TOKEN: `vercel_blob_rw_fixture_${uuid()}`,
-  VERCEL_OIDC_TOKEN: `oidc-secret-${uuid()}`,
-  FIRECRAWL_API_KEY: `firecrawl-secret-${uuid()}`,
-  DATAFORSEO_LOGIN: `dataforseo-login-${uuid()}`,
-  DATAFORSEO_PASSWORD: `dataforseo-secret-${uuid()}`,
-  SERPAPI_API_KEY: `serpapi-secret-${uuid()}`,
-  RAPIDAPI_INSTAGRAM_KEY: `rapidapi-instagram-secret-${uuid()}`,
-  GOOGLE_OAUTH_CLIENT_SECRET: `google-oauth-secret-${uuid()}`,
-  // Must be valid base64 decoding to >= 32 bytes or token-crypto throws during
-  // the build and the sweep fails for the wrong reason.
-  OAUTH_TOKEN_ENCRYPTION_KEY: Buffer.from(`oauth-encryption-sentinel-${uuid()}`).toString("base64"),
-  DATABASE_URL: `postgresql://fixture:db-secret-${uuid()}@127.0.0.1:1/secret_boundary`,
-  DATABASE_URL_UNPOOLED: `postgresql://fixture:direct-secret-${uuid()}@127.0.0.1:1/secret_boundary`,
-  NEON_AUTH_COOKIE_SECRET: `auth-cookie-secret-${uuid()}`,
-  RATE_LIMIT_SECRET: `rate-limit-secret-${uuid()}`,
-  WORKSPACE_COMPLETION_SECRET: `workspace-completion-secret-${uuid()}`,
-  STRIPE_SECRET_KEY: `stripe-secret-${uuid()}`,
-  STRIPE_WEBHOOK_SECRET: `stripe-webhook-secret-${uuid()}`,
-  RESEND_API_KEY: `resend-secret-${uuid()}`,
-  OPENROUTER_API_KEY: `openrouter-secret-${uuid()}`,
-};
+const sentinels = createSentinels(uuid);
 
 // Explicit local opt-in for shared dependency junctions; CI keeps Turbopack.
 const buildArgs = ["pnpm", "exec", "next", "build"];
 if (process.env.SME_TEST_WEBPACK === "1") buildArgs.push("--webpack");
 execFileSync("corepack", buildArgs, {
   cwd: root,
-  env: { ...process.env, SERPAPI_KEY: sentinels.SERPAPI_API_KEY, ...sentinels },
+  env: { ...process.env, ...sentinels },
   stdio: "inherit",
   shell: process.platform === "win32",
 });

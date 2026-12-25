@@ -14,7 +14,7 @@ import { copy, type PrototypeLocale } from "@/lib/copy"
 import { INSTAGRAM_PUBLISH_REASON_KEYS, type InstagramPublishReasonKey } from "@/lib/copy-workspace-keys"
 import { INSTAGRAM_CAPTION_MAX_CHARS, isPublicHttpsImageUrl } from "@/lib/publishing/instagram-eligibility"
 import type { InstagramPublishPanel, InstagramPublishPanelDelivery } from "@/lib/publishing/page-state"
-import { RECONCILE_AFTER_MS } from "@/lib/publishing/timing"
+import { INSTAGRAM_RECONCILE_AFTER_MS } from "@/lib/publishing/timing"
 import { formatDateTime } from "@/lib/workspace/format"
 
 /**
@@ -121,7 +121,7 @@ export function InstagramPublishCard({ locale, versionId, versionNo, body, appro
       (delivery) =>
         delivery.state === "publishing" &&
         !reconciled.current.has(delivery.id) &&
-        Date.now() - Date.parse(delivery.createdAt) > RECONCILE_AFTER_MS,
+        Date.now() - Date.parse(delivery.createdAt) > INSTAGRAM_RECONCILE_AFTER_MS,
     )
     if (due.length === 0) return
     for (const delivery of due) reconciled.current.add(delivery.id)

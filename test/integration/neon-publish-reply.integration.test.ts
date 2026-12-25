@@ -110,6 +110,11 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon GBP reply publishing"
     (await runtime.query("SELECT public.cancel_published_reply($1,$2) AS r", [deliveryId, actor])).rows[0].r;
   const exportVersion = async (versionId: string, key = randomUUID()) =>
     (await runtime.query("SELECT public.export_output_version($1,$2,'export',$3) AS r", [versionId, actor, key])).rows[0].r;
+  const beginInstagram = async (versionId: string, accountId: string, key = randomUUID()) =>
+    (await runtime.query(
+      "SELECT public.begin_publish_instagram($1,$2,$3,$4,$5,$6) AS r",
+      [versionId, actor, accountId, key, "https://cdn.example.test/post.jpg", "Approved post"],
+    )).rows[0].r;
   const receipt = (targetRef: string) => ({ review_name: targetRef, reply_update_time: "2026-10-04T08:00:00Z" });
   const publishOk = async (versionId: string, targetRef = target()) => {
     const started = await begin(versionId, targetRef);
@@ -147,7 +152,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon GBP reply publishing"
   it("0014 applies after 0013 and a second applyMigrations returns []", async () => {
     const through0014 = (await loadMigrations()).filter(m => m.name <= "0014_publish_reply.sql");
     expect(await applyMigrations(owner, through0014)).toEqual(["0014_publish_reply.sql"]);
-    expect(await applyMigrations(owner)).toEqual(["0015_action_list_indexes.sql","0016_brand_revisions.sql","0017_brand_profile_revision_capture.sql","0018_content_version_retry_boundaries.sql","0019_conversation_resources.sql","0020_conversation_search.sql","0021_studio_conversations.sql","0022_studio_conversation_members.sql","0023_instagram_publish.sql","0024_instagram_insights.sql","0025_billing_checkout_intents.sql","0026_instagram_insights_connection.sql","0027_studio_title_140.sql","0028_mcp_server.sql","0029_mcp_connection_replaced.sql"]);
+    expect(await applyMigrations(owner)).toEqual(["0015_action_list_indexes.sql","0016_brand_revisions.sql","0017_brand_profile_revision_capture.sql","0018_content_version_retry_boundaries.sql","0019_conversation_resources.sql","0020_conversation_search.sql","0021_studio_conversations.sql","0022_studio_conversation_members.sql","0023_instagram_publish.sql","0024_instagram_insights.sql","0025_billing_checkout_intents.sql","0026_instagram_insights_connection.sql","0027_studio_title_140.sql","0028_mcp_server.sql","0029_mcp_connection_replaced.sql","0030_version_approval_and_run_base.sql","0031_unlock_request_fingerprint.sql","0032_publish_accounting_boundaries.sql","0033_reconcile_current_usage_allowance.sql","0034_studio_import_and_answer_durability.sql","0035_report_summary_runs.sql"]);
     expect(await applyMigrations(owner)).toEqual([]);
   });
 
@@ -216,6 +221,39 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon GBP reply publishing"
     const other = await version(ws, await action(ws, loc));
     await approve(other);
     await expect(begin(other, ref)).rejects.toMatchObject({ code: "P0001", message: "target_busy" });
+  });
+  it("allows each subsequent Instagram post to the same account, blocking only an overlapping account publish", async () => {
+    const { ws, loc } = await seed("paid");
+    const approved=async()=>{const id=await version(ws,await action(ws,loc));await approve(id);return id;};
+    const account="17841400000001234";
+    const first=await beginInstagram(await approved(),account);
+    await expect(beginInstagram(await approved(),account)).rejects.toMatchObject({code:"P0001",message:"target_busy"});
+    const other=await beginInstagram(await approved(),"17841400000009999");
+    await finish(first.delivery_id,"published",{media_id:"m1",permalink:null,published_at:null});
+    const second=await beginInstagram(await approved(),account);
+    expect(second.kind).toBe("begun");
+    await finish(other.delivery_id,"failed",null,"provider_unavailable");
+    await finish(second.delivery_id,"published",{media_id:"m2",permalink:null,published_at:null});
+    expect(await beginInstagram(await approved(),account)).toMatchObject({kind:"begun",state:"publishing"});
+  });
+  it("reserves a pending publish against export allowance and releases the slot on definite failure", async () => {
+    for(const outcome of ["published","failed"] as const){
+      const ws=await workspace("lite"),loc=await location(ws);
+      const make=async()=>{const id=await version(ws,await action(ws,loc));await approve(id);return id;};
+      await exportVersion(await make());await exportVersion(await make());expect(await usage(ws)).toBe(2);
+      const pending=await beginInstagram(await make(),`account-${outcome}`);
+      const competing=await make();
+      await expect(exportVersion(competing)).rejects.toMatchObject({code:"P0001",message:"allowance_exceeded"});
+      await finish(pending.delivery_id,outcome,outcome==="published"?{media_id:"m1",permalink:null,published_at:null}:null,outcome==="failed"?"provider_unavailable":null);
+      if(outcome==="published"){
+        expect(await usage(ws)).toBe(3);
+        await expect(exportVersion(competing)).rejects.toMatchObject({code:"P0001",message:"allowance_exceeded"});
+      }else{
+        expect(await usage(ws)).toBe(2);
+        expect((await exportVersion(competing)).counted).toBe(true);
+        expect(await usage(ws)).toBe(3);
+      }
+    }
   });
 
   it("begin applies the offer guard", async () => {
@@ -584,7 +622,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon GBP reply publishing"
       const row = async (id: string) =>
         (await runtime.query("SELECT access_token_encrypted,refresh_token_encrypted,expires_at,status FROM oauth_connections WHERE id=$1", [id])).rows[0];
 
-      await repo.storeRefreshedToken({ connectionId: active, workspaceId: ws, accessTokenEncrypted: "sealed-new", expiresAt: "2026-10-04T09:00:00Z" });
+      expect(await repo.storeRefreshedToken({ connectionId: active, workspaceId: ws, accessTokenEncrypted: "sealed-new", expiresAt: "2026-10-04T09:00:00Z" })).toBe(true);
       expect(await row(active)).toMatchObject({
         access_token_encrypted: "sealed-new",
         refresh_token_encrypted: "sealed-refresh-active",
@@ -593,16 +631,16 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon GBP reply publishing"
       expect((await row(active)).expires_at.toISOString()).toBe("2026-10-04T09:00:00.000Z");
 
       // A non-active row is never refreshed or marked.
-      await repo.storeRefreshedToken({ connectionId: revoked, workspaceId: ws, accessTokenEncrypted: "sealed-other", expiresAt: null });
+      expect(await repo.storeRefreshedToken({ connectionId: revoked, workspaceId: ws, accessTokenEncrypted: "sealed-other", expiresAt: null })).toBe(false);
       await repo.markConnectionExpired(revoked);
       expect(await row(revoked)).toMatchObject({ access_token_encrypted: "sealed-access-revoked", status: "revoked" });
 
       await repo.markConnectionExpired(active);
-      expect((await row(active)).status).toBe("expired");
+      expect(await row(active)).toMatchObject({ access_token_encrypted: "", refresh_token_encrypted: null, status: "expired" });
       expect(await repo.activeGbpConnection(ws)).toBeNull();
       // Once expired it stays expired: a late refresh cannot revive it.
-      await repo.storeRefreshedToken({ connectionId: active, workspaceId: ws, accessTokenEncrypted: "sealed-late", expiresAt: null });
-      expect(await row(active)).toMatchObject({ access_token_encrypted: "sealed-new", status: "expired" });
+      expect(await repo.storeRefreshedToken({ connectionId: active, workspaceId: ws, accessTokenEncrypted: "sealed-late", expiresAt: null })).toBe(false);
+      expect(await row(active)).toMatchObject({ access_token_encrypted: "", refresh_token_encrypted: null, status: "expired" });
     });
   });
 });

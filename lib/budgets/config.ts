@@ -22,7 +22,7 @@ export interface BudgetConfig {
   /** Scan attempts in a rolling 24 hours, retries included. null = off. */
   scanAttemptsGlobal24h: number | null;
   scanAttemptsWorkspace24h: number | null;
-  /** Recorded action_runs.cost_usd (US$) in a rolling 24 hours. null = off. */
+  /** Recorded AI cost (US$) in a rolling 24 hours. null = off. */
   aiUsdGlobal24h: number | null;
   aiUsdWorkspace24h: number | null;
 }

@@ -544,7 +544,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")(
       ).rejects.toThrow("stripe_event_workspace_conflict");
       expect((await repository.workspace(other))?.tier).toBe("lite");
       expect(
-        await repository.usage(workspaceId, "2026-09", null),
+        await repository.usage(workspaceId, "2026-09"),
       ).toMatchObject({ approved_deliveries: 0, allowance: null });
     });
     it("lifts and restores the current period's allowance when the tier changes mid-period", async () => {

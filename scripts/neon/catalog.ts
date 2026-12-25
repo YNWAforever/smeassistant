@@ -17,7 +17,7 @@ export const additionalFunctions: string[] = ["prevent_owner_removal","offer_is_
 // asserts their presence; lib/workspace/offer-sql.test.ts pins their 0011 text as 0004 plus that
 // one line, and lib/workspace/publish-sql.test.ts pins the 0014 export as 0011 plus changes (a)-(c).
 // They stay in retainedFunctions, so neon:readiness still requires them.
-export const changedFunctions: string[] = ["create_output_version","approve_output_version","export_output_version"];
+export const changedFunctions: string[] = ["create_output_version","approve_output_version","decide_output_version","export_output_version","complete_report_unlock"];
 export const additionalTriggers: string[] = ["workspace_members_prevent_owner_removal","brand_revision_immutable","brand_profile_revision_capture","conversation_document_version_insert","conversation_document_version_immutable","conversation_document_asset_provenance","conversation_research_ledger_guard","conversation_research_account_guard","conversation_search_brief_guard"];
 // Exact PostgreSQL definitions added by 0015; the independently retained legacy catalog stays unchanged.
 export const additionalIndexes = [
@@ -32,17 +32,18 @@ export const additionalIndexes = [
   { tablename: "instagram_insights", indexname: "instagram_insights_latest_idx", indexdef: "CREATE INDEX instagram_insights_latest_idx ON public.instagram_insights USING btree (workspace_id, observed_at DESC, id DESC)" },
   { tablename: "mcp_connections", indexname: "mcp_connections_workspace_state_idx", indexdef: "CREATE INDEX mcp_connections_workspace_state_idx ON public.mcp_connections USING btree (workspace_id, state)" },
   { tablename: "mcp_tokens", indexname: "mcp_tokens_connection_idx", indexdef: "CREATE INDEX mcp_tokens_connection_idx ON public.mcp_tokens USING btree (connection_id)" },
+  { tablename: "locations", indexname: "locations_one_primary_idx", indexdef: "CREATE UNIQUE INDEX locations_one_primary_idx ON public.locations USING btree (workspace_id) WHERE is_primary" },
+  { tablename: "report_summary_runs", indexname: "report_summary_runs_job_locale_idx", indexdef: "CREATE INDEX report_summary_runs_job_locale_idx ON public.report_summary_runs USING btree (job_id, locale, started_at DESC)" },
+  { tablename: "report_summary_runs", indexname: "report_summary_runs_started_idx", indexdef: "CREATE INDEX report_summary_runs_started_idx ON public.report_summary_runs USING btree (started_at)" },
+  { tablename: "report_summary_runs", indexname: "report_summary_runs_workspace_idx", indexdef: "CREATE INDEX report_summary_runs_workspace_idx ON public.report_summary_runs USING btree (workspace_id)" },
 ];
 // Tables added by 0021/0022 (Conversation Studio). They have no independently
 // captured legacy counterpart, so verifyCatalog excludes them from the legacy
 // deepEqual and asserts their exact catalog below; each carries one
 // server_application policy, so the policy count is offset by three.
 export const additionalTables = ["studio_conversations", "studio_messages", "studio_conversation_members"] as const;
-// Tables added after the legacy capture, each with one server_application policy
-// (0024 instagram_insights, 0025 workspace_billing_checkouts, 0028 the four mcp_*
-// tables). They are excluded from the legacy deepEqual, their RLS presence is
-// asserted, and the policy count is offset by one per table.
-export const postStudioTables = ["instagram_insights", "workspace_billing_checkouts", "mcp_clients", "mcp_connections", "mcp_auth_codes", "mcp_tokens"] as const;
+// Tables added after the legacy capture, each with a server_application policy.
+export const postStudioTables = ["instagram_insights", "workspace_billing_checkouts", "mcp_clients", "mcp_connections", "mcp_auth_codes", "mcp_tokens", "report_summary_runs"] as const;
 export type ExpectedColumn = { table_name: string; column_name: string; data_type: string; udt_name: string; is_nullable: string; column_default: string | null };
 export type ExpectedConstraint = { table_name: string; name: string; type: string; definition: string };
 export type ExpectedIndex = { tablename: string; indexname: string; indexdef: string };
@@ -65,7 +66,27 @@ export const billingConstraints: ExpectedConstraint[] = [
   constraint('workspace_billing_checkouts','workspace_billing_checkouts_stripe_session_id_key','u','UNIQUE (stripe_session_id)'),
   constraint('workspace_billing_checkouts','workspace_billing_checkouts_workspace_id_fkey','f','FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE'),
 ];
+export const reportSummaryColumns: ExpectedColumn[] = [
+  column('report_summary_runs','id','uuid','uuid','NO','gen_random_uuid()'),
+  column('report_summary_runs','job_id','uuid','uuid','YES',null),
+  column('report_summary_runs','workspace_id','uuid','uuid','YES',null),
+  column('report_summary_runs','locale','text','text','NO',null),
+  column('report_summary_runs','model','text','text','NO',null),
+  column('report_summary_runs','started_at','timestamp with time zone','timestamptz','NO','now()'),
+  column('report_summary_runs','finished_at','timestamp with time zone','timestamptz','YES',null),
+  column('report_summary_runs','input_tokens','integer','int4','YES',null),
+  column('report_summary_runs','output_tokens','integer','int4','YES',null),
+  column('report_summary_runs','cost_usd','numeric','numeric','YES',null),
+];
+export const reportSummaryConstraints: ExpectedConstraint[] = [
+  constraint('report_summary_runs','report_summary_runs_job_id_fkey','f','FOREIGN KEY (job_id) REFERENCES audit_jobs(id) ON DELETE SET NULL'),
+  constraint('report_summary_runs','report_summary_runs_locale_check','c',"CHECK ((locale = ANY (ARRAY['en'::text, 'zh-HK'::text, 'zh-TW'::text])))"),
+  constraint('report_summary_runs','report_summary_runs_pkey','p','PRIMARY KEY (id)'),
+  constraint('report_summary_runs','report_summary_runs_usage_check','c','CHECK (((input_tokens >= 0) AND (output_tokens >= 0) AND (cost_usd >= (0)::numeric)))'),
+  constraint('report_summary_runs','report_summary_runs_workspace_id_fkey','f','FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE SET NULL'),
+];
 export const insightConnectionColumn = column('instagram_insights','connection_id','uuid','uuid','YES',null);
+export const unlockFingerprintColumn = column('report_access_grants','request_fingerprint','text','text','YES',null);
 export const insightConnectionFk = constraint('instagram_insights','instagram_insights_connection_id_fkey','f','FOREIGN KEY (connection_id) REFERENCES oauth_connections(id) ON DELETE CASCADE');
 export const studioColumns: ExpectedColumn[] = [
   column('studio_conversation_members','conversation_id','uuid','uuid','NO',null),
@@ -83,6 +104,7 @@ export const studioColumns: ExpectedColumn[] = [
   column('studio_conversations','created_at','timestamp with time zone','timestamptz','NO','now()'),
   column('studio_conversations','updated_at','timestamp with time zone','timestamptz','NO','now()'),
   column('studio_conversations','last_message_at','timestamp with time zone','timestamptz','NO','now()'),
+  column('studio_conversations','imported_note_count','integer','int4','NO','0'),
   column('studio_messages','id','uuid','uuid','NO','gen_random_uuid()'),
   column('studio_messages','conversation_id','uuid','uuid','NO',null),
   column('studio_messages','workspace_id','uuid','uuid','NO',null),
@@ -98,6 +120,7 @@ export const studioColumns: ExpectedColumn[] = [
   column('studio_messages','output_tokens','integer','int4','YES',null),
   column('studio_messages','cost_usd','numeric','numeric','YES',null),
   column('studio_messages','created_at','timestamp with time zone','timestamptz','NO','now()'),
+  column('studio_messages','message_state','text','text','NO',"'complete'::text"),
 ];
 export const studioConstraints: ExpectedConstraint[] = [
   constraint('studio_conversation_members','studio_conversation_members_added_by_fkey','f','FOREIGN KEY (added_by) REFERENCES app_users(id) ON DELETE SET NULL'),
@@ -117,6 +140,7 @@ export const studioConstraints: ExpectedConstraint[] = [
   constraint('studio_messages','studio_messages_conversation_id_seq_key','u','UNIQUE (conversation_id, seq)'),
   constraint('studio_messages','studio_messages_cost_usd_check','c','CHECK (((cost_usd IS NULL) OR (cost_usd >= (0)::numeric)))'),
   constraint('studio_messages','studio_messages_input_tokens_check','c','CHECK (((input_tokens IS NULL) OR (input_tokens >= 0)))'),
+  constraint('studio_messages','studio_messages_message_state_check','c',"CHECK ((message_state = ANY (ARRAY['pending'::text, 'complete'::text])))"),
   constraint('studio_messages','studio_messages_output_tokens_check','c','CHECK (((output_tokens IS NULL) OR (output_tokens >= 0)))'),
   constraint('studio_messages','studio_messages_parts_check','c',"CHECK ((jsonb_typeof(parts) = 'array'::text))"),
   constraint('studio_messages','studio_messages_pkey','p','PRIMARY KEY (id)'),
@@ -200,13 +224,15 @@ export async function verifyCatalog(pool: Pool) {
   assert.deepEqual(actual.tables.find(row=>row.name==='brand_revisions'),{name:'brand_revisions',rls:true},'immutable brand table and RLS');
   // Dropped legacy columns leave ordinal gaps; compare surviving order, not physical attnum.
   const columns = (rows: Row[]) => rows.map(row => Object.fromEntries(Object.entries(row).filter(([key]) => key !== "ordinal_position")));
-  assert.deepEqual(columns(legacyBusiness(actual.columns).filter(row=>!(row.table_name==='brand_profiles' && row.column_name==='current_revision_id') && !(row.table_name==='workspaces' && row.column_name==='stripe_subscription_id'))), columns(legacy.columns), "all business columns/types/nullability/defaults");
+  assert.deepEqual(columns(legacyBusiness(actual.columns).filter(row=>!(row.table_name==='brand_profiles' && row.column_name==='current_revision_id') && !(row.table_name==='workspaces' && row.column_name==='stripe_subscription_id') && !(row.table_name==='report_access_grants' && row.column_name==='request_fingerprint'))), columns(legacy.columns), "all business columns/types/nullability/defaults");
   assert.deepEqual(actual.tables.find(row=>row.name==='conversation_document_versions'),{name:'conversation_document_versions',rls:true},'document versions table and RLS');
   for(const name of ['conversation_research_accounts','conversation_research_ledger','conversation_search_briefs']) assert.deepEqual(actual.tables.find(row=>row.name===name),{name,rls:true},`${name} table and RLS`);
   for (const name of additionalTables) assert.deepEqual(actual.tables.find(row => row.name === name), {name, rls:true}, `${name} table and RLS`);
   for (const name of postStudioTables) assert.deepEqual(actual.tables.find(row => row.name === name), {name, rls:true}, `${name} table and RLS`);
   const documentGrants=await pool.query("SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee='sme_app_runtime' AND table_schema='public' AND table_name='conversation_document_versions' ORDER BY privilege_type");
   assert.deepEqual(documentGrants.rows,[{privilege_type:'INSERT'},{privilege_type:'SELECT'}],'runtime document versions remain append-only');
+  const summaryGrants = await pool.query("SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee='sme_app_runtime' AND table_schema='public' AND table_name='report_summary_runs' ORDER BY privilege_type");
+  assert.deepEqual(summaryGrants.rows, [{ privilege_type: 'INSERT' }, { privilege_type: 'SELECT' }, { privilege_type: 'UPDATE' }], 'runtime cannot delete report summary spend');
   const gscConstraint=actual.constraints.find(row=>row.name==='oauth_connections_provider_check');
   assert.equal(gscConstraint?.definition,"CHECK ((provider = ANY (ARRAY['instagram'::text, 'google_gbp'::text, 'ga4'::text, 'google_gsc'::text])))",'GSC provider is additive to the original OAuth allowlist');
   const revisionColumns=columns(actual.columns.filter(row=>row.table_name==='brand_revisions' || (row.table_name==='brand_profiles' && row.column_name==='current_revision_id')));
@@ -214,13 +240,16 @@ export async function verifyCatalog(pool: Pool) {
   assert.deepEqual(revisionColumns,[column('brand_profiles','current_revision_id','uuid','uuid','YES',null),column('brand_revisions','id','uuid','uuid','NO','gen_random_uuid()'),column('brand_revisions','workspace_id','uuid','uuid','NO',null),column('brand_revisions','profile','jsonb','jsonb','NO',null),column('brand_revisions','actor_id','uuid','uuid','YES',null),column('brand_revisions','created_at','timestamp with time zone','timestamptz','NO','now()'),column('brand_revisions','source','text','text','NO',null)],'exact revision columns');
   assert.deepEqual(columns(actual.columns.filter(row => isStudioTable(row.table_name))), studioColumns, "exact studio columns/types/nullability/defaults");
   assert.deepEqual(columns(actual.columns.filter(row => row.table_name === 'workspace_billing_checkouts' || (row.table_name === 'workspaces' && row.column_name === 'stripe_subscription_id'))), billingColumns, 'billing checkout schema');
+  assert.deepEqual(columns(actual.columns.filter(row => row.table_name === 'report_summary_runs')), reportSummaryColumns, 'report summary ledger schema');
   assert.deepEqual(columns(actual.columns.filter(row => row.table_name === 'instagram_insights' && row.column_name === 'connection_id')), [insightConnectionColumn], 'insight generation column');
+  assert.deepEqual(columns(actual.columns.filter(row => row.table_name === 'report_access_grants' && row.column_name === 'request_fingerprint')), [unlockFingerprintColumn], 'unlock request fingerprint column');
   assert.deepEqual(actual.constraints.find(row => row.name === insightConnectionFk.name), insightConnectionFk, 'insight generation deletion');
   const notNullConstraints = await validateNotNullCatalog(pool, actual.constraints.filter(row => row.type === "n").length);
   const comparableConstraints = business(actual.constraints).filter(row => row.type !== "n");
   assert.deepEqual(legacyBusiness(comparableConstraints).filter(row=>row.name!=='brand_profiles_current_revision_fkey' && row.name!=='oauth_connections_provider_check'), legacy.constraints.filter(row=>row.name!=="oauth_connections_provider_check").map(row => ({...row, definition:String(row.definition).replaceAll("auth.users", "app_users")})), "constraints and deletion semantics");
   assert.deepEqual(comparableConstraints.filter(row=>isStudioTable(row.table_name)),studioConstraints,'exact studio constraints and non-destructive deletion semantics');
   assert.deepEqual(comparableConstraints.filter(row => row.table_name === 'workspace_billing_checkouts'), billingConstraints, 'billing checkout consistency and deletion');
+  assert.deepEqual(comparableConstraints.filter(row => row.table_name === 'report_summary_runs'), reportSummaryConstraints, 'report summary ledger consistency and deletion');
   const constraint=(table_name:string,name:string,type:string,definition:string)=>({table_name,name,type,definition});
   assert.deepEqual(comparableConstraints.filter(row=>row.table_name==='brand_revisions' || row.name==='brand_profiles_current_revision_fkey'),[
    constraint('brand_profiles','brand_profiles_current_revision_fkey','f','FOREIGN KEY (workspace_id, current_revision_id) REFERENCES brand_revisions(workspace_id, id)'),
@@ -230,7 +259,11 @@ export async function verifyCatalog(pool: Pool) {
    constraint('brand_revisions','brand_revisions_source_check','c',"CHECK ((source = ANY (ARRAY['baseline'::text, 'save'::text])))"),
    constraint('brand_revisions','brand_revisions_workspace_id_fkey','f','FOREIGN KEY (workspace_id) REFERENCES workspaces(id)'),
    constraint('brand_revisions','brand_revisions_workspace_id_id_key','u','UNIQUE (workspace_id, id)')],'exact revision constraints and non-destructive deletion semantics');
-  assert.deepEqual(legacyBusiness(actual.indexes).filter(row => !additionalIndexes.some(index => index.indexname === row.indexname)), legacy.indexes, "all retained indexes and predicates");
+  assert.deepEqual(legacyBusiness(actual.indexes).filter(row => row.indexname !== 'deliveries_active_publish_target_key' && !additionalIndexes.some(index => index.indexname === row.indexname)), legacy.indexes.filter(row => row.indexname !== 'deliveries_active_publish_target_key'), "all retained indexes and predicates");
+  assert.deepEqual(actual.indexes.find(row => row.indexname === 'deliveries_active_publish_target_key'), {
+    tablename: 'deliveries', indexname: 'deliveries_active_publish_target_key',
+    indexdef: "CREATE UNIQUE INDEX deliveries_active_publish_target_key ON public.deliveries USING btree (target_ref) WHERE ((mode = 'publish'::text) AND (((channel = 'google_business'::text) AND (state = ANY (ARRAY['publishing'::text, 'published'::text]))) OR ((channel = 'instagram'::text) AND (state = 'publishing'::text))))",
+  }, 'channel-aware active publish target index');
   assert.deepEqual(actual.indexes.filter(row=>isStudioTable(row.tablename)),studioIndexes,'exact studio indexes');
   assert.deepEqual(actual.indexes.filter(row=>row.tablename==='brand_revisions'),[
    {tablename:'brand_revisions',indexname:'brand_revisions_history_idx',indexdef:'CREATE INDEX brand_revisions_history_idx ON public.brand_revisions USING btree (workspace_id, created_at DESC, id DESC)'},

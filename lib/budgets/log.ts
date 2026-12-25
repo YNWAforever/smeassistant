@@ -8,7 +8,7 @@ export type BudgetScope = "scan_global" | "scan_workspace" | "scan_paused" | "ai
  * claim that is not an admitted first attempt with a live reservation, so it
  * covers retries and first attempts whose reservation has expired alike.
  */
-export type BudgetEntry = "scan_start" | "rescan" | "retry_claim" | "ai_run" | "assistant_draft";
+export type BudgetEntry = "scan_start" | "rescan" | "retry_claim" | "ai_run" | "assistant_draft" | "report_summary";
 
 /** The one line every over-limit refusal writes. */
 export function logBudgetRefusal(scope: BudgetScope, entry: BudgetEntry, used: number, limit: number): void {

@@ -49,7 +49,8 @@
     "factsNeeded": "需要更多資料",
     "unconfirmedBusinessFact": "草稿含有未確認的地址或到訪邀請，已暫停提供。請先確認商戶現時資料再試；現有草稿已保留。",
     "invalidOutput": "未能讀取草稿",
-    "noModelOutput": "AI 今次冇產生文案，未有儲存新草稿。"
+    "noModelOutput": "AI 今次冇產生文案，未有儲存新草稿。",
+    "newerVersionSaved": "生成期間已儲存咗更新版本，呢個生成結果唔會覆蓋你嘅草稿。請重新載入再試。"
   },
   "problems": {
     "homeTitle": "需要處理",

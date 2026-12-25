@@ -85,12 +85,13 @@ export async function withGbpAccessToken<T>(
     const tokens = await refresh(unseal(connection.refreshTokenEncrypted));
     if (!tokens) return expire();
     // Google normally omits a new refresh token on refresh; the stored one is kept.
-    await repository.storeRefreshedToken({
+    const stored = await repository.storeRefreshedToken({
       connectionId: connection.id,
       workspaceId,
       accessTokenEncrypted: encryptToken(tokens.accessToken),
       expiresAt: tokens.expiresAt,
     });
+    if (!stored) return expire();
     return tokens.accessToken;
   };
 

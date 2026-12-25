@@ -219,13 +219,13 @@ export async function readiness(
         CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('DELETE')) privileges(name)
         WHERE n.nspname='public' AND c.relname=ANY($2::text[])
           AND (c.relname NOT IN ('brand_revisions','conversation_document_versions','conversation_search_briefs') OR privileges.name IN ('SELECT','INSERT'))
-          AND (c.relname NOT IN ('conversation_research_accounts','conversation_research_ledger') OR privileges.name<>'DELETE')
+          AND (c.relname NOT IN ('conversation_research_accounts','conversation_research_ledger','report_summary_runs') OR privileges.name<>'DELETE')
           AND NOT has_table_privilege(current_user,c.oid,privileges.name)
       ) AND NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname='public' AND (
           (c.relname IN ('brand_revisions','conversation_document_versions','conversation_search_briefs') AND has_table_privilege(current_user,c.oid,'UPDATE,DELETE,TRUNCATE,TRIGGER'))
-          OR (c.relname IN ('conversation_research_accounts','conversation_research_ledger') AND has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,TRIGGER'))
+          OR (c.relname IN ('conversation_research_accounts','conversation_research_ledger','report_summary_runs') AND has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,TRIGGER'))
         )
       ) AND NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_attribute a

@@ -48,6 +48,37 @@ export interface AccessRequestEvent {
   created_at: string;
 }
 
+/**
+ * Files an access request and its submitted audit event in one transaction.
+ * A best-effort audit write must not let the route return 201 while the
+ * operator's only record of intent, channel and contact is missing.
+ */
+export async function submitAccessRequest(input: {
+  jobId: string;
+  userId: string;
+  payload: Record<string, unknown>;
+}, pool?: Pick<Pool, "connect">): Promise<{ id: string }> {
+  return withTransaction(async (client) => {
+    await client.query(
+      "INSERT INTO workspace_access_requests(job_id,user_id) VALUES($1,$2) ON CONFLICT (job_id,user_id) WHERE resolved_at IS NULL DO NOTHING",
+      [input.jobId, input.userId],
+    );
+    const request = (
+      await client.query<{ id: string }>(
+        "SELECT id FROM workspace_access_requests WHERE job_id=$1 AND user_id=$2 AND resolved_at IS NULL",
+        [input.jobId, input.userId],
+      )
+    ).rows[0];
+    if (!request) throw new Error("access_request_missing");
+    await client.query(
+      `INSERT INTO audit_events(workspace_id,actor_type,actor_id,event,entity_type,entity_id,payload)
+       VALUES(NULL,'user',$1,'access_request.submitted','workspace_access_request',$2,$3::jsonb)`,
+      [input.userId, request.id, JSON.stringify(input.payload)],
+    );
+    return request;
+  }, pool ?? getPool());
+}
+
 const SELECT_COLUMNS = `r.id, r.job_id, r.user_id, r.requested_at::text AS requested_at,
     r.resolved_at::text AS resolved_at, r.resolved_by_staff_user_id,
     u.email AS requester_email,

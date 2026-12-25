@@ -56,6 +56,7 @@ export type PauseEntry =
   | "retry_claim"
   | "ai_run"
   | "assistant_draft"
+  | "report_summary"
   | "llm"
   | "mail_send";
 

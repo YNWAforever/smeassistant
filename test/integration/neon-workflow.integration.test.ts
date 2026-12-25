@@ -58,8 +58,8 @@ describe.runIf(process.env.NEON_INTEGRATION === '1')('atomic workflows', () => {
             const pid = await blocked(b);
             await a.query('BEGIN');
             const first = await workflowRepository(a).createOutputVersion(draft());
-            // Ordinary agent runs retain append semantics; manual null means empty history.
-            const pending = workflowRepository(b).createOutputVersion({ ...draft('second'), authorType: 'agent', actionRunId: ordinaryRun });
+            // A generated run names the head it read; null means empty history for every actor.
+            const pending = workflowRepository(b).createOutputVersion({ ...draft('second'), authorType: 'agent', actionRunId: ordinaryRun, baseVersionId: first.version_id });
             await waitBlocked(pid);
             await a.query('COMMIT');
             const second = await pending;
@@ -123,6 +123,25 @@ describe.runIf(process.env.NEON_INTEGRATION === '1')('atomic workflows', () => {
             a.release();
             b.release();
         }
+    });
+    it('applies corrected contact and consent on a retry with the same unlock key, without creating a second grant', async () => {
+        const input: UnlockInput = { jobId: job, whatsapp: null, email: 'first@example.test', recoveryEmail: 'first@example.test', preferredContactChannel: 'email', contactIdentifier: 'first@example.test', businessObjective: 'grow', reportDeliveryConsent: true, scanDiscussionConsent: false, marketingConsent: true, policyVersion: 'fixture', locale: 'en', tokenHash: 'b'.repeat(64), idempotencyKey: randomUUID(), purpose: 'report', expiresAt: new Date(Date.now() + 60000), anonymousSessionId: 'first-session', eventProperties: { market: 'HK', channel: 'email', objective: 'grow' } };
+        const first = await workflowRepository().completeReportUnlock(input);
+        expect(first.event_created).toBe(true);
+        expect(await workflowRepository().completeReportUnlock(input)).toEqual({ ...first, event_created: false });
+        expect((await runtime.query('SELECT count(*)::int AS n FROM consent_records WHERE job_id=$1 AND lead_id=$2', [job, first.lead_id])).rows[0].n).toBe(3);
+        const changed = { ...input, email: 'corrected@example.test', contactIdentifier: 'corrected@example.test', recoveryEmail: 'corrected@example.test', marketingConsent: false, scanDiscussionConsent: true, businessObjective: 'retain' };
+        expect(await workflowRepository().completeReportUnlock(changed)).toEqual({ ...first, event_created: false });
+        expect(await workflowRepository().completeReportUnlock(changed)).toEqual({ ...first, event_created: false });
+        expect((await runtime.query('SELECT email,contact_identifier,business_objective,consent_bd_contact FROM leads WHERE id=$1', [first.lead_id])).rows[0]).toEqual({
+            email: 'corrected@example.test', contact_identifier: 'corrected@example.test', business_objective: 'retain', consent_bd_contact: true,
+        });
+        const grant = (await runtime.query('SELECT email_normalized,request_fingerprint,token_hash FROM report_access_grants WHERE id=$1', [first.grant_id])).rows[0];
+        expect(grant).toEqual({ email_normalized: 'corrected@example.test', request_fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/), token_hash: input.tokenHash });
+        expect((await runtime.query("SELECT consent_type,array_agg(granted ORDER BY recorded_at,ctid) AS history FROM consent_records WHERE job_id=$1 AND lead_id=$2 GROUP BY consent_type ORDER BY consent_type", [job, first.lead_id])).rows).toEqual([
+            { consent_type: 'marketing', history: [true, false] }, { consent_type: 'report_delivery', history: [true, true] }, { consent_type: 'scan_discussion', history: [false, true] },
+        ]);
+        expect((await runtime.query('SELECT count(*)::int AS n FROM report_access_grants WHERE job_id=$1 AND idempotency_key=$2', [job, input.idempotencyKey])).rows[0].n).toBe(1);
     });
     it('retains claim, pending, rate-limit and decision result/error contracts', async () => {
         const repo = workflowRepository();

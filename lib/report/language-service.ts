@@ -1,5 +1,5 @@
 import { llmConfigured } from "@/lib/llm";
-import { generateExecutiveSummary } from "@/lib/llm-summary";
+import { generateMeteredSummary } from "./metered-summary";
 import {
   resolveExecutiveSummary,
   type ExecutiveSummaryDeps,
@@ -15,16 +15,13 @@ export interface ReportLanguageService {
 }
 
 export function createReportLanguageService(
-  deps: Pick<ExecutiveSummaryDeps, "configured" | "generate"> = {
-    configured: llmConfigured,
-    generate: generateExecutiveSummary,
-  },
+  deps?: Pick<ExecutiveSummaryDeps, "configured" | "generate">,
 ): ReportLanguageService {
   return {
     resolveSummary(source, locale, cache) {
       return resolveExecutiveSummary(source, locale, {
-        configured: deps.configured,
-        generate: deps.generate,
+        configured: deps?.configured ?? llmConfigured,
+        generate: deps?.generate ?? ((input, language) => generateMeteredSummary(source.jobId, input, language)),
         cache,
       });
     },

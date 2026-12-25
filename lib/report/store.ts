@@ -69,6 +69,8 @@ export interface ReportStore {
   readEarlierReportJobs(jobId: string, offset: number): Promise<PublicReportJob[]>;
   readPublicFindings(jobId: string): Promise<LoadedPublicFindings>;
   readAuthorizedJobData(jobId: string): Promise<AuthorizedJobData>;
+  /** Optional page batch hydration for comparison; keeps rows on the store's own connection. */
+  readAuthorizedJobDataMany?(jobIds: string[]): Promise<Map<string, AuthorizedJobData>>;
   readAuthorizedFindings(jobId: string): Promise<LoadedAuthorizedFinding[]>;
   readApprovedAgentRuns(jobId: string): Promise<ApprovedAgentRun[]>;
   findViewerGrant(jobId: string, grantId: string): Promise<ViewerGrantRecord | null>;

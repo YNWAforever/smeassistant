@@ -63,6 +63,23 @@ describe("parseScanStartBody", () => {
     });
   });
 
+  it("trims and bounds the market labels and objective without coercing non-strings", () => {
+    const input = parsed({ industry: "  restaurant  ", district: "  Central  ", objective: " more_leads " });
+    expect(input).toMatchObject({ industry: "restaurant", district: "Central", objective: "more_leads" });
+    for (const override of [
+      { industry: "   " },
+      { industry: ["restaurant"] },
+      { industry: "x".repeat(201) },
+      { district: "   " },
+      { district: 123 },
+      { district: "x".repeat(201) },
+      { objective: ["more_leads"] },
+    ]) {
+      const expected = "objective" in override ? "objective is invalid" : "industry and district are required";
+      expect(parseScanStartBody({ ...validBody, ...override })).toEqual({ ok: false, error: expected });
+    }
+  });
+
   it("accepts a known template key as intent and drops an unrecognised one (item 8)", () => {
     expect(parsed({ intent: "review-response" }).intent).toBe("review-response");
     expect(parsed({ intent: "not-a-real-template" }).intent).toBeNull();

@@ -147,6 +147,28 @@ describe('loadScanComparison', () => {
     expect(deps.readInput).toHaveBeenCalledTimes(2);
   });
 
+  it('hydrates all authorized candidates in a page with one batch read', async () => {
+    const first = job({ id: 'first', completed_at: '2026-09-07T12:00:00Z' });
+    const second = job({ id: 'second', completed_at: '2026-09-06T12:00:00Z' });
+    const deps = ports([first, second], undefined, new Map([
+      ['first', input(first.completed_at!, 'different')],
+      ['second', input(second.completed_at!)],
+    ]));
+    const readInput = deps.readInput;
+    const readInputs = vi.fn(async (candidates: PublicReportJob[]) =>
+      new Map(candidates.map((candidate) => [candidate.id, candidate.id === 'first' ? input(candidate.completed_at!, 'different') : input(candidate.completed_at!)])));
+    deps.readInput = vi.fn(async () => { throw new Error('readInput should not run with a batch port'); });
+    Object.assign(deps, { readInputs });
+
+    const result = await loadScanComparison(job(), currentInput, deps, 'member');
+
+    expect(result).toMatchObject({ kind: 'available', changes: { previousScannedAt: second.completed_at } });
+    expect(readInputs).toHaveBeenCalledTimes(1);
+    expect(readInputs).toHaveBeenCalledWith([first, second]);
+    expect(readInput).not.toHaveBeenCalled();
+    expect(deps.readInput).not.toHaveBeenCalled();
+  });
+
   it('contains thrown failures as lookup_failed', async () => {
     const deps = ports([]);
     deps.list.mockRejectedValueOnce(new Error('secret database message'));

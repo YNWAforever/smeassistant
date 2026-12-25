@@ -99,6 +99,8 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Conversation Studio persis
     await repo.createConversation({ workspaceId, actorId });
     const ref = { workspaceId, actorId, conversationId: other.id };
     await repo.appendMessage({ ...ref, role: "user", content: "B only", parts: [] });
+    const pending = await repo.reserveAssistantTurn(ref);
+    await runtime.query("UPDATE studio_messages SET created_at=now()-interval '2 minutes' WHERE id=$1", [pending.message.id]);
     await repo.addConversationMember({ ...ref, userId: teammate, role: "editor" });
     expect(await repo.listConversations({ workspaceId, actorId: teammate })).toHaveLength(1);
     await runtime.query("UPDATE workspace_members SET role='manager',location_scope=ARRAY[$2::uuid] WHERE workspace_id=$1", [workspaceId, a]);
@@ -110,7 +112,10 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Conversation Studio persis
       expect(await repo.listMessages(denied)).toEqual([]);
       expect(await repo.listConversationTranscript(denied)).toEqual([]);
       await expect(repo.appendMessage({ ...denied, role: "user", content: "late", parts: [] })).rejects.toThrow(StudioConversationNotFoundError);
+      await expect(repo.reserveAssistantTurn(denied)).rejects.toThrow(StudioConversationNotFoundError);
+      await expect(repo.finalizeAssistantTurn({ ...denied, messageId: pending.message.id, role: "assistant", content: "late", parts: [] })).rejects.toThrow(StudioConversationNotFoundError);
     }
+    expect((await runtime.query("SELECT message_state FROM studio_messages WHERE id=$1", [pending.message.id])).rows).toEqual([{ message_state: "pending" }]);
     expect(await repo.renameConversation({ ...ref, title: "late" })).toBeNull();
     expect(await repo.archiveConversation(ref)).toBeNull();
     await runtime.query("DELETE FROM workspace_members WHERE workspace_id=$1", [workspaceId]);
@@ -352,6 +357,22 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Conversation Studio persis
     expect(persisted).toHaveLength(1);
     const messages = await repo.listMessages({ workspaceId, actorId, conversationId: derived });
     expect(messages.map((message) => message.content)).toEqual(["First note", "Second note"]);
+  });
+
+  it("appends notes added after an ambiguous import commit and rejects a changed prefix", async () => {
+    const { workspaceId, actorId, repo } = await setup();
+    const localThreadId = `local-${randomUUID()}`;
+    const base = { workspaceId, actorId, locationId: null, localThreadId, title: "Local idea" };
+    const created = await repo.importConversation({ ...base, notes: ["First note"] });
+    const resumed = await repo.importConversation({ ...base, notes: ["First note", "Second note"] });
+    expect(resumed.conversation.id).toBe(created.conversation.id);
+    expect(resumed).toMatchObject({ messageCount: 1, deduplicated: false });
+    const messages = await repo.listMessages({ workspaceId, actorId, conversationId: created.conversation.id });
+    expect(messages.map((message) => message.content)).toEqual(["First note", "Second note"]);
+    const again = await repo.importConversation({ ...base, notes: ["First note", "Second note"] });
+    expect(again).toMatchObject({ messageCount: 0, deduplicated: true });
+    await expect(repo.importConversation({ ...base, notes: ["Changed note"] })).rejects.toMatchObject({ name: "StudioImportConflictError" });
+    expect((await repo.listMessages({ workspaceId, actorId, conversationId: created.conversation.id })).map((message) => message.content)).toEqual(["First note", "Second note"]);
   });
 
   it("keeps opposite-order overlapping bulk imports deadlock-free and idempotent", async () => {

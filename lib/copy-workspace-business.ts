@@ -16,7 +16,7 @@ export type WorkspaceBusinessCopy = {
     paymentLifecycle: string; yourSubscriptionIsManaged: string; subscribeToUnlockThe: string; theWorkspaceRemainsAvailable: string; tierChangesArriveOnly: string;
     immutableTierLedger: string; tierHistory: string; noTierChangesRecorded: string; date: string; tier: string;
     stripeSubscription: string; fimmickStaffGrant: string; failedRunsRegenerationAnd: string; commercialBoundary: string; managedVisibilityIsSeparate: string;
-    consultantStrategyImplementationAnd: string; compareAllPlans: string; thisWorkspaceIsAlready: string; noSubscriptionYetSubscribe: string; thePaymentServiceIs: string;
+    consultantStrategyImplementationAnd: string; compareAllPlans: string; thisWorkspaceIsAlready: string; noSubscriptionYetSubscribe: string; subscriptionActionRequired: string; thePaymentServiceIs: string;
   }
   assets: {
     theRequestFailed: string; chooseAFileFirst: string; theFileExceedsThe: string; assetUploadedConfirmIts: string; addAsset: string;
@@ -108,6 +108,7 @@ export const workspaceBusinessEn: WorkspaceBusinessCopy = {
     compareAllPlans: "Compare all plans",
     thisWorkspaceIsAlready: "This workspace is already on the paid plan.",
     noSubscriptionYetSubscribe: "No subscription yet; subscribe via Stripe first.",
+    subscriptionActionRequired: "Your existing subscription needs attention in Stripe. Open billing management to update payment details or finish setup.",
     thePaymentServiceIs: "The payment service is unavailable right now; please try again later.",
   },
   assets: {
@@ -304,6 +305,7 @@ export const workspaceBusinessZhHK: WorkspaceBusinessCopy = {
     compareAllPlans: "比較所有方案",
     thisWorkspaceIsAlready: "此工作台已是付費方案。",
     noSubscriptionYetSubscribe: "尚未有訂閱；請先透過 Stripe 訂閱。",
+    subscriptionActionRequired: "你現有嘅訂閱需要喺 Stripe 處理。請開啟帳單管理更新付款資料或完成設定。",
     thePaymentServiceIs: "暫時未能連接付款服務，請稍後再試。",
   },
   assets: {
@@ -495,6 +497,7 @@ export const workspaceBusinessZhTW: WorkspaceBusinessCopy = {
     compareAllPlans: "比較所有方案",
     thisWorkspaceIsAlready: "此工作台已是付費方案。",
     noSubscriptionYetSubscribe: "尚未有訂閱；請先透過 Stripe 訂閱。",
+    subscriptionActionRequired: "您現有的訂閱需要在 Stripe 處理。請開啟帳單管理更新付款資料或完成設定。",
     thePaymentServiceIs: "暫時未能連接付款服務，請稍後再試。",
   },
   assets: {

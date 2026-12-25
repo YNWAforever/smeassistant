@@ -74,7 +74,7 @@ The messages route emits two content-free structured lines for signals the read-
 | `totals.conversations` | distinct conversations with at least one message in the window |
 | `totals.owners` | distinct conversation creators in the window |
 | `totals.userMessages` / `assistantMessages` | persisted turns by role |
-| `totals.failedTurns` | assistant turns carrying a `warning` part (provider/stream failure) |
+| `totals.failedTurns` | assistant turns carrying a warning with `code` `ai_unavailable` or `stream_interrupted`; successful assistant reminders such as `assistant_warning` are not failures |
 | `totals.inputTokens` / `outputTokens` / `costUsd` | sums of reported values; `unknownCostMessages` counts assistant turns with a null cost |
 | `latencyMs.samples/average/p50/p95` | assistant reply time after the preceding user turn in the same conversation, by `seq` adjacency |
 | `byIntent` | persisted assistant `intent`, `chat` when null |

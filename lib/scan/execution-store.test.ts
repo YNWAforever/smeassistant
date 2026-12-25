@@ -90,7 +90,7 @@ describe("budgeted claim", () => {
   }
 
   it("claims in its own transaction: BEGIN, the budget lock, one claim statement, COMMIT", async () => {
-    const p = pool((sql) => (sql === BUDGETED_CLAIM_SQL ? { rows: [{ budget_allowed: true, budget_global_used: 0, budget_workspace_used: 0, id: "job", business_name: "Fixture" }] } : { rows: [] }));
+    const p = pool((sql) => (sql === BUDGETED_CLAIM_SQL ? { rows: [{ budget_allowed: true, budget_global_used: 0, budget_workspace_used: 0, id: "job", business_name: "Fixture", attempt_count: 1 }] } : { rows: [] }));
     const store = createScanExecutionStore("session", { pool: p.value, env: {} });
     expect(await store.claimJob("job")).toMatchObject({ id: "job", business_name: "Fixture" });
     expect(p.statements).toEqual(["BEGIN", SCAN_BUDGET_LOCK_SQL, BUDGETED_CLAIM_SQL, "COMMIT"]);
@@ -113,5 +113,17 @@ describe("budgeted claim", () => {
     await expect(store.claimJob("job")).rejects.toThrow("claim_failed");
     expect(onBudgetRefused).not.toHaveBeenCalled();
     expect(p.statements).toContain("ROLLBACK");
+  });
+
+  it("rejects a stage write from an attempt that no longer owns the job", async () => {
+    const p = pool((sql) => {
+      if (sql === BUDGETED_CLAIM_SQL) return { rows: [{ budget_allowed: true, id: "job", business_name: "Fixture", attempt_count: 1 }] };
+      if (sql.startsWith("UPDATE audit_jobs SET processing_stage")) return { rows: [], rowCount: 0 } as never;
+      return { rows: [] };
+    });
+    const store = createScanExecutionStore("session", { pool: p.value, env: {} });
+    expect(await store.claimJob("job")).toMatchObject({ id: "job" });
+    await expect(store.setStage("job", "scoring")).rejects.toThrow("stage_persistence_failed");
+    expect(p.statements.some((sql) => sql.includes("attempt_count=$4"))).toBe(true);
   });
 });

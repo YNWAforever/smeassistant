@@ -11,6 +11,7 @@ import {
   workspaceTierForStripeSubscriptionStatus,
   type WorkspaceTier,
 } from "@/lib/workspace/entitlement";
+import { canonicalWorkspaceId } from "@/lib/commercial/workspace-id";
 
 /**
  * Not staff-authenticated -- verified via Stripe's signature header instead,
@@ -63,7 +64,7 @@ function workspaceIdFromMetadata(
   metadata: Record<string, unknown> | undefined,
 ): string | null {
   return typeof metadata?.workspace_id === "string"
-    ? metadata.workspace_id
+    ? canonicalWorkspaceId(metadata.workspace_id)
     : null;
 }
 
@@ -147,7 +148,7 @@ async function reconcileSubscription(
     return;
   }
   if (expectedWorkspaceId && workspace.id !== expectedWorkspaceId) throw new Error("checkout_workspace_mismatch");
-  await repository.withBillingLock(workspace.id, async (locked) => {
+  const cleanup = await repository.withBillingLock(workspace.id, async (locked) => {
     const current = await locked.workspace(workspace.id);
     if (!current) throw new Error("billing_workspace_missing");
     const customerId = customerIdFromSubscription(subscription);
@@ -160,21 +161,30 @@ async function reconcileSubscription(
     // An old duplicate's cancellation cannot revoke a different paid contract.
     const subscriptions = await currentCustomerSubscriptions(stripe, customerId, workspace.id, deadline);
     const entitled = selectEntitledSubscription(subscriptions, current.stripe_subscription_id, workspace.id);
-    if (entitled) {
-      const checkouts = await currentCustomerCheckouts(stripe, customerId, workspace.id, deadline);
-      for (const checkout of checkouts.filter((session) => session.status === "open")) {
-        await stripe.checkout.sessions.expire(checkout.id, {}, billingStripeOptions(deadline));
-      }
-    }
     const latest = (await locked.tierEvents(workspace.id, 1))[0];
-    if (current.tier === "paid" && latest?.source === "staff_grant") return;
+    if (current.tier === "paid" && latest?.source === "staff_grant") return null;
     if (!entitled && current.stripe_subscription_id && !subscriptions.some((item) => item.id === current.stripe_subscription_id)) {
       throw new Error("authoritative_subscription_missing");
     }
     if (!entitled && !subscriptions.some((item) => item.id === subscription.id)) throw new Error("event_subscription_missing");
     await locked.applyTier(workspace.id, entitled ? "paid" : "lite", eventId,
       entitled?.id ?? current.stripe_subscription_id ?? subscription.id);
+    return entitled ? { stripe, customerId, workspaceId: workspace.id, deadline } : null;
   });
+  if (cleanup) {
+    const task = cleanup;
+    try {
+      // Entitlement is already committed. Expiring residual checkout sessions
+      // is best effort and must never turn a paid event into a retry loop.
+      const cleanupDeadline = Date.now() + 10_000;
+      const checkouts = await currentCustomerCheckouts(task.stripe, task.customerId, task.workspaceId, cleanupDeadline);
+      for (const checkout of checkouts.filter((session) => session.status === "open")) {
+        await task.stripe.checkout.sessions.expire(checkout.id, {}, billingStripeOptions(cleanupDeadline));
+      }
+    } catch {
+      console.error("[billing] post-entitlement checkout cleanup deferred", { category: "billing_checkout_cleanup_failed", workspaceId: task.workspaceId });
+    }
+  }
 }
 
 export async function POST(req: Request) {

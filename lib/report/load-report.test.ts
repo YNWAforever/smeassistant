@@ -199,8 +199,8 @@ vi.mock("next/headers", () => ({
 }));
 vi.mock("next/cache", () => ({ unstable_noStore: vi.fn() }));
 vi.mock("@/lib/llm", () => ({ llmConfigured: vi.fn(() => state.llmConfigured) }));
-vi.mock("@/lib/llm-summary", () => ({
-  generateExecutiveSummary: vi.fn(async () => state.generatedSummary),
+vi.mock("./metered-summary", () => ({
+  generateMeteredSummary: vi.fn(async () => state.generatedSummary),
 }));
 vi.mock("next/navigation", () => ({
   notFound: vi.fn(() => {
@@ -306,6 +306,7 @@ vi.mock("@/lib/db/client", () => ({ getPool: () => ({ query: async (sql:string) 
 
 import { loadAuthorizedEvidence } from "@/lib/evidence/load-authorized";
 import { createReportLoader, loadReport } from "./load-report";
+import { generateMeteredSummary } from "./metered-summary";
 
 function publicJobFixture(): PublicReportJob {
   return structuredClone(state.job) as PublicReportJob;
@@ -714,6 +715,7 @@ describe("createReportLoader", () => {
 describe("loadReport", () => {
   beforeEach(() => {
     vi.mocked(loadAuthorizedEvidence).mockClear();
+    vi.mocked(generateMeteredSummary).mockClear();
     state.llmConfigured = true;
     state.generatedSummary = "GENERATED_SUMMARY";
     state.afterCallbacks.length = 0;
@@ -739,6 +741,7 @@ describe("loadReport", () => {
     const model = await loadReport("shop", "en");
 
     expect(loadAuthorizedEvidence).not.toHaveBeenCalled();
+    expect(generateMeteredSummary).not.toHaveBeenCalled();
     expect(model).not.toHaveProperty("evidence");
   });
 
@@ -842,6 +845,7 @@ describe("loadReport", () => {
 
       if (model.access !== "viewer") throw new Error("expected viewer");
       expect(model.summary).toBe("WRAPPER_GENERATED_SUMMARY");
+      expect(generateMeteredSummary).toHaveBeenCalledWith("job-1", expect.objectContaining({ overall_score: state.job.overall_score }), "en");
       expect(state.afterCallbacks).toHaveLength(1);
       expect(consoleError).not.toHaveBeenCalled();
 

@@ -54,11 +54,11 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("rollout/apply-0022.sql on 
     )).rows[0];
     expect(policy.n).toBe(1);
     // The normal runner now sees the full history and applies the next migration only.
-    expect(await applyMigrations(pool)).toEqual(["0023_instagram_publish.sql","0024_instagram_insights.sql","0025_billing_checkout_intents.sql","0026_instagram_insights_connection.sql","0027_studio_title_140.sql","0028_mcp_server.sql","0029_mcp_connection_replaced.sql"]);
+    expect(await applyMigrations(pool)).toEqual(["0023_instagram_publish.sql","0024_instagram_insights.sql","0025_billing_checkout_intents.sql","0026_instagram_insights_connection.sql","0027_studio_title_140.sql","0028_mcp_server.sql","0029_mcp_connection_replaced.sql","0030_version_approval_and_run_base.sql","0031_unlock_request_fingerprint.sql","0032_publish_accounting_boundaries.sql","0033_reconcile_current_usage_allowance.sql","0034_studio_import_and_answer_durability.sql","0035_report_summary_runs.sql"]);
   });
 
   it("refuses a second execution because the journal is no longer 1-21", async () => {
     await expect(pool.query(statement)).rejects.toThrow(/journal is not exactly 0001-0021/);
-    expect((await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM neon_migrations.journal")).rows[0].n).toBe(29);
+    expect((await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM neon_migrations.journal")).rows[0].n).toBe(35);
   });
 });

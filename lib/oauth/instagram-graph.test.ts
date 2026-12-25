@@ -7,6 +7,7 @@ import {
   getMediaContainerStatus,
   getMediaInsights,
   getPublishedMedia,
+  listRecentMediaPage,
   publishMediaContainer,
   type InstagramGraphTransport,
 } from "./instagram-graph";
@@ -159,6 +160,30 @@ describe("getPublishedMedia", () => {
       permalink: "https://www.instagram.com/p/abc/",
       timestamp: "2026-11-18T00:00:00+0000",
     });
+  });
+});
+
+describe("listRecentMediaPage", () => {
+  it("returns the next cursor and requests a later page with after", async () => {
+    const { transport: t, calls } = transport(() => json({
+      data: [{ id: "m1", permalink: "https://www.instagram.com/p/a/", timestamp: "2026-11-18T00:00:00+0000", caption: "Post" }],
+      paging: { cursors: { after: "cursor-2" }, next: "https://graph.example/next" },
+    }));
+    await expect(listRecentMediaPage(TOKEN, IG_USER, { limit: 50, after: "cursor-1", transport: t })).resolves.toEqual({
+      items: [{ id: "m1", permalink: "https://www.instagram.com/p/a/", timestamp: "2026-11-18T00:00:00+0000", caption: "Post" }],
+      nextCursor: "cursor-2",
+    });
+    expect(calls[0].url.searchParams.get("limit")).toBe("50");
+    expect(calls[0].url.searchParams.get("after")).toBe("cursor-1");
+  });
+  it.each([
+    {},
+    { data: null },
+    { data: [null] },
+    { data: [{ id: "m1" }], paging: { next: "https://graph.example/next" } },
+  ])("rejects a malformed successful page instead of returning empty history: %j", async (body) => {
+    const { transport: t } = transport(() => json(body));
+    await expect(listRecentMediaPage(TOKEN, IG_USER, { transport: t })).rejects.toMatchObject({ code: "provider_unavailable" });
   });
 });
 

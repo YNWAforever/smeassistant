@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 import { readJsonObject } from "@/lib/http/json-object";
 import { getUser } from "@/lib/auth";
-import { accessRequestRepository } from "@/lib/repositories/access-requests";
+import { submitAccessRequest } from "@/lib/repositories/access-requests";
 import { claimsRepository } from "@/lib/repositories/claims";
 import { enforceRateLimit } from "@/lib/security/rate-limit";
-import { ipHashFor, recordNeonEvent } from "@/lib/workspace/audit";
+import { ipHashFor } from "@/lib/workspace/audit";
 
 /**
  * POST /api/access-requests → 201 { ok, requestId }
@@ -21,11 +21,11 @@ import { ipHashFor, recordNeonEvent } from "@/lib/workspace/audit";
  * 403 so the response never confirms the job exists.
  *
  * Re-submitting is safe by construction: workspace_access_requests_open_idx is
- * UNIQUE (job_id,user_id) WHERE resolved_at IS NULL, and recordAccessRequest
- * already carries the matching ON CONFLICT DO NOTHING. A fresh `submitted`
- * event is appended every time -- always, rather than only when something
- * changed, so no comparison decides what is worth recording. The rate limit is
- * what bounds it.
+ * UNIQUE (job_id,user_id) WHERE resolved_at IS NULL, and submitAccessRequest
+ * carries the matching ON CONFLICT DO NOTHING in the same transaction as the
+ * fresh `submitted` event. It appends every time -- always, rather than only
+ * when something changed, so no comparison decides what is worth recording.
+ * The rate limit is what bounds it.
  */
 const CHANNELS = new Set(["whatsapp", "line", "phone", "email"]);
 const MAX_TEXT = 1000;
@@ -63,26 +63,24 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "not_found" }, { status: 404 });
   }
 
-  await claimsRepository.recordAccessRequest(job.id, user.id);
-  const request = await accessRequestRepository().openRequestFor(job.id, user.id);
-  if (!request) return NextResponse.json({ error: "unavailable" }, { status: 500 });
-
-  await recordNeonEvent({
-    workspaceId: null,
-    actorType: "user",
-    actorId: user.id,
-    event: "access_request.submitted",
-    entityType: "workspace_access_request",
-    entityId: request.id,
-    ipHash: ipHashFor(req),
-    payload: {
-      intent,
-      preferred_contact_channel: channel,
-      contact_identifier: contactIdentifier,
-      evidence_ref: evidenceRef,
-      job_id: job.id,
-    },
-  });
-
-  return NextResponse.json({ ok: true, requestId: request.id }, { status: 201 });
+  const ipHash = ipHashFor(req);
+  try {
+    const request = await submitAccessRequest({
+      jobId: job.id,
+      userId: user.id,
+      payload: {
+        locale: null,
+        ...(ipHash ? { ip_hash: ipHash } : {}),
+        intent,
+        preferred_contact_channel: channel,
+        contact_identifier: contactIdentifier,
+        evidence_ref: evidenceRef,
+        job_id: job.id,
+      },
+    });
+    return NextResponse.json({ ok: true, requestId: request.id }, { status: 201 });
+  } catch {
+    console.error("[api/access-requests] submit failed", { category: "access_request_submit_failed" });
+    return NextResponse.json({ error: "unavailable" }, { status: 503 });
+  }
 }

@@ -38,6 +38,7 @@ export type DatabaseRows = {
   "rate_limit_buckets": typeof schema.rateLimitBuckets.$inferSelect;
   "report_access_grants": typeof schema.reportAccessGrants.$inferSelect;
   "report_evidence": typeof schema.reportEvidence.$inferSelect;
+  "report_summary_runs": typeof schema.reportSummaryRuns.$inferSelect;
   "scan_attempts": typeof schema.scanAttempts.$inferSelect;
   "scan_diffs": typeof schema.scanDiffs.$inferSelect;
   "scan_events": typeof schema.scanEvents.$inferSelect;
@@ -97,6 +98,7 @@ export type DatabaseInserts = {
   "rate_limit_buckets": typeof schema.rateLimitBuckets.$inferInsert;
   "report_access_grants": typeof schema.reportAccessGrants.$inferInsert;
   "report_evidence": typeof schema.reportEvidence.$inferInsert;
+  "report_summary_runs": typeof schema.reportSummaryRuns.$inferInsert;
   "scan_attempts": typeof schema.scanAttempts.$inferInsert;
   "scan_diffs": typeof schema.scanDiffs.$inferInsert;
   "scan_events": typeof schema.scanEvents.$inferInsert;

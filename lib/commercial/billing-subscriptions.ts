@@ -1,5 +1,6 @@
 import type Stripe from "stripe";
 import { workspaceTierForStripeSubscriptionStatus } from "@/lib/workspace/entitlement";
+import { canonicalWorkspaceId } from "./workspace-id";
 
 /** One bounded provider budget per billing operation; no implicit SDK retries
  * while a database lock is held. An uncertain checkout keeps its durable key. */
@@ -12,6 +13,8 @@ export function billingStripeOptions(deadline: number): Stripe.RequestOptions {
 export async function currentCustomerSubscriptions(
   stripe: Stripe, customerId: string, workspaceId: string, deadline: number,
 ): Promise<Stripe.Subscription[]> {
+  const canonicalWorkspace = canonicalWorkspaceId(workspaceId);
+  if (!canonicalWorkspace) throw new Error("billing_workspace_invalid");
   const subscriptions: Stripe.Subscription[] = [];
   let after: string | undefined;
   for (let page = 0; page < 10; page += 1) {
@@ -20,7 +23,8 @@ export async function currentCustomerSubscriptions(
     }, billingStripeOptions(deadline));
     for (const subscription of result.data) {
       const customer = typeof subscription.customer === "string" ? subscription.customer : subscription.customer.id;
-      if (customer !== customerId || (subscription.metadata.workspace_id && subscription.metadata.workspace_id !== workspaceId)) {
+      const metadataWorkspace = subscription.metadata.workspace_id;
+      if (customer !== customerId || (metadataWorkspace && canonicalWorkspaceId(String(metadataWorkspace)) !== canonicalWorkspace)) {
         throw new Error("billing_customer_workspace_conflict");
       }
       if (!workspaceTierForStripeSubscriptionStatus(subscription.status)) throw new Error("billing_subscription_status_unknown");
@@ -34,26 +38,40 @@ export async function currentCustomerSubscriptions(
   throw new Error("billing_subscription_reconciliation_required");
 }
 
-export async function findWorkspaceStripeCustomer(stripe: Stripe, workspaceId: string, deadline: number): Promise<string | null> {
+export async function findWorkspaceStripeCustomer(stripe: Stripe, workspaceId: string, deadline: number, requestedWorkspaceId?: string): Promise<string | null> {
   // UUID comes from the authorized workspace, never from an unescaped search
   // field. Search can lag: immediate retries still use the same customer key;
   // the caller refuses an old unknown attempt when that key may be pruned.
-  if (!/^[0-9a-f-]{36}$/i.test(workspaceId)) throw new Error("billing_workspace_invalid");
-  const result = await stripe.customers.search({ query: `metadata['workspace_id']:'${workspaceId}'`, limit: 100 }, billingStripeOptions(deadline));
-  if (result.has_more || result.data.length > 1) throw new Error("billing_duplicate_customers");
-  const customer = result.data[0];
-  if (customer && customer.metadata.workspace_id !== workspaceId) throw new Error("billing_customer_workspace_conflict");
+  const canonical = canonicalWorkspaceId(workspaceId);
+  if (!canonical) throw new Error("billing_workspace_invalid");
+  const customers: Stripe.Customer[] = [];
+  const requested = typeof requestedWorkspaceId === "string" ? canonicalWorkspaceId(requestedWorkspaceId) : null;
+  const candidates = [canonical, canonical.toUpperCase()];
+  if (requested === canonical && requestedWorkspaceId && !candidates.includes(requestedWorkspaceId)) candidates.push(requestedWorkspaceId);
+  for (const candidate of candidates) {
+    const result = await stripe.customers.search({ query: `metadata['workspace_id']:'${candidate}'`, limit: 100 }, billingStripeOptions(deadline));
+    if (result.has_more || result.data.length > 100) throw new Error("billing_duplicate_customers");
+    for (const customer of result.data) {
+      if (canonicalWorkspaceId(String(customer.metadata.workspace_id ?? "")) !== canonical) throw new Error("billing_customer_workspace_conflict");
+      if (!customers.some((item) => item.id === customer.id)) customers.push(customer);
+    }
+  }
+  if (customers.length > 1) throw new Error("billing_duplicate_customers");
+  const customer = customers[0];
   return customer?.id ?? null;
 }
 
 export async function currentCustomerCheckouts(stripe: Stripe, customerId: string, workspaceId: string, deadline: number): Promise<Stripe.Checkout.Session[]> {
+  const canonicalWorkspace = canonicalWorkspaceId(workspaceId);
+  if (!canonicalWorkspace) throw new Error("billing_workspace_invalid");
   const sessions: Stripe.Checkout.Session[] = [];
   let after: string | undefined;
   for (let page = 0; page < 10; page += 1) {
     const result = await stripe.checkout.sessions.list({ customer: customerId, limit: 100, ...(after ? { starting_after: after } : {}) }, billingStripeOptions(deadline));
     for (const session of result.data) {
       if (session.mode !== "subscription") continue;
-      if (session.metadata?.workspace_id !== workspaceId) throw new Error("billing_checkout_workspace_conflict");
+      const metadataWorkspace = session.metadata?.workspace_id;
+      if (metadataWorkspace && canonicalWorkspaceId(String(metadataWorkspace)) !== canonicalWorkspace) throw new Error("billing_checkout_workspace_conflict");
       sessions.push(session);
     }
     if (!result.has_more) return sessions;

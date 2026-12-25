@@ -194,25 +194,35 @@ export type InstagramMedia = { id: string; permalink: string | null; timestamp: 
  */
 export type InstagramRecentMedia = InstagramMedia & { caption: string | null };
 
-/** Step 4b: lists the account's recent media, newest first. */
-export async function listRecentMedia(
+export type InstagramRecentMediaPage = {
+  items: InstagramRecentMedia[];
+  nextCursor: string | null;
+};
+
+/**
+ * Step 4b: one page of the account's recent media, newest first. A successful
+ * answer without an array or with a malformed cursor is an unavailable read,
+ * never evidence that the account has no matching post.
+ */
+export async function listRecentMediaPage(
   accessToken: string,
   igUserId: string,
-  deps: InstagramGraphDeps & { limit?: number } = {},
-): Promise<InstagramRecentMedia[]> {
+  deps: InstagramGraphDeps & { limit?: number; after?: string } = {},
+): Promise<InstagramRecentMediaPage> {
   const url = new URL(`${graphBase()}/${encodeURIComponent(igUserId)}/media`);
   url.searchParams.set("fields", "id,permalink,timestamp,caption");
   url.searchParams.set("limit", String(deps.limit ?? 20));
+  if (deps.after) url.searchParams.set("after", deps.after);
   url.searchParams.set("access_token", accessToken);
   const result = await graphJson(fetchFor(deps), url.toString(), {}, deps.timeoutMs);
   if (!result.ok) throw classify(result);
   const data = result.body?.data;
-  if (!Array.isArray(data)) return [];
+  if (!Array.isArray(data)) throw new InstagramGraphError("provider_unavailable", null);
   const media: InstagramRecentMedia[] = [];
   for (const item of data) {
-    if (!item || typeof item !== "object") continue;
+    if (!item || typeof item !== "object") throw new InstagramGraphError("provider_unavailable", null);
     const value = item as Record<string, unknown>;
-    if (typeof value.id !== "string") continue;
+    if (typeof value.id !== "string" || !value.id) throw new InstagramGraphError("provider_unavailable", null);
     media.push({
       id: value.id,
       permalink: typeof value.permalink === "string" ? value.permalink : null,
@@ -220,7 +230,29 @@ export async function listRecentMedia(
       caption: typeof value.caption === "string" ? value.caption : null,
     });
   }
-  return media;
+  let nextCursor: string | null = null;
+  const paging = result.body?.paging;
+  if (paging !== undefined && paging !== null) {
+    if (typeof paging !== "object" || Array.isArray(paging)) throw new InstagramGraphError("provider_unavailable", null);
+    const cursors = (paging as { cursors?: unknown }).cursors;
+    const after = cursors && typeof cursors === "object" && !Array.isArray(cursors)
+      ? (cursors as { after?: unknown }).after
+      : null;
+    if (typeof after === "string" && after) nextCursor = after;
+    else if (typeof (paging as { next?: unknown }).next === "string" && (paging as { next: string }).next) {
+      throw new InstagramGraphError("provider_unavailable", null);
+    } else if (after !== undefined && after !== null) throw new InstagramGraphError("provider_unavailable", null);
+  }
+  return { items: media, nextCursor };
+}
+
+/** Bounded first-page wrapper retained for callers that only display recent media. */
+export async function listRecentMedia(
+  accessToken: string,
+  igUserId: string,
+  deps: InstagramGraphDeps & { limit?: number } = {},
+): Promise<InstagramRecentMedia[]> {
+  return (await listRecentMediaPage(accessToken, igUserId, deps)).items;
 }
 
 /** Step 4: reads a published media back; used to settle an uncertain publish. */

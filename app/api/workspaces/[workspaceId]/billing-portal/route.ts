@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { getStripeClient, stripeConfigured } from "@/lib/stripe";
 import { loadWorkspaceBillingContext } from "@/lib/owner/billing-authorization";
 import { readJsonObject } from "@/lib/http/json-object";
+import { canonicalWorkspaceId } from "@/lib/commercial/workspace-id";
+import { billingStripeOptions } from "@/lib/commercial/billing-subscriptions";
 
 const WORKSPACE_ID_RE = /^[0-9a-f-]{36}$/i;
 const LOCALES = new Set(["en", "zh-HK", "zh-TW"]);
@@ -18,8 +20,9 @@ const LOCALES = new Set(["en", "zh-HK", "zh-TW"]);
  * return URL lands on the workspace's own billing page.
  */
 export async function POST(req: Request, { params }: { params: Promise<{ workspaceId: string }> }) {
-  const { workspaceId } = await params;
-  if (!WORKSPACE_ID_RE.test(workspaceId)) {
+  const requestedWorkspaceId = (await params).workspaceId;
+  const workspaceId = canonicalWorkspaceId(requestedWorkspaceId);
+  if (!WORKSPACE_ID_RE.test(requestedWorkspaceId) || !workspaceId) {
     return NextResponse.json({ error: "workspaceId is invalid" }, { status: 400 });
   }
 
@@ -30,8 +33,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ workspa
     return NextResponse.json({ error: "locale is invalid" }, { status: 400 });
   }
 
-  const { access, workspace } = await loadWorkspaceBillingContext(workspaceId);
+  const { access, workspace, unavailable } = await loadWorkspaceBillingContext(workspaceId);
   if (!access.ok) return NextResponse.json({ error: access.code }, { status: access.status });
+  if (unavailable) return NextResponse.json({ error: "unavailable" }, { status: 503 });
   if (!workspace) {
     return NextResponse.json({ error: "Not authorized" }, { status: 403 });
   }
@@ -52,13 +56,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ workspa
 
   try {
     const stripe = getStripeClient();
+    const deadline = Date.now() + 20_000;
     const session = await stripe.billingPortal.sessions.create({
       customer: workspace.stripe_customer_id,
       return_url: `${appOrigin}/${locale}/owner/${workspace.slug ?? access.membership.workspaceSlug}/settings/billing`,
-    });
+    }, billingStripeOptions(deadline));
     return NextResponse.json({ url: session.url });
   } catch (error) {
-    console.error("Owner billing-portal session creation failed", error);
-    return NextResponse.json({ error: "unavailable" }, { status: 500 });
+    console.error("Owner billing-portal session creation failed", { category: "billing_portal_failed" });
+    const retryable = error instanceof Error && (error.message === "billing_provider_deadline" || /timeout/i.test(error.name) || /timeout/i.test(error.message));
+    return NextResponse.json({ error: "unavailable" }, { status: retryable ? 503 : 500 });
   }
 }

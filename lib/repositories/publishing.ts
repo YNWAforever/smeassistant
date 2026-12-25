@@ -314,22 +314,24 @@ export function publishingRepository(client?: Executor) {
       workspaceId: string;
       accessTokenEncrypted: string;
       expiresAt: string | null;
-    }): Promise<void> {
-      await inTransaction(async (tx) => {
+    }): Promise<boolean> {
+      return inTransaction(async (tx) => {
         await tx.query("SELECT id FROM workspaces WHERE id = $1 FOR UPDATE", [input.workspaceId]);
-        await tx.query(
+        const updated = await tx.query(
           `UPDATE oauth_connections
               SET access_token_encrypted = $3, expires_at = $4, updated_at = now()
-            WHERE workspace_id = $1 AND id = $2 AND status = 'active'`,
+            WHERE workspace_id = $1 AND id = $2 AND status = 'active'
+            RETURNING id`,
           [input.workspaceId, input.connectionId, input.accessTokenEncrypted, input.expiresAt],
         );
+        return updated.rows.length > 0;
       });
     },
 
     /** Only an `active` row moves to `expired`; a revoked or replaced row is left as it is. */
     async markConnectionExpired(connectionId: string): Promise<void> {
       await db().query(
-        "UPDATE oauth_connections SET status = 'expired', updated_at = now() WHERE id = $1 AND status = 'active'",
+        "UPDATE oauth_connections SET status = 'expired', access_token_encrypted = '', refresh_token_encrypted = NULL, updated_at = now() WHERE id = $1 AND status = 'active'",
         [connectionId],
       );
     },
