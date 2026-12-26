@@ -17,9 +17,9 @@ import {
  * so an uncertain PUT is never repeated blindly (ruling P5).
  *
  * - The reply equals our body → `published` (counted once, in SQL).
- * - No reply (absent or empty) → `failed: not_applied`.
- * - A different reply → `failed: already_replied`.
- * - The review is gone (`not_found`) → `failed: review_not_found`.
+ * - No reply, or a 404, stays `publishing`: one empty or missing read after a
+ *   possible send is not proof the write failed.
+ * - A different reply on a managed single-review intent remains unresolved.
  * - A connection error, or any other Google error, leaves it `publishing` and
  *   returns the §5 reason (`connection_expired`, `provider_forbidden`,
  *   `provider_rate_limited`, `provider_unavailable`) without finishing.
@@ -41,7 +41,7 @@ type Outcome =
 export async function reconcileDelivery(
   delivery: PublishDelivery,
   actorId: string,
-  deps: RunPublishDeps = {},
+  deps: RunPublishDeps & { reviewRevision?: string } = {},
 ): Promise<ReconcileResult> {
   const repository = deps.repository ?? publishingRepository();
   const fetchImpl = deps.fetchImpl ?? fetch;
@@ -50,16 +50,20 @@ export async function reconcileDelivery(
   let outcome: Outcome;
   try {
     const current = await withToken(delivery.workspaceId, (token) => getReview(token, delivery.targetRef, fetchImpl));
-    if (!current.replyComment) {
-      outcome = { kind: "failed", reason: "not_applied" };
+    if (deps.reviewRevision && current.revision !== deps.reviewRevision) {
+      return { state: "publishing", counted: false, reason: "review_binding_changed", settledNow: false };
+    } else if (!current.replyComment) {
+      return { state: "publishing", counted: false, settledNow: false };
     } else if (sameReply(current.replyComment, delivery.body)) {
       outcome = { kind: "published", receipt: { review_name: current.name, reply_update_time: current.replyUpdateTime } };
+    } else if (delivery.managedReviewReply) {
+      return { state: "publishing", counted: false, reason: "already_replied", settledNow: false };
     } else {
       outcome = { kind: "failed", reason: "already_replied" };
     }
   } catch (error) {
     if (error instanceof GbpError && error.code === "not_found") {
-      outcome = { kind: "failed", reason: "review_not_found" };
+      return { state: "publishing", counted: false, settledNow: false };
     } else if (error instanceof GbpConnectionError || error instanceof GbpError) {
       const reason: PublishFailureReason = error instanceof GbpConnectionError ? "connection_expired" : gbpReason(error.code);
       console.error("[publishing/reconcile] reconcile read failed", {

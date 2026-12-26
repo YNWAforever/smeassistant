@@ -70,10 +70,14 @@ describe("focused onboarding journey", () => {
   });
 
   it("shows verification beside the business and refuses a forged resume step", () => {
-    setup({ ownsWorkspace: false, oauthEnabled: true, resumeStep: 4 });
+    setup({ ownsWorkspace: false, oauthEnabled: true, resumeStep: 4, evidence: {
+      ...evidence, workspaceId: null, address: "Fixture address", destination: { key: "selection", name: null },
+    } });
+    expect(screen.getByText("Create a new workspace for this branch")).toBeInTheDocument();
+    expect(screen.getByText(/Fixture address/)).toBeInTheDocument();
     expect(screen.getByText("Step 2 of 3")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Verify with Google" })).toHaveAttribute(
-      "href", "/api/oauth/google/claim/start?slug=fixture_report_123&locale=en",
+      "href", "/api/oauth/google/claim/start?slug=fixture_report_123&locale=en&destination=selection",
     );
     expect(screen.getByRole("link", { name: "View scan report" })).toHaveAttribute("href", "/en/r/fixture_report_123");
     expect(screen.queryByRole("button", { name: "Finish and see results" })).not.toBeInTheDocument();
@@ -86,6 +90,48 @@ describe("focused onboarding journey", () => {
     expect(screen.getByText("Ask Fimmick to assign your workspace")).toBeInTheDocument();
     expect(screen.getByText("Your application is pending")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
+  });
+
+  it.each([409, 422])("QA17 recovers a late %s Google claim start in a localised alert without raw JSON", async (status) => {
+    request.mockResolvedValue(Response.json({ error: "raw_fixture_error" }, { status }));
+    setup({
+      ownsWorkspace: false, oauthEnabled: true, resumeStep: 1,
+      evidence: { ...evidence, workspaceId: null, destination: { key: "selection", name: "Fixture Bakery" } },
+    });
+    const verify = screen.getByRole("link", { name: "Verify with Google" });
+    fireEvent.click(verify);
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    expect(request.mock.calls[0][0]).toBe("/api/oauth/google/claim/start?slug=fixture_report_123&locale=en&destination=selection");
+    expect(request.mock.calls[0][1]?.headers).toMatchObject({ accept: "application/json" });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Check this branch and your access before trying again");
+    expect(alert).not.toHaveTextContent("raw_fixture_error");
+    expect(alert).toHaveFocus();
+    expect(screen.getByRole("link", { name: "View scan report" })).toHaveAttribute("href", "/en/r/fixture_report_123");
+    expect(navigation.push).not.toHaveBeenCalled();
+  });
+
+  it.each([409, 422])("recovers a late %s setup completion without exposing the API body", async (status) => {
+    request.mockResolvedValue(Response.json({ error: "raw_fixture_error" }, { status }));
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "Finish and see results" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("This branch or your access changed");
+    expect(alert).not.toHaveTextContent("raw_fixture_error");
+    expect(screen.getByLabelText("Business name")).toHaveValue("Fixture Bakery");
+    expect(navigation.push).not.toHaveBeenCalled();
+  });
+
+  it("keeps assisted access when OAuth is enabled but the report has no place ID", () => {
+    setup({
+      ownsWorkspace: false, oauthEnabled: true,
+      evidence: { ...evidence, workspaceId: null, placeId: null, destination: null },
+      accessRequest: <><p>Help requested</p><button type="button">Request help with verification</button></>,
+    });
+    expect(screen.queryByRole("link", { name: "Verify with Google" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Request help with verification" })).toBeInTheDocument();
+    expect(screen.getByText("Help requested")).toBeInTheDocument();
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("offers a scan as the next step when there is no report", () => {

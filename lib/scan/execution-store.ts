@@ -1,4 +1,5 @@
 import "server-only";
+import { ambiguousInstagramFinding } from "./instagram-limit";
 import type { Pool } from "pg";
 import {
   asClaimedJob,
@@ -222,16 +223,17 @@ export function buildTrendDiffDeps(
 ): PersistDiffDeps {
   const load = async (id: string) => {
     const { rows } = await pool.query(
-      "SELECT id,place_id,created_at,scoring_version,module_results FROM audit_jobs WHERE id=$1",
+      "SELECT id,place_id,workspace_id,location_id,created_at,scoring_version,module_results FROM audit_jobs WHERE id=$1",
       [id],
     );
     if (!rows[0]) return null;
     const findings = await pool.query(
-      "SELECT module,finding_key FROM audit_findings WHERE job_id=$1",
+      "SELECT module,finding_key,evidence FROM audit_findings WHERE job_id=$1",
       [id],
     );
     return {
       ...rows[0],
+      scoring_version: findings.rows.some(ambiguousInstagramFinding) ? null : rows[0].scoring_version,
       created_at: rows[0].created_at.toISOString(),
       module_results: mergeFindingKeysIntoModuleResults(
         rows[0].module_results,
@@ -242,16 +244,37 @@ export function buildTrendDiffDeps(
   return {
     loadHead: () => load(jobId),
     loadJob: load,
-    listCandidates: async (placeId) =>
-      (
-        await pool.query(
-          "SELECT id,status,created_at FROM audit_jobs WHERE place_id=$1 ORDER BY created_at DESC LIMIT 12",
-          [placeId],
-        )
-      ).rows.map((row) => ({
+    listCandidates: async (placeId) => {
+      const normalizedPlace = placeId.trim();
+      if (!normalizedPlace) return [];
+      const scoped = await pool.query(
+        `WITH head AS (
+           SELECT j.id,j.workspace_id,j.location_id,j.created_at,
+             nullif(btrim(j.place_id),'') AS place_id
+           FROM audit_jobs j
+           LEFT JOIN locations l ON l.id=j.location_id AND l.workspace_id=j.workspace_id
+           WHERE j.id=$1
+             AND (
+               (j.workspace_id IS NOT NULL AND j.location_id IS NOT NULL AND l.id IS NOT NULL)
+               OR (j.workspace_id IS NULL AND j.location_id IS NULL)
+             )
+         )
+         SELECT c.id,c.status,c.created_at
+         FROM head h JOIN audit_jobs c ON c.id<>h.id
+           AND c.status IN ('done','partial') AND c.created_at<h.created_at
+           AND btrim(c.place_id)=h.place_id AND h.place_id=$2
+           AND (
+             (h.workspace_id IS NOT NULL AND c.workspace_id=h.workspace_id AND c.location_id=h.location_id)
+             OR (h.workspace_id IS NULL AND c.workspace_id IS NULL AND c.location_id IS NULL)
+           )
+         ORDER BY c.created_at DESC,c.id DESC LIMIT 12`,
+        [jobId, normalizedPlace],
+      );
+      return scoped.rows.map((row) => ({
         ...row,
-        created_at: row.created_at.toISOString(),
-      })),
+        created_at: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+      }));
+    },
     saveDiff: async (row) => {
       await pool.query(
         `INSERT INTO scan_diffs(base_job_id,head_job_id,comparable,incomparable_reason,composite_withheld_reason,intersection_modules,composite_base,composite_head,composite_delta,resolved_findings,regressed_findings,decayed_findings,lost_coverage,gained_coverage)

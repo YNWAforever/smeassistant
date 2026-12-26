@@ -1,4 +1,5 @@
 import type { AuditJobRow } from "@sme-scanner/contracts";
+import { limitedInstagramModule } from "./scan/instagram-limit";
 
 /** Absolute origin for canonical + OG/share URLs. No trailing slash. */
 export function getSiteUrl(): string {
@@ -70,7 +71,7 @@ function measuredModuleScore(job: NonNullable<JobCardInput>, key: "ig" | "gbp" |
 }
 
 export function buildShareCardData(job: JobCardInput): ShareCardData {
-  if (!job || job.overall_score == null) {
+  if (!job || job.overall_score == null || limitedInstagramModule(job.module_results)) {
     return { businessName: "", score: 0, band: "critical", found: false, modules: [] };
   }
   const modules = (["ig", "gbp", "aeo"] as const).flatMap((key) => {

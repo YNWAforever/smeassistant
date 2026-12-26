@@ -7,6 +7,7 @@ import {
   type FinishActionRunInput,
 } from "@/lib/repositories/artifacts";
 import { assetRepository } from "@/lib/repositories/assets";
+import { visibleMetrics } from "./metrics";
 import { offerRepository, type OfferRepository } from "@/lib/repositories/offers";
 import { conflictingOfferFacts, offerPriceMismatch, requestsOfferChange, type OfferEvidence } from "@/lib/agents/offer-checks";
 import { campaignCharacterLimit } from "@/lib/studio/campaign-length";
@@ -179,7 +180,7 @@ export function snapshotEvidence(
       overall_score: snapshot.overallScore,
       coverage: snapshot.coverage,
       module_states: snapshot.moduleStates,
-      metrics: snapshot.metrics,
+      metrics: visibleMetrics(snapshot.metrics),
       website_checks: snapshot.websiteChecks
         ? {
             evaluated: snapshot.websiteChecks.evaluated,

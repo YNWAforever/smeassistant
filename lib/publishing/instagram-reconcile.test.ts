@@ -194,6 +194,44 @@ describe("reconcileInstagramDelivery", () => {
     expect(listMediaPage).toHaveBeenCalledTimes(5);
     expect(repo.finish).not.toHaveBeenCalled();
   });
+  it("settles absence when descending pages pass the window even if older pages remain", async () => {
+    const repo = repository();
+    repo.finish.mockResolvedValue({ kind: "finished", state: "failed", counted: false });
+    const listMediaPage = vi.fn()
+      .mockResolvedValueOnce({ items: [media({ id: "recent", caption: "Other post" })], nextCursor: "page-2" })
+      .mockResolvedValue({
+        items: [media({ id: "old", timestamp: "2026-11-18T00:51:00Z" })],
+        nextCursor: "older-history",
+      });
+    await expect(
+      reconcileInstagramDelivery(delivery(), ACTOR, { repository: repo as never, withToken, listMediaPage, now: () => NOW }),
+    ).resolves.toEqual({ state: "failed", counted: false, reason: "not_applied", settledNow: true });
+    expect(listMediaPage).toHaveBeenCalledTimes(2);
+  });
+  it("does not stop at an out-of-order timestamp inside a page", async () => {
+    const repo = repository();
+    const listMediaPage = vi.fn()
+      .mockResolvedValueOnce({
+        items: [media({ id: "old", timestamp: "2026-11-18T00:51:00Z" }), media({ id: "recent", caption: "Other post" })],
+        nextCursor: "page-2",
+      })
+      .mockResolvedValueOnce({ items: [media({ id: "ours" })], nextCursor: null });
+    await expect(
+      reconcileInstagramDelivery(delivery(), ACTOR, { repository: repo as never, withToken, listMediaPage, now: () => NOW }),
+    ).resolves.toEqual({ state: "published", counted: true, settledNow: true });
+    expect(listMediaPage).toHaveBeenCalledTimes(2);
+  });
+  it("does not settle a unique match while more pages could contain another match", async () => {
+    const repo = repository();
+    const listMediaPage = vi.fn(async (_token: string, _account: string, options: { after?: string } = {}) => ({
+      items: [media({ id: options.after ?? "first", caption: options.after ? "Other post" : CAPTION })],
+      nextCursor: `cursor-${options.after ?? "start"}`,
+    }));
+    await expect(
+      reconcileInstagramDelivery(delivery(), ACTOR, { repository: repo as never, withToken, listMediaPage, now: () => NOW }),
+    ).resolves.toEqual({ state: "publishing", counted: false, settledNow: false });
+    expect(repo.finish).not.toHaveBeenCalled();
+  });
   it("rejects a repeating cursor and leaves the delivery uncertain", async () => {
     const repo = repository();
     const listMediaPage = vi.fn(async () => ({ items: [media({ caption: "Other post" })], nextCursor: "same" }));

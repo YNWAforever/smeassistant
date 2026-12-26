@@ -20,12 +20,13 @@ export const SENTINEL_BUILDERS = {
   OPENROUTER_KEY: (uuid) => `openrouter-key-${uuid}`,
   // Must decode to at least 32 bytes or token-crypto throws during the build.
   OAUTH_TOKEN_ENCRYPTION_KEY: (uuid) => Buffer.from(`oauth-encryption-sentinel-${uuid}`).toString("base64"),
-  DATABASE_URL: (uuid) => `postgresql://fixture:db-secret-${uuid()}@127.0.0.1:1/secret_boundary`,
-  DATABASE_URL_UNPOOLED: (uuid) => `postgresql://fixture:direct-secret-${uuid()}@127.0.0.1:1/secret_boundary`,
+  DATABASE_URL: (uuid) => `postgresql://fixture:db-sentinel-${uuid}@127.0.0.1:1/secret_boundary`,
+  DATABASE_URL_UNPOOLED: (uuid) => `postgresql://fixture:direct-db-sentinel-${uuid}@127.0.0.1:1/secret_boundary`,
   PILOT_AI_SESSION_DATABASE_URL: (uuid) => `postgresql://pilot:${uuid}@127.0.0.1:1/pilot_secret_boundary`,
   PREVIEW_DATABASE_URL: (uuid) => `postgresql://preview:${uuid}@127.0.0.1:1/preview_secret_boundary`,
   PRODUCTION_DATABASE_URL: (uuid) => `postgresql://production:${uuid}@127.0.0.1:1/production_secret_boundary`,
   NEON_AUTH_COOKIE_SECRET: (uuid) => `auth-cookie-secret-${uuid}`,
+  SME_TEST_IDENTITY_SECRET: (uuid) => `owned-fixture-relay-secret-${uuid}`,
   RATE_LIMIT_SECRET: (uuid) => `rate-limit-secret-${uuid}`,
   WORKSPACE_COMPLETION_SECRET: (uuid) => `workspace-completion-secret-${uuid}`,
   STRIPE_SECRET_KEY: (uuid) => `stripe-secret-${uuid}`,
@@ -42,5 +43,5 @@ export const SENTINEL_BUILDERS = {
 export const SENTINEL_NAMES = Object.freeze(Object.keys(SENTINEL_BUILDERS));
 
 export function createSentinels(uuid) {
-  return Object.fromEntries(Object.entries(SENTINEL_BUILDERS).map(([name, build]) => [name, build(uuid)]));
+  return Object.fromEntries(Object.entries(SENTINEL_BUILDERS).map(([name, build]) => [name, build(uuid())]));
 }

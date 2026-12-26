@@ -26,17 +26,18 @@ export function PricingPage({ locale, market, billing }: { locale: PrototypeLoca
   const paidAllowance = allowanceText(locale, "paid")
   const notOpenLabel = t(locale, "commercial.notOpen")
   const contactHref = billing.contactHref[market]
+  const contactGate = billing.contactGate[market]
+  const approvedHref = contactGate === "ready" && contactHref ? contactHref : null
   // Shared by the Growth card's CTA and the closing FAQ answer: the same
-  // "not open yet" label, anchored to the market's contact channel when one
-  // is configured, plain text otherwise (Review Focus 5).
-  const notOpenNode = contactHref ? <a href={contactHref}>{notOpenLabel}</a> : notOpenLabel
+  // "not open yet" label, anchored only to the server-validated market contact.
+  const notOpenNode = approvedHref ? <a href={approvedHref}>{notOpenLabel}</a> : notOpenLabel
   const pc = copy[locale].pricingPage
   const pl = pc.plans
   // zh-TW reads the plan cards in Taiwan wording, including the prices and allowance lines joined in.
   const plans = zhDeep(locale, [
     { key: "free", label: pl.free.label, title: copy[locale].site.pricing.freeTitle, price: pl.free.price, cadence: "", description: pl.free.description, meta: pl.free.meta, features: [...pl.free.features, liteAllowance], cta: pl.free.cta, href: withMarket(`/${locale}/scan`, market), featured: false },
-    { key: "growth", label: pl.growth.label, title: pl.growth.title, price: growthPrice, cadence: fill(pl.growth.cadence, { perMonth: f.perMonth }), description: pl.growth.description, meta: pl.growth.meta, features: [paidAllowance, ...pl.growth.features], cta: pl.growth.cta, href: withMarket(`/${locale}/owner/sign-in?plan=growth`, market), featured: true },
-    { key: "multi", label: pl.multi.label, title: pl.multi.title, price: f.contactPricing, cadence: "", description: pl.multi.description, meta: pl.multi.meta, features: pl.multi.features, cta: pl.multi.cta, href: withMarket(`/${locale}/owner/sign-in?plan=multi`, market), featured: false },
+    { key: "growth", label: pl.growth.label, title: pl.growth.title, price: growthPrice, cadence: fill(pl.growth.cadence, { perMonth: f.perMonth }), description: pl.growth.description, meta: pl.growth.meta, features: [paidAllowance, ...pl.growth.features], cta: billing.open ? pl.growth.cta : pl.growth.contactCta, href: billing.open ? withMarket(`/${locale}/owner/sign-in?plan=growth`, market) : approvedHref, featured: true },
+    { key: "multi", label: pl.multi.label, title: pl.multi.title, price: f.contactPricing, cadence: "", description: pl.multi.description, meta: pl.multi.meta, features: pl.multi.features, cta: pl.multi.cta, href: approvedHref, featured: false },
     { key: "managed", label: pl.managed.label, title: pl.managed.title, price: f.contactPricing, cadence: "", description: pl.managed.description, meta: pl.managed.meta, features: pl.managed.features, cta: pl.managed.cta, href: withMarket(`/${locale}/trust`, market), featured: false },
   ])
   return (
@@ -51,10 +52,21 @@ export function PricingPage({ locale, market, billing }: { locale: PrototypeLoca
             <strong className="plan-meta">{plan.meta}</strong>
             <ul className="check-list">{plan.features.map((feature) => <li key={feature}><Check /> {feature}</li>)}</ul>
             {plan.key === "growth" && !billing.open ? (
-              <p className="limitation-note">{notOpenNode}</p>
-            ) : (
+              <>
+                <p className="limitation-note">{notOpenLabel}</p>
+                <div className="pricing-contact" data-contact-gate={contactGate}>
+                  {plan.href ? <Button asChild className="w-full"><a href={plan.href}>{plan.cta}</a></Button>
+                    : <p className="limitation-note" role="status">{pc.contactUnavailable}</p>}
+                </div>
+              </>
+            ) : plan.key === "multi" ? (
+              <div className="pricing-contact" data-contact-gate={contactGate}>
+                {plan.href ? <Button asChild variant="outline" className="w-full"><a href={plan.href}>{plan.cta}</a></Button>
+                  : <p className="limitation-note" role="status">{pc.contactUnavailable}</p>}
+              </div>
+            ) : plan.href ? (
               <Button asChild variant={plan.featured ? "default" : "outline"} className="w-full"><Link href={plan.href}>{plan.cta}</Link></Button>
-            )}
+            ) : null}
           </SectionCard>)}
         </div>
         <p className="plan-test-note">{billing.open ? p.planNote : f.planNote}</p>

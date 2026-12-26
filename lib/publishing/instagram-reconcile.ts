@@ -64,19 +64,24 @@ export async function reconcileInstagramDelivery(
     if (account.id !== delivery.targetRef) return { mismatch: true as const };
     const matches: Array<{ id: string; permalink: string | null; timestamp: string }> = [];
     const seen = new Set<string>();
+    const latestMatchAt = now() + RECONCILE_MATCH_SKEW_MS;
+    let lastTimestamp = Infinity;
+    let orderedTimestamps = true;
     let after: string | undefined;
     for (let page = 0; page < RECONCILE_MAX_PAGES; page += 1) {
       const result = await listMediaPage(token, account.id, { limit: RECONCILE_PAGE_LIMIT, ...(after ? { after } : {}) });
       for (const item of result.items) {
-        if (item.caption !== caption || !item.timestamp) continue;
-        const at = Date.parse(item.timestamp);
-        if (Number.isFinite(at) && at >= beganAt && at <= now() + RECONCILE_MATCH_SKEW_MS) {
+        const at = Date.parse(item.timestamp ?? "");
+        if (!Number.isFinite(at) || at > lastTimestamp) orderedTimestamps = false;
+        if (Number.isFinite(at)) lastTimestamp = at;
+        if (item.caption === caption && item.timestamp && at >= beganAt && at <= latestMatchAt) {
           matches.push({ id: item.id, permalink: item.permalink, timestamp: item.timestamp });
         }
       }
       if (matches.length > 1) return { matches, incomplete: false };
       if (!result.nextCursor) return { matches, incomplete: false };
       if (result.nextCursor === after || seen.has(result.nextCursor)) throw new InstagramGraphError("provider_unavailable", null);
+      if (orderedTimestamps && lastTimestamp < beganAt) return { matches, incomplete: false };
       seen.add(result.nextCursor);
       after = result.nextCursor;
     }
@@ -90,6 +95,7 @@ export async function reconcileInstagramDelivery(
   if (matches.length > 1) {
     return { state: "publishing", counted: false, reason: "ambiguous", settledNow: false };
   }
+  if (observed.incomplete) return { state: "publishing", counted: false, settledNow: false };
   if (matches.length === 1) {
     const receipt: InstagramPublishReceipt = {
       media_id: matches[0].id,
@@ -109,9 +115,6 @@ export async function reconcileInstagramDelivery(
       return { ...(await storedState(deps.repository, delivery.id)), settledNow: false };
     }
   }
-
-  // A bounded scan that did not reach the end cannot prove nothing was posted.
-  if (observed.incomplete) return { state: "publishing", counted: false, settledNow: false };
 
   return { ...(await finishFailed(deps.repository, delivery, actorId, "not_applied")), settledNow: true };
 }

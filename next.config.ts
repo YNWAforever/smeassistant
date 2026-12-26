@@ -1,6 +1,11 @@
 import type { NextConfig } from "next";
 
+const fixtureDist = process.env.SME_TEST_NEXT_DIST;
+const ownedDevOutput = process.env.NODE_ENV === "development" && process.env.SME_TEST_IDENTITY === "owned-local" &&
+  fixtureDist && /^\.next\/f-[a-f0-9]{8}$/.test(fixtureDist) ? fixtureDist : undefined;
+
 const nextConfig: NextConfig = {
+  ...(ownedDevOutput ? { distDir: ownedDevOutput, typescript: { tsconfigPath: `${ownedDevOutput}.tsconfig.json` } } : {}),
   // A stray lockfile in the home directory makes Next infer the wrong workspace root.
   turbopack: {
     root: import.meta.dirname,

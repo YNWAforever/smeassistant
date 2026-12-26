@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { claimDestination, type ClaimMembership } from "@/lib/workspace/claim-destination";
 
 const mocks = vi.hoisted(() => ({
   getUser: vi.fn(),
@@ -7,6 +8,10 @@ const mocks = vi.hoisted(() => ({
   listManagedPlaceIds: vi.fn(),
   encryptToken: vi.fn((plaintext: string) => `encrypted:${plaintext}`),
   findOwnedWorkspace: vi.fn(),
+  claimMemberships: vi.fn(),
+  attachLocation: vi.fn(),
+  db: { query: vi.fn() },
+  rollback: vi.fn(),
   createWorkspaceWithOwner: vi.fn(),
   attachJobToWorkspace: vi.fn(),
   claimViaOAuthEnabled: vi.fn(() => true),
@@ -17,10 +22,18 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/auth", () => ({getUser:async()=>{const response=await mocks.getUser();const user=response?.data?.user;return user?{...user,verified:true}:null;}}));
+vi.mock("@/lib/db/transaction", () => ({
+  withTransaction: async (run: (db: typeof mocks.db) => Promise<void>) => {
+    try { await run(mocks.db); }
+    catch (error) { mocks.rollback(); throw error; }
+  },
+}));
 vi.mock("@/lib/repositories/claims",()=>({
- recordClaimAuditEvent:mocks.recordClaimAuditEvent,
+ insertAuditEvent:mocks.recordClaimAuditEvent,
  claimsRepository:{
   jobById:mocks.jobById,
+  claimMemberships:mocks.claimMemberships,
+  attachLocation:mocks.attachLocation,
   recordMerchantClaimEvent:mocks.recordMerchantClaimEvent,
   replaceGoogleConnection:mocks.replaceGoogleConnection,
  },
@@ -56,7 +69,21 @@ const TOKENS = {
 
 // userId matches the signed-in user these tests mock, i.e. the ordinary case:
 // the person finishing the claim is the person who started it.
-const CLAIM_PAYLOAD = { jobId: "job-1", placeId: "place-a", slug: "abc123", userId: "user-1", nonce: "n", issuedAt: Date.now(), locale: "en" };
+const JOB = {
+  id: "job-1", place_id: "place-a", region: "hk", status: "done", business_name: "Demo Cafe",
+  workspace_id: null, location_id: null, share_slug: "abc123", industry: "fnb", district: "Central",
+  ig_handle: null, website_url: null, input_snapshot: null, module_results: null,
+};
+const OWNER: ClaimMembership = {
+  id: "membership", workspace_id: "ws-existing", business_name: "Fixture", role: "owner", accepted_at: "now",
+  tier: "paid", market: "hk", is_demo: false, is_internal: false, location_scope: null,
+  locations: [{ id: "loc", name: "Fixture", place_id: JOB.place_id, is_primary: true }],
+  connection: { id: "prior", account_ref: "locations/aaa" },
+};
+const CLAIM_PAYLOAD = {
+  jobId: "job-1", placeId: "place-a", slug: "abc123", userId: "user-1", nonce: "n", issuedAt: Date.now(), locale: "en",
+  selection: claimDestination(JOB, "user-1", [])!.selection,
+};
 
 interface JobRow {
   id: string;
@@ -76,14 +103,17 @@ function mockHappyPathTables(overrides?: {
   jobRow?: JobRow | null;
 }) {
   const jobRow = overrides && "jobRow" in overrides ? overrides.jobRow : JOB_ROW;
-  mocks.jobById.mockResolvedValue(jobRow);
+  mocks.jobById.mockResolvedValue(jobRow ? { ...JOB, ...jobRow } : null);
   if (overrides?.replacementError) mocks.replaceGoogleConnection.mockRejectedValue(overrides.replacementError);
   else mocks.replaceGoogleConnection.mockResolvedValue("conn-1");
-  mocks.recordMerchantClaimEvent.mockResolvedValue(overrides?.claimEventError ? false : true);
-  mocks.recordClaimAuditEvent.mockResolvedValue(overrides?.auditEventError ? false : true);
+  if (overrides?.claimEventError) mocks.recordMerchantClaimEvent.mockRejectedValue(overrides.claimEventError);
+  else mocks.recordMerchantClaimEvent.mockResolvedValue(undefined);
+  if (overrides?.auditEventError) mocks.recordClaimAuditEvent.mockRejectedValue(overrides.auditEventError);
+  else mocks.recordClaimAuditEvent.mockResolvedValue(undefined);
 }
 function claimParam(response: Response): string | null {
-  return new URL(response.headers.get("location")!).searchParams.get("claim");
+  const params = new URL(response.headers.get("location")!).searchParams;
+  return params.get("verification") ?? params.get("claim");
 }
 
 function redirectPath(response: Response): string {
@@ -101,6 +131,7 @@ describe("GET /api/oauth/google/claim/callback", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.claimMemberships.mockResolvedValue([]);
     mocks.encryptToken.mockImplementation((plaintext: string) => `encrypted:${plaintext}`);
     mocks.claimViaOAuthEnabled.mockReturnValue(true);
   });
@@ -237,7 +268,8 @@ describe("GET /api/oauth/google/claim/callback", () => {
     const response = await GET(request("?code=abc&state=good"));
     const location = response.headers.get("location")!;
     expect(claimParam(response)).toBe("exchange_failed");
-    expect(redirectPath(response)).toBe("/en/r/abc123");
+    expect(redirectPath(response)).toBe("/en/owner/onboarding");
+    expect(new URL(location).searchParams.get("claim")).toBe("abc123");
     expect(`${await response.text()}${location}`).not.toMatch(/client_secret|googleapis/i);
   });
 
@@ -272,7 +304,8 @@ describe("GET /api/oauth/google/claim/callback", () => {
     const response = await GET(request("?code=abc&state=good"));
 
     expect(claimParam(response)).toBe("place_not_managed");
-    expect(redirectPath(response)).toBe("/en/r/abc123");
+    expect(redirectPath(response)).toBe("/en/owner/onboarding");
+    expect(new URL(response.headers.get("location")!).searchParams.get("claim")).toBe("abc123");
     expect(mocks.createWorkspaceWithOwner).not.toHaveBeenCalled();
     expect(mocks.attachJobToWorkspace).not.toHaveBeenCalled();
     expect(mocks.jobById).not.toHaveBeenCalled();
@@ -309,8 +342,12 @@ describe("GET /api/oauth/google/claim/callback", () => {
         ownerEmail: "owner@example.com",
         businessName: "Demo Cafe",
       }),
+      mocks.db,
     );
-    expect(mocks.attachJobToWorkspace).toHaveBeenCalledWith("job-1", "ws-new");
+    expect(mocks.findOwnedWorkspace).not.toHaveBeenCalled();
+    expect(mocks.jobById).toHaveBeenCalledWith("job-1", mocks.db);
+    expect(mocks.claimMemberships).toHaveBeenCalledWith("user-1", mocks.db);
+    expect(mocks.attachJobToWorkspace).toHaveBeenCalledWith("job-1", "ws-new", mocks.db);
     expect(mocks.replaceGoogleConnection).toHaveBeenCalledWith({
       workspaceId: "ws-new",
       accountRef: "locations/aaa",
@@ -318,7 +355,7 @@ describe("GET /api/oauth/google/claim/callback", () => {
       refreshTokenEncrypted: "encrypted:refresh-token-1",
       scopes: TOKENS.scopes,
       expiresAt: TOKENS.expiresAt,
-    });
+    }, mocks.db);
     expect(mocks.recordMerchantClaimEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         job_id: "job-1",
@@ -326,22 +363,23 @@ describe("GET /api/oauth/google/claim/callback", () => {
         matched_location_id: "locations/aaa",
         claimed_by_user_id: "user-1",
       }),
+      mocks.db,
     );
     expect(mocks.recordClaimAuditEvent).toHaveBeenCalledWith({
       workspace_id: "ws-new",
+      location_id: null,
       actor_type: "user",
       actor_id: "user-1",
       event: "workspace.claimed",
       entity_type: "audit_job",
       entity_id: "job-1",
       payload: { locale: "en" },
-    });
+    }, mocks.db);
   });
 
-  it("reuses an existing owned workspace instead of creating a second one", async () => {
-    // Mutation guard: if findOwnedWorkspace's result were ignored and
-    // createWorkspaceWithOwner called unconditionally, this would fail.
-    mocks.verifyClaimState.mockReturnValue(CLAIM_PAYLOAD);
+  it("reuses only the confirmed matching single-location workspace", async () => {
+    mocks.claimMemberships.mockResolvedValue([OWNER]);
+    mocks.verifyClaimState.mockReturnValue({ ...CLAIM_PAYLOAD, selection: claimDestination(JOB, "user-1", [OWNER])!.selection });
     mocks.getUser.mockResolvedValue({ data: { user: { id: "user-1", email: "owner@example.com" } } });
     mocks.exchangeCode.mockResolvedValue(TOKENS);
     mocks.listManagedPlaceIds.mockResolvedValue([{ placeId: "place-a", locationName: "locations/aaa" }]);
@@ -354,7 +392,33 @@ describe("GET /api/oauth/google/claim/callback", () => {
 
     expect(redirectPath(response)).toBe("/en/owner/onboarding");
     expect(mocks.createWorkspaceWithOwner).not.toHaveBeenCalled();
-    expect(mocks.attachJobToWorkspace).toHaveBeenCalledWith("job-1", "ws-existing");
+    expect(mocks.attachJobToWorkspace).toHaveBeenCalledWith("job-1", "ws-existing", mocks.db);
+    expect(mocks.attachLocation).toHaveBeenCalledWith("job-1", "loc", mocks.db);
+  });
+
+  it.each([
+    { name: "revoked", members: [] },
+    { name: "viewer", members: [{ ...OWNER, role: "viewer" }] },
+    { name: "wrong market", members: [{ ...OWNER, market: "tw" }] },
+    { name: "multiple primary candidates", members: [OWNER, { ...OWNER, workspace_id: "other" }] },
+    { name: "multiple branches", members: [{ ...OWNER, locations: [...OWNER.locations, OWNER.locations[0]] }] },
+    { name: "changed membership", members: [{ ...OWNER, id: "new-membership" }] },
+    { name: "changed connection", members: [{ ...OWNER, connection: { id: "different", account_ref: "locations/aaa" } }] },
+    { name: "changed tier", members: [{ ...OWNER, tier: "lite" }] },
+    { name: "scoped role", members: [{ ...OWNER, location_scope: [] }] },
+  ])("QA16 refuses the stale $name destination under lock", async ({ members }) => {
+    mocks.verifyClaimState.mockReturnValue({ ...CLAIM_PAYLOAD, selection: claimDestination(JOB, "user-1", [OWNER])!.selection });
+    mocks.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
+    mocks.exchangeCode.mockResolvedValue(TOKENS);
+    mocks.listManagedPlaceIds.mockResolvedValue([{ placeId: JOB.place_id, locationName: "locations/aaa" }]);
+    mocks.claimMemberships.mockResolvedValue(members);
+    mockHappyPathTables();
+    const response = await GET(request(`?code=${crypto.randomUUID()}&state=fixture`));
+    expect(claimParam(response)).toBe("verification_required");
+    expect(mocks.rollback).toHaveBeenCalledOnce();
+    expect(mocks.createWorkspaceWithOwner).not.toHaveBeenCalled();
+    expect(mocks.attachJobToWorkspace).not.toHaveBeenCalled();
+    expect(mocks.replaceGoogleConnection).not.toHaveBeenCalled();
   });
 
   it("returns not_found when the job row backing the claim state no longer exists", async () => {
@@ -381,11 +445,12 @@ describe("GET /api/oauth/google/claim/callback", () => {
     mocks.attachJobToWorkspace.mockResolvedValue(false);
 
     mockHappyPathTables({
-      jobRow: { id: "job-1", business_name: "Demo Cafe", industry: null, district: null, region: "hk" },
+      jobRow: JOB_ROW,
     });
 
     const response = await GET(request("?code=abc&state=good"));
     expect(claimParam(response)).toBe("already_claimed");
+    expect(mocks.rollback).toHaveBeenCalledOnce();
     // The lost race must stop before any oauth_connections row or audit event
     // is written for a workspace this caller no longer has a claim on.
     expect(mocks.replaceGoogleConnection).not.toHaveBeenCalled();
@@ -405,10 +470,11 @@ describe("GET /api/oauth/google/claim/callback", () => {
     const response = await GET(request("?code=abc&state=good"));
 
     expect(claimParam(response)).toBe("storage_failed");
+    expect(mocks.rollback).toHaveBeenCalledOnce();
     expect(mocks.recordMerchantClaimEvent).not.toHaveBeenCalled();
     expect(mocks.recordClaimAuditEvent).not.toHaveBeenCalled();
   });
-  it("still reports success when the best-effort claim-event or audit-event insert fails", async () => {
+  it.each(["merchant", "audit"])("QA15 refuses completion when the required %s insert fails", async (stage) => {
     // A failed audit-log write must never turn an otherwise-successful claim
     // into an error shown to the owner (repo convention for best-effort ops).
     mocks.verifyClaimState.mockReturnValue(CLAIM_PAYLOAD);
@@ -419,11 +485,11 @@ describe("GET /api/oauth/google/claim/callback", () => {
     mocks.createWorkspaceWithOwner.mockResolvedValue({ id: "ws-new", slug: "demo-cafe" });
     mocks.attachJobToWorkspace.mockResolvedValue(true);
 
-    mockHappyPathTables({ claimEventError: { message: "event insert failed" }, auditEventError: { message: "audit failed" } });
+    mockHappyPathTables(stage === "merchant" ? { claimEventError: { message: "event insert failed" } } : { auditEventError: { message: "audit failed" } });
 
     const response = await GET(request("?code=abc&state=good"));
-    expect(redirectPath(response)).toBe("/en/owner/onboarding");
-    expect(new URL(response.headers.get("location")!).searchParams.get("claim")).toBe("abc123");
+    expect(claimParam(response)).toBe("storage_failed");
+    expect(mocks.rollback).toHaveBeenCalledOnce();
   });
 
   it("never leaks the access token in the redirect or the response body", async () => {

@@ -14,7 +14,7 @@ function job(overrides: Partial<PublicReportJob> = {}): PublicReportJob {
   return {
     id: 'current', share_slug: 'current', business_name: 'Current', district: null, industry: null,
     status: 'done', overall_score: null, module_scores: null, module_results: null,
-    score_coverage: null, region: 'hk', scoring_version: null,
+    score_coverage: null, region: 'hk', scoring_version: 'fixture-v1', place_id: 'listing', ig_handle: 'fixture',
     workspace_id: 'workspace-1', location_id: 'location-1', completed_at: currentInput.scannedAt,
     ...overrides,
   };
@@ -41,6 +41,11 @@ function ports(candidates: PublicReportJob[], allowed = new Set(candidates.map(c
 }
 
 describe('loadScanComparison', () => {
+  it.each([{ scoring_version: null }, { scoring_version: 'old' }, { region: 'tw' }, { place_id: 'other' }])('refuses incompatible history before reading evidence: %o', async mismatch => {
+    const deps = ports([job({ ...mismatch, id: 'base', completed_at: '2026-09-07T12:00:00.000Z' })]);
+    expect(await loadScanComparison(job(), currentInput, deps, 'member')).toEqual({ kind: 'unavailable', reason: 'not_comparable' });
+    expect(deps.readInput).not.toHaveBeenCalled();
+  });
   it('skips denied evidence and selects the next authorized comparable scan', async () => {
     const denied = job({ id: 'denied', completed_at: '2026-09-07T12:00:00.000Z' });
     const accepted = job({ id: 'accepted', completed_at: '2026-09-06T12:00:00.000Z' });
@@ -166,6 +171,17 @@ describe('loadScanComparison', () => {
     expect(readInputs).toHaveBeenCalledTimes(1);
     expect(readInputs).toHaveBeenCalledWith([first, second]);
     expect(readInput).not.toHaveBeenCalled();
+    expect(deps.readInput).not.toHaveBeenCalled();
+  });
+
+  it('does not let older incompatible history displace a newer comparable scan in the same batch', async () => {
+    const recent = job({ id: 'recent', completed_at: '2026-09-07T12:00:00Z' });
+    const older = job({ id: 'older', completed_at: '2026-09-06T12:00:00Z', scoring_version: 'old' });
+    const deps = ports([recent, older]);
+    const readInputs = vi.fn(async () => new Map([[recent.id, input(recent.completed_at!)]]));
+    const result = await loadScanComparison(job(), currentInput, { ...deps, readInputs }, 'member');
+    expect(result).toMatchObject({ kind: 'available', changes: { previousScannedAt: recent.completed_at } });
+    expect(readInputs).toHaveBeenCalledExactlyOnceWith([recent]);
     expect(deps.readInput).not.toHaveBeenCalled();
   });
 

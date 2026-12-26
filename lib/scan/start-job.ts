@@ -7,6 +7,7 @@ import type { ScanEvent } from "@sme-scanner/scan-engine";
 import { scanStartedEvent } from "@/lib/analytics/scan-events";
 import { ScanBudgetRefusal } from "@/lib/budgets/scan";
 import { parseOptionalWebsiteUrl } from "./website-url";
+import type { CurrentInstagram } from "@/lib/workspace/location-instagram";
 
 
 /**
@@ -236,6 +237,7 @@ export function parseScanStartBody(raw: unknown): ScanStartParse {
 export interface ScanJobAttribution {
   workspaceId?: string | null;
   locationId?: string | null;
+  instagramInput?: { revision: number; state: CurrentInstagram["state"]; identityChanged: boolean };
 }
 
 /** The `audit_jobs` row upstream inserts, plus optional server-side attribution. */
@@ -259,6 +261,11 @@ export function buildScanJobInsert(input: ScanStartInput, attribution: ScanJobAt
     websiteUrl: input.websiteUrl,
     instagramHandle: input.instagramHandle,
     instagramMatchProvenance: input.instagramMatchProvenance,
+    ...(attribution.instagramInput ? {
+      instagramInputRevision: attribution.instagramInput.revision,
+      instagramInputState: attribution.instagramInput.state,
+      instagramIdentityChanged: attribution.instagramInput.identityChanged,
+    } : {}),
     industry: input.industry,
     district: input.district,
     objective: input.objective,

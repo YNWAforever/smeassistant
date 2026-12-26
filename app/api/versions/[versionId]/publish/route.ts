@@ -1,12 +1,12 @@
 import { z } from "zod";
 import { json, readJson } from "@/app/api/actions/_shared/mutation";
 import { findLocationForPlace, reviewNameIsUnder, type GbpLocationRef } from "@/lib/oauth/google-reviews";
-import { withGbpAccessToken } from "@/lib/publishing/connection";
+import { withPilotAccess } from "@/lib/publishing/review-pilot";
 import { consumePublishLimits } from "@/lib/publishing/limits";
 import { runPublish, type RunPublishResult } from "@/lib/publishing/run-publish";
 import { readPublishUsage } from "@/lib/publishing/route-support";
 import { PublishError } from "@/lib/repositories/publishing";
-import { sendDeliveryNotices } from "@/lib/workspace/delivery-notices";
+import { beginBoundReview, markPilotWrite, pilotSettlementRepository, ReviewBindingError } from "@/lib/repositories/review-bindings";
 import type { Usage } from "@/lib/workspace/usage";
 import { googleFailureResponse, guardPublishRequest, limitRefusal, unavailable } from "./guard";
 
@@ -42,7 +42,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ version
   const { versionId } = await params;
   const guard = await guardPublishRequest(versionId, LOG);
   if (!guard.ok) return guard.response;
-  const { subject, repository, user } = guard;
+  const { subject, repository, user, binding, transport, connectionId } = guard;
 
   const parsed = bodySchema.safeParse(await readJson(req));
   if (!parsed.success) return json({ error: "invalid_body" }, 400);
@@ -50,6 +50,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ version
 
   // The client proves it confirmed this exact version; checked before Google is called.
   if (confirmVersionNo !== subject.versionNo) return json({ error: "version_changed" }, 409);
+  if (!binding || binding.review_name !== reviewName) return json({ error: "unbound_target" }, 409);
 
   // Spent before the location lookup (several Google calls), so a refused caller calls Google not at all.
   const refused = limitRefusal(await consumePublishLimits("publish", { workspaceId: subject.workspaceId }));
@@ -57,7 +58,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ version
 
   let location: GbpLocationRef | null;
   try {
-    location = await withGbpAccessToken(subject.workspaceId, (token) => findLocationForPlace(token, subject.placeId));
+    location = await withPilotAccess(subject.workspaceId, connectionId, (token) => findLocationForPlace(token, subject.placeId, transport));
   } catch (error) {
     return googleFailureResponse(error, LOG, versionId);
   }
@@ -66,9 +67,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ version
 
   let begun: Awaited<ReturnType<typeof repository.begin>>;
   try {
-    begun = await repository.begin({ versionId, actorId: user.id, targetRef: reviewName, idempotencyKey });
+    begun = await beginBoundReview({ scope: subject, versionId, actorId: user.id, binding, targetRef: reviewName, idempotencyKey });
   } catch (error) {
-    if (error instanceof PublishError) return json({ error: error.code }, 409);
+    if (error instanceof PublishError || error instanceof ReviewBindingError) return json({ error: error.code }, 409);
     return unavailable(LOG, versionId);
   }
 
@@ -82,7 +83,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ version
       return unavailable(LOG, versionId);
     }
     // The key is global; one naming another version's delivery reveals nothing.
-    if (!existing || existing.workspaceId !== subject.workspaceId || existing.versionId !== versionId) {
+    if (!existing || existing.workspaceId !== subject.workspaceId || existing.versionId !== versionId || existing.targetRef !== reviewName) {
       return json({ error: "idempotency_key_conflict" }, 409);
     }
     result = {
@@ -97,14 +98,18 @@ export async function POST(req: Request, { params }: { params: Promise<{ version
       actorId: user.id,
       reviewName,
       body: subject.body,
+      reviewRevision: binding.review_revision,
+    }, { repository: pilotSettlementRepository(), fetchImpl: transport,
+      withToken: (workspace, read) => withPilotAccess(workspace, connectionId, read),
+      requireCurrentConnection: () => withPilotAccess(subject.workspaceId, connectionId, async () => {}),
+      beforeWrite: () => markPilotWrite({
+        deliveryId: begun.deliveryId, versionId, workspaceId: binding.workspace_id, locationId: binding.location_id,
+        connectionId, actorId: user.id,
+      }),
     });
   }
 
   const usage = await readPublishUsage(LOG, subject.workspaceId);
-  if (begun.kind === "begun" && result.counted && usage) {
-    await sendDeliveryNotices({ workspaceId: subject.workspaceId, actionId: subject.actionId, kind: "publish", usage });
-  }
-
   return json({
     deliveryId: begun.deliveryId,
     state: result.state,

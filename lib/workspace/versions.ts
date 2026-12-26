@@ -229,6 +229,7 @@ export async function exportVersion(
     deliveryId: row.delivery_id,
     versionId: row.version_id,
     counted: row.counted === true,
+    receiptCounted: row.receipt_counted === true || row.counted === true,
   };
 }
 
@@ -246,6 +247,7 @@ export interface ActionScope {
 
 export interface VersionScope extends ActionScope {
   versionId: string;
+  managedReviewReply?: true;
 }
 
 export async function loadActionScope(

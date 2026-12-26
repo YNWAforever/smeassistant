@@ -35,6 +35,8 @@ function fakeDb(respond: Responder) {
  }
  const eq=(key:string,value:unknown):Call["filters"]=>[["eq",key,value]];
  const db={
+  transaction: async (run: (writer: ClaimCompletionStore) => Promise<unknown>) => run(db),
+  hasOtherLocation: async () => false,
   job: (slug:string)=>call("audit_jobs","select",undefined,eq("share_slug",slug)),
   membership: (user:string,ws:string)=>call("workspace_members","select",undefined,[["eq","workspace_id",ws],["eq","user_id",user],["not","accepted_at","is null"]]),
   workspace: (id:string)=>call("workspaces","select",undefined,eq("id",id)),
@@ -72,7 +74,7 @@ const JOB = {
   status: "done",
 };
 
-const WORKSPACE = { id: "ws-1", slug: null, tier: "lite", timezone: "Asia/Hong_Kong" };
+const WORKSPACE = { id: "ws-1", slug: null, tier: "lite", timezone: "Asia/Hong_Kong", market: "hk" };
 
 const INPUT = {
   claimSlug: "abc123",
@@ -116,7 +118,7 @@ function happyResponder(state: {
   return (call) => {
     if (call.table === "audit_jobs" && call.op === "select")
       return { data: state.job === undefined ? { ...JOB, location_id: state.jobLocationId ?? null } : state.job };
-    if (call.table === "workspace_members") return { data: state.role === undefined ? { role: "owner" } : state.role ? { role: state.role } : null };
+    if (call.table === "workspace_members") return { data: state.role === "" ? null : { role: state.role ?? "owner", location_scope: null } };
     if (call.table === "workspaces" && call.op === "select") return { data: { ...WORKSPACE, slug: state.workspaceSlug } };
     if (call.table === "workspaces" && call.op === "update") {
       const slug = (call.payload as { slug?: string }).slug;
@@ -154,6 +156,24 @@ function happyResponder(state: {
 }
 
 describe("completeWorkspaceClaim", () => {
+  it("QA16 refuses the wrong workspace market before writing even when the submitted market matches the job", async () => {
+    const read = happyResponder({ location: null, workspaceSlug: "existing", events: 0 });
+    const { db, calls } = fakeDb(call => call.table === "workspaces" && call.op === "select"
+      ? { data: { ...WORKSPACE, market: "tw" } } : read(call));
+    expect((await completeWorkspaceClaim(db, INPUT)).kind).toBe("forbidden");
+    expect(writes(calls)).toHaveLength(0);
+  });
+
+  it("QA16 refuses a stale listing rather than changing its identity", async () => {
+    const { db, calls } = fakeDb(happyResponder({
+      job: { ...JOB, location_id: "assigned" },
+      location: { id: "assigned", place_id: "other", is_primary: true },
+      workspaceSlug: "existing", events: 0,
+    }));
+    expect((await completeWorkspaceClaim(db, INPUT)).kind).toBe("forbidden");
+    expect(writes(calls)).toHaveLength(0);
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -415,7 +435,7 @@ describe("completeWorkspaceClaim", () => {
     expect(update.payload).toEqual(expect.objectContaining({ name: "Second Manual Shop" }));
   });
 
-  it("ignores a location_id that belongs to another workspace", async () => {
+  it("refuses a location_id that belongs to another workspace", async () => {
     const state = {
       location: { id: "loc-1", place_id: "ChIJ_kmh", is_primary: true } as FakeLocation | null,
       workspaceSlug: "kam-man-house",
@@ -424,7 +444,8 @@ describe("completeWorkspaceClaim", () => {
     };
     const { db, calls } = fakeDb(happyResponder(state));
 
-    expect(await completeWorkspaceClaim(db, INPUT)).toMatchObject({ locationId: "loc-2" });
+    expect(await completeWorkspaceClaim(db, INPUT)).toEqual({ kind: "forbidden" });
+    expect(writes(calls)).toHaveLength(0);
     const lookup = calls.find((call) => call.table === "locations" && call.op === "select" && call.filters.some(([, key]) => key === "id"))!;
     expect(lookup.filters).toEqual([["eq", "id", "loc-foreign"], ["eq", "workspace_id", "ws-1"]]);
     expect(calls.filter((call) => call.table === "locations" && call.op === "update")).toEqual([]);

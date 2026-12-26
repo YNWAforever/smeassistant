@@ -218,14 +218,19 @@ export async function readiness(
         JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
         CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('DELETE')) privileges(name)
         WHERE n.nspname='public' AND c.relname=ANY($2::text[])
-          AND (c.relname NOT IN ('brand_revisions','conversation_document_versions','conversation_search_briefs') OR privileges.name IN ('SELECT','INSERT'))
-          AND (c.relname NOT IN ('conversation_research_accounts','conversation_research_ledger','report_summary_runs') OR privileges.name<>'DELETE')
+          AND (c.relname NOT IN ('brand_revisions','conversation_document_versions','conversation_search_briefs','review_reply_bindings')
+            OR privileges.name IN ('SELECT','INSERT'))
+          AND (c.relname NOT IN ('conversation_research_accounts','conversation_research_ledger','report_summary_runs','location_scan_inputs',
+            'rescan_reminders','reminder_occurrences','reminder_recipient_results') OR privileges.name<>'DELETE')
           AND NOT has_table_privilege(current_user,c.oid,privileges.name)
       ) AND NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname='public' AND (
-          (c.relname IN ('brand_revisions','conversation_document_versions','conversation_search_briefs') AND has_table_privilege(current_user,c.oid,'UPDATE,DELETE,TRUNCATE,TRIGGER'))
-          OR (c.relname IN ('conversation_research_accounts','conversation_research_ledger','report_summary_runs') AND has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,TRIGGER'))
+          (c.relname IN ('brand_revisions','conversation_document_versions','conversation_search_briefs','review_reply_bindings')
+            AND has_table_privilege(current_user,c.oid,'UPDATE,DELETE,TRUNCATE,TRIGGER'))
+          OR (c.relname='review_reply_bindings' AND has_any_column_privilege(current_user,c.oid,'UPDATE'))
+          OR (c.relname IN ('conversation_research_accounts','conversation_research_ledger','report_summary_runs','location_scan_inputs',
+            'rescan_reminders','reminder_occurrences','reminder_recipient_results') AND has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,TRIGGER'))
         )
       ) AND NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_attribute a

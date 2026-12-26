@@ -7,7 +7,7 @@ const snapshot: SnapshotRecord = {
   overallScore: 62, coverage: 0.78,
   moduleStates: {
     google_business: { status: "measured", confidence: "high", limitationCode: null, score: 71 },
-    instagram: { status: "unavailable", confidence: "none", limitationCode: "IG_HANDLE_NOT_PROVIDED", score: null },
+    instagram: { status: "measured", confidence: "medium", limitationCode: null, score: 76 },
     search_ai: { status: "measured", confidence: "medium", limitationCode: null, score: 40 },
     website: { status: "measured", confidence: "high", limitationCode: null, score: null },
   },
@@ -31,6 +31,13 @@ const diffRow = (over: Partial<ScanDiffRow>): ScanDiffRow => ({
 });
 
 describe("deriveActions", () => {
+  it("does not resurrect stale IG or dependent trust findings from unmeasured evidence", () => {
+    const derived = deriveActions({ ...baseInput, snapshot: { ...snapshot, moduleStates: {
+      ...snapshot.moduleStates, instagram: { status: "unavailable", confidence: "none", limitationCode: "IG_EVIDENCE_INCOMPLETE", score: null },
+    } } });
+    expect(derived.flatMap(action => action.sourceFindingKeys)).not.toContain("ig.content_consistency");
+    expect(derived.map(action => action.templateKey)).toContain("review-response");
+  });
   it("groups negative-impact findings per template, ignores zero-impact and ledger keys, adds the website FAQ trigger", () => {
     const derived = deriveActions(baseInput);
     const keys = derived.map((a) => a.templateKey);

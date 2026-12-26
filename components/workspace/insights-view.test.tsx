@@ -6,6 +6,8 @@ vi.mock("next/navigation", () => ({ usePathname: () => "/en/owner/kam-man-house/
 
 import { buildAeoTrendModel } from "@/lib/trends/aeo-trend-model";
 import { buildTrendModel } from "@/lib/trends/history-model";
+import { branchInstagramCopy } from "@/lib/copy-branch-instagram";
+import { comparisonReasonText } from "@/lib/workspace/format";
 import type { InsightsModel } from "@/lib/workspace/queries-pages";
 import { InsightsView, insightsLeadSentence } from "./insights-view";
 
@@ -26,7 +28,7 @@ function model(overrides: Partial<InsightsModel> = {}): InsightsModel {
     ledgerComparable: true,
     ledger: { resolved: ["ig.bio_cta"], regressed: [], decayed: [] },
     perLocation: [],
-    deliveries: [{ action_id: "a1", template_key: "ig-bio", title: { en: "Rewrite the bio", "zh-HK": "重寫簡介（港）", "zh-TW": "重寫簡介（台）" }, version_no: 1, mode: "copy", channel: null, delivered_at: at }],
+    deliveries: [{ action_id: "a1", template_key: "ig-bio", title: { en: "Rewrite the bio", "zh-HK": "重寫簡介（港）", "zh-TW": "重寫簡介（台）" }, version_id: "ver-old", version_no: 1, mode: "copy", channel: null, delivered_at: at }],
     ...overrides,
   };
 }
@@ -176,6 +178,11 @@ describe("InsightsView", () => {
     expect(render("zh-TW").textContent).toContain("重寫簡介（台）");
     expect(render("zh-HK").textContent).toContain("重寫簡介（港）");
   });
+
+  it("QA22 keeps the exact delivered version available before a scan exists", () => {
+    const card = render("en", { series: [] }).querySelector(".delivered-work-card");
+    expect(card?.querySelector("a")?.getAttribute("href")).toMatch(/\?version=[^&]+&location=/);
+  });
 });
 
 describe("InsightsView without a comparable diff (guardrails 2 and 3)", () => {
@@ -192,6 +199,48 @@ describe("InsightsView without a comparable diff (guardrails 2 and 3)", () => {
   });
 });
 
+describe("QA35 truthful comparison states", () => {
+  const noChange = { ledgerComparable: false, ledger: { resolved: [], regressed: [], decayed: [] }, trend: buildTrendModel(null) };
+  it.each([
+    ["en", "We have both scans. The comparison is pending."],
+    ["zh-HK", "兩次檢查都有記錄，等緊比較結果。"],
+    ["zh-TW", "兩次檢查都已記錄，正在等候比較結果。"],
+  ] as const)("shows the stored-scans pending copy in %s", (locale, expected) => {
+    const state = { kind: "pending_diff" as const, reason: null };
+    expect(insightsLeadSentence(model({ ...noChange, comparisonState: state }), locale)).toBe(expected);
+    const root = render(locale, { ...noChange, comparisonState: state });
+    expect(root.querySelector('[data-comparison-state="pending_diff"]')?.textContent).toContain(expected);
+    expect(root.querySelector(".insights-baseline")).toBeNull();
+  });
+
+  it.each(["no_place", "pending_base", "failed"] as const)("does not call %s a first scan in any locale", (kind) => {
+    for (const locale of ["en", "zh-HK", "zh-TW"] as const) {
+      const root = render(locale, { ...noChange, comparisonState: { kind, reason: null } });
+      const card = root.querySelector(`[data-comparison-state="${kind}"]`);
+      expect(card?.getAttribute("role")).toBe("status");
+      expect(card?.textContent?.trim()).not.toBe("");
+      expect(root.querySelector(".insights-baseline")).toBeNull();
+      expect(insightsLeadSentence(model({ ...noChange, comparisonState: { kind, reason: null } }), locale)).toBe(card?.textContent?.trim());
+    }
+  });
+
+  it("keeps incompatible reasons explicit and never paints them as a trend", () => {
+    const state = { kind: "incompatible" as const, reason: "SCORING_VERSION_MISMATCH" };
+    const root = render("en", { ...noChange, comparisonState: state });
+    expect(root.querySelector('[data-comparison-state="incompatible"]')?.textContent)
+      .toContain("Scoring version changed");
+    expect(root.querySelector(".insights-baseline")).toBeNull();
+    expect(root.textContent).not.toContain("Only one scan so far");
+  });
+
+  it("leaves a ready comparison to the real score and ledger while first scan keeps the starting point", () => {
+    expect(render("en", { comparisonState: { kind: "ready", reason: null } }).querySelector(".insights-comparison-state")).toBeNull();
+    const first = render("en", { ...noChange, comparisonState: { kind: "first_scan", reason: null } });
+    expect(first.querySelector(".insights-baseline")).not.toBeNull();
+    expect(first.querySelector(".insights-comparison-state")).toBeNull();
+  });
+});
+
 it.each([
   ["paid owner", true, "再掃一次"],
   ["lite owner", false, "下次掃完再睇"],
@@ -203,6 +252,12 @@ it.each([
 });
 
 describe("Results next step (QA F-06, F-07)", () => {
+  it.each(["en", "zh-HK", "zh-TW"] as const)("QA28 explains the Instagram comparison boundary in %s", locale => {
+    const reason = comparisonReasonText("INSTAGRAM_IDENTITY_CHANGED", locale);
+    expect(reason).toBe(branchInstagramCopy[locale].incomparable);
+    expect(reason).toContain("Instagram");
+  });
+
   const measured = { status: "measured" as const, confidence: "high" as const, limitationCode: null, score: 60 };
   const step = (overrides: Partial<import("@/lib/workspace/results-next-step").ResultsNextStep> = {}) => ({
     observedAt: "2026-10-16T02:00:00Z", ageDays: 56, stale: true,
@@ -225,7 +280,7 @@ describe("Results next step (QA F-06, F-07)", () => {
     expect(card.textContent).toContain("Add your Instagram account");
     expect(card.textContent).not.toContain("Add your website");
     expect(card.textContent).toContain("We'll try again on the next scan.");
-    expect(card.querySelector('a[href="/en/owner/kam-man-house/business/integrations"]')).not.toBeNull();
+    expect(card.querySelector('a[href="/en/owner/kam-man-house/business/integrations?location=yik-yam"]')).not.toBeNull();
   });
 
   it("never leaves a Lite owner at a dead end, and points others at the owner", () => {
@@ -245,7 +300,7 @@ describe("Results next step (QA F-06, F-07)", () => {
 
   it("hides the integrations link when only a retry can help", () => {
     const card = withStep("en", step({ gaps: [{ source: "search_ai", fix: "next_scan" }] }))!;
-    expect(card.querySelector('a[href$="/business/integrations"]')).toBeNull();
+    expect(card.querySelector('a[href*="/business/integrations"]')).toBeNull();
   });
 });
 
@@ -255,5 +310,5 @@ it("does not send a missing website to a page that cannot edit it (Codex review 
     model={model()} nextStep={{ observedAt: at, ageDays: 2, stale: false, gaps: [{ source: "website", fix: "add_website" }], rescan: "ask_owner" }} />);
   const card = root.querySelector(".results-next-step")!;
   expect(card.textContent).toContain("Ask Fimmick to add it before the next scan.");
-  expect(card.querySelector('a[href$="/business/integrations"]')).toBeNull();
+  expect(card.querySelector('a[href*="/business/integrations"]')).toBeNull();
 });

@@ -64,8 +64,9 @@ export function HomeView({
   const location = brief.locationSlug
   const priority = brief.priority
   const openTotal = brief.openActionCount ?? brief.openActions.length
+  const awaitingApproval = (phase: ActionOverview["displayPhaseKey"]) => phase === "draft_ready" || phase === "changes_requested"
   const waiting = brief.openActions
-    .filter((action) => action.latestVersion?.approvalState === "draft" && action.id !== priority?.id)
+    .filter((action) => awaitingApproval(action.displayPhaseKey) && action.id !== priority?.id)
     .slice(0, 3)
   const unscanned = priority === null && (locations.length === 0 || (location !== "all" && brief.snapshot === null))
   const allLocations = location === "all" && priority === null && !unscanned

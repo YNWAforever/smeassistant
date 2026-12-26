@@ -16,6 +16,7 @@ import { sourceLabel } from "@/lib/workspace/source-label"
 import { actionVerificationView } from "@/lib/workspace/action-verification"
 import { EMPTY_OWNER_CHECK, ownerCheckNextStep } from "@/lib/workspace/owner-review-check"
 import { createEditorActions } from "@/components/workspace/action-detail/editor-actions"
+import { useDeliveryFeedback } from "./delivery-feedback"
 import type { ActionDetailClientProps, Busy } from "@/components/workspace/action-detail/types"
 
 /** One answer shown under "Your answers": `factKey` is the shop-profile fact it can be saved as, or null when none fits. */
@@ -90,7 +91,7 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
   const effectiveRole = role
   // A `?version=` link lands on that version; the render-time re-selection below only runs when the
   // version list changes, so it never undoes this initial choice.
-  const [initialVersion] = useState(() => versions.find((v) => v.id === initialVersionId) ?? versions[0])
+  const [initialVersion] = useState(() => initialVersionId == null ? versions[0] : versions.find(v => v.id === initialVersionId))
   const [versionId, setVersionId] = useState<string | null>(initialVersion?.id ?? null)
   const [content, setContent] = useState(initialVersion?.body ?? "")
   const [altText, setAltText] = useState(initialVersion?.alt_text ?? "")
@@ -115,7 +116,6 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
   // A 409 from approve/export names the reason the moment it happens; the derived reason below catches it on load.
   const [offerRefusal, setOfferRefusal] = useState<OfferStaleKind | null>(null)
   const [offerConflict, setOfferConflict] = useState(false)
-  const [campaignReceipt, setCampaignReceipt] = useState<string | null>(null)
   const [pendingSelect, setPendingSelect] = useState<string | null>(null)
   // Seeded from the server-resolved effective selection, so the boxes always
   // match what the next draft will actually use.
@@ -132,7 +132,8 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
   const pendingVersion = versions.find((v) => v.id === pendingSelect)
   if (seenVersionsKey !== versionsKey || pendingVersion) {
     setSeenVersionsKey(versionsKey)
-    const target = pendingVersion?.id ?? (versions.some((v) => v.id === versionId) ? null : versions[0]?.id ?? null)
+    const fallback = initialVersionId == null ? versions[0] : versions.find(v => v.id === initialVersionId)
+    const target = pendingVersion?.id ?? (versions.some((v) => v.id === versionId) ? null : fallback?.id ?? null)
     if (target) {
       const next = versions.find((v) => v.id === target)!
       setVersionId(next.id)
@@ -220,6 +221,9 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
   const isLatest = selectedVersion?.id === latest?.id
   const canApproveCurrent = canApprove && !dirty && !conflict && isLatest && !offerConflict && approval !== "rejected" && approval !== "superseded" && approval !== "approved" && offerStale === null
   const canDeliver = isApprovedCurrent && canApprove && offerStale === null
+  const receiptVersion = isApprovedCurrent && canAssert && !offerStale && selectedVersion?.campaign !== "restricted"
+    && selectedVersion?.action_id === action.id ? selectedVersion.id : null
+  const deliveryFeedback = useDeliveryFeedback(workspaceId, receiptVersion, actor[0], exported)
   const latestRun = runs[0]
   const needsRunReconciliation = localRunReconciliation || Boolean(latestRun?.usage_pending)
   const runStateKey = latestRun?.state
@@ -287,7 +291,7 @@ function useEditorState({ locale, workspaceSlug, workspaceId, timezone, role, in
 
 
   return {
-    actor, campaignReview, campaignHistory, reviewActions, reviewActive, isLatest, offerConflict, setOfferConflict, campaignReceipt, setCampaignReceipt,
+    actor, campaignReview, campaignHistory, reviewActions, reviewActive, isLatest, offerConflict, setOfferConflict, ...deliveryFeedback,
     ac, action, allowanceBlocked, altText, applied, appliedOn, approval, approvalText, approvedAssets, base,
     businessContext, busy, canApprove, canApproveCurrent, canAssert, canDeliver, canEdit, canGenerate, canMarkApplied, assertionVersionId, checklistCopy,
     checklistSteps, comment, comparing, conflict, content, delivery, dirty, effectiveRole, embedded, exported,

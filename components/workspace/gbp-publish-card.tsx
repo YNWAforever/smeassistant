@@ -19,6 +19,7 @@ import type { GbpReviewTarget } from "@/lib/oauth/google-reviews"
 import type { PublishPanel, PublishPanelDelivery } from "@/lib/publishing/page-state"
 import { RECONCILE_AFTER_MS } from "@/lib/publishing/timing"
 import { formatDateTime } from "@/lib/workspace/format"
+import { reviewPilotCopy } from "@/lib/copy-review-pilot"
 
 /**
  * P4.6 spec §4: the Google publish part of the action detail delivery card.
@@ -108,6 +109,7 @@ function Stars({ rating, label }: { rating: GbpReviewTarget["starRating"]; label
 
 export function GbpPublishCard({ locale, versionId, versionNo, body, approved, panel, workspaceSlug, timezone, onChanged }: GbpPublishCardProps) {
   const t = copy[locale].workspace.publish
+  const pilot = reviewPilotCopy[locale]
   const integrationsHref = `/${locale}/owner/${workspaceSlug}/business/integrations`
 
   const [open, setOpen] = useState(false)
@@ -240,12 +242,12 @@ export function GbpPublishCard({ locale, versionId, versionNo, body, approved, p
         <div className="approved-state">
           <CheckCircle2 />
           <div>
-            <strong>{t.state.published}</strong>
+            <strong>{latest.simulated ? pilot.confirmed : t.state.published}</strong>
             {latest.verifiedAt && <span>{t.verifiedAt.replace("{time}", formatDateTime(latest.verifiedAt, locale, timezone))}</span>}
           </div>
         </div>
       )}
-      {latest?.state === "published" && panel.canDelete && (
+      {latest?.state === "published" && panel.canDelete && !latest.simulated && (
         <AlertDialog>
           <AlertDialogTrigger asChild>
             <Button className="w-full" variant="ghost" disabled={busy !== null}>
@@ -269,7 +271,7 @@ export function GbpPublishCard({ locale, versionId, versionNo, body, approved, p
           <ShieldAlert />
           <div>
             <strong>{t.uncertainTitle}</strong>
-            <p>{t.state.publishing}</p>
+            <p>{latest.simulated ? pilot.pending : t.state.publishing}</p>
             <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void reconcile(latest.id)}>
               {busy === "reconcile" ? <LoaderCircle className="animate-spin" /> : <RefreshCw />} {t.checkOnGoogle}
             </Button>
@@ -280,7 +282,7 @@ export function GbpPublishCard({ locale, versionId, versionNo, body, approved, p
         <div className="conflict-state">
           <ShieldAlert />
           <div>
-            <strong>{t.state.failed}</strong>
+            <strong>{latest.simulated && latest.reason === "already_present" ? pilot.already : t.state.failed}</strong>
             <p>{t.reasons[reasonKey(latest.reason)]}</p>
           </div>
         </div>
@@ -311,12 +313,12 @@ export function GbpPublishCard({ locale, versionId, versionNo, body, approved, p
       {showPublish && (
         <Dialog open={open} onOpenChange={(next) => void openDialog(next)}>
           <DialogTrigger asChild>
-            <Button className="w-full" variant="outline"><Send /> {t.publishButton}</Button>
+            <Button className="w-full" variant="outline"><Send /> {panel.singleReview ? pilot.sending : t.publishButton}</Button>
           </DialogTrigger>
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>{t.dialogTitle}</DialogTitle>
-              <DialogDescription>{t.dialogDescription}</DialogDescription>
+              <DialogTitle>{panel.singleReview ? pilot.label : t.dialogTitle}</DialogTitle>
+              <DialogDescription>{panel.singleReview ? pilot.sendHelp : t.dialogDescription}</DialogDescription>
             </DialogHeader>
             {loading ? (
               <p className="limitation-note"><LoaderCircle className="animate-spin" /> {t.loadingTargets}</p>
@@ -353,7 +355,7 @@ export function GbpPublishCard({ locale, versionId, versionNo, body, approved, p
             <DialogFooter>
               <DialogClose asChild><Button variant="outline">{t.cancel}</Button></DialogClose>
               <Button disabled={!selected || !confirmed || busy !== null} onClick={() => void publish()}>
-                {busy === "publish" ? <><LoaderCircle className="animate-spin" /> {t.publishingNow}</> : <><Send /> {t.publishConfirm}</>}
+                {busy === "publish" ? <><LoaderCircle className="animate-spin" /> {t.publishingNow}</> : <><Send /> {panel.singleReview ? pilot.sending : t.publishConfirm}</>}
               </Button>
             </DialogFooter>
           </DialogContent>

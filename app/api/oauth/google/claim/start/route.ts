@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { parseReportSlug } from "@/lib/report-access/slug";
 import { getUser } from "@/lib/auth";
 import { claimsRepository } from "@/lib/repositories/claims";
+import { claimDestination } from "@/lib/workspace/claim-destination";
 import { DEFAULT_LOCALE, isLocale } from "@/lib/locale";
 import { claimViaOAuthEnabled } from "@/lib/oauth/claim-flow-flag";
 import { buildConsentUrl, googleOAuthClaimConfigured, signClaimState } from "@/lib/oauth/google-connection";
@@ -24,6 +25,23 @@ import { buildConsentUrl, googleOAuthClaimConfigured, signClaimState } from "@/l
  */
 
 export async function GET(req: Request) {
+  const requestUrl = new URL(req.url);
+  const accept = req.headers.get("accept")?.toLowerCase() ?? "";
+  const wantsJson = requestUrl.searchParams.get("format") === "json" || accept.includes("application/json");
+  const wantsHtml = !wantsJson && accept.includes("text/html");
+  const requestedLocale = requestUrl.searchParams.get("locale");
+  const locale = isLocale(requestedLocale) ? requestedLocale : DEFAULT_LOCALE;
+  const slugs = requestUrl.searchParams.getAll("slug");
+  const slug = parseReportSlug(slugs.length === 1 ? slugs[0] : null);
+  const refuse = (status: number, error: string) => {
+    if (wantsHtml && slug) {
+      const target = new URL(`/${locale}/owner/onboarding`, requestUrl.origin);
+      target.searchParams.set("claim", slug);
+      target.searchParams.set("verification", error);
+      return NextResponse.redirect(target);
+    }
+    return NextResponse.json({ error }, { status });
+  };
   // claimViaOAuthEnabled() is the very first check, before even the config
   // check below: this route's URL is not secret (it appears in the report
   // page's own markup once ClaimWithGoogleCard renders, and will show up in
@@ -35,7 +53,7 @@ export async function GET(req: Request) {
   // supposed to *prepare* the flow, flipping this flag is supposed to be what
   // *opens* it.
   if (!claimViaOAuthEnabled()) {
-    return NextResponse.json({ error: "not_found" }, { status: 404 });
+    return refuse(404, "not_found");
   }
 
   // Not googleOAuthConfigured(): the claim flow needs its own authorized
@@ -47,33 +65,42 @@ export async function GET(req: Request) {
   // that stubs the config check.
   if (!googleOAuthClaimConfigured()) {
     console.error("[oauth/google/claim/start] Google OAuth claim flow is not configured");
-    return NextResponse.json({ error: "unavailable" }, { status: 503 });
+    return refuse(503, "unavailable");
   }
 
-  const requestUrl = new URL(req.url);
-  const slugs = requestUrl.searchParams.getAll("slug");
-  const slug = parseReportSlug(slugs.length === 1 ? slugs[0] : null);
   if (!slug) {
     return NextResponse.json({ error: "invalid_request" }, { status: 400 });
   }
-  const requestedLocale = requestUrl.searchParams.get("locale");
-  const locale = isLocale(requestedLocale) ? requestedLocale : DEFAULT_LOCALE;
 
   try {
     const user = await getUser();
-    if (!user?.id || !user.verified) return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
+    if (!user?.id || !user.verified) {
+      if (wantsHtml) {
+        const signIn = new URL(`/${locale}/owner/sign-in`, requestUrl.origin);
+        signIn.searchParams.set("claim", slug);
+        signIn.searchParams.set("returnTo", `/${locale}/owner/onboarding?claim=${slug}`);
+        return NextResponse.redirect(signIn);
+      }
+      return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
+    }
 
     const job = await claimsRepository.jobBySlug(slug);
-    if (!job) return NextResponse.json({ error: "not_found" }, { status: 404 });
-    if (!job.place_id) return NextResponse.json({ error: "no_place_id" }, { status: 422 });
-    if (job.workspace_id) return NextResponse.json({ error: "already_claimed" }, { status: 409 });
+    if (!job) return refuse(404, "not_found");
+    if (!job.place_id) return refuse(422, "no_place_id");
+    if (job.workspace_id) return refuse(409, "already_claimed");
 
-    // Bound to the initiating account, so the callback can refuse a state
-    // redeemed inside someone else's session.
-    const state = signClaimState(job.id, job.place_id, slug, user.id, undefined, locale);
-    return NextResponse.redirect(buildConsentUrl(state, process.env.GOOGLE_OAUTH_CLAIM_REDIRECT_URI));
-  } catch (error) {
-    console.error("[oauth/google/claim/start] failed", error);
-    return NextResponse.json({ error: "unavailable" }, { status: 500 });
+    const destinations = requestUrl.searchParams.getAll("destination");
+    const target = destinations.length === 1 && job.share_slug === slug
+      ? claimDestination(job, user.id, await claimsRepository.claimMemberships(user.id))
+      : null;
+    if (!target || target.selection.destination !== destinations[0]) {
+      return refuse(409, "verification_required");
+    }
+    const state = signClaimState(job.id, job.place_id, slug, user.id, target.selection, undefined, locale);
+    const consentUrl = buildConsentUrl(state, process.env.GOOGLE_OAUTH_CLAIM_REDIRECT_URI);
+    return wantsJson ? NextResponse.json({ consentUrl }) : NextResponse.redirect(consentUrl);
+  } catch {
+    console.error("[oauth/google/claim/start] failed");
+    return refuse(500, "unavailable");
   }
 }

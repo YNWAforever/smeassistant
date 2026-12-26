@@ -13,6 +13,7 @@ import {
   buildCandidateSearchRequest,
   buildInstagramSearchRequest,
   businessSearchSessionId,
+  googleMapsUrl,
   isSearchFailure,
   normalizeMerchantQuery,
   parseSearchError,
@@ -145,13 +146,32 @@ export function useScanWizard({ locale, initialMarket, initialBusiness, initialI
   // Debounced automatic search: 450 ms after the last keystroke, and never for a
   // query the server would reject (fewer than two meaningful characters).
   useEffect(() => {
-    if (step !== 1) return
-    const query = draft.mapsUrl.trim() || draft.businessName
+    if (step !== 1 || draft.candidate || draft.manualEntry) return
+    const query = draft.businessName
     if (!shouldSearchMerchantQuery(query)) return
     if (lastQuery.current === `${searchMarket}:${normalizeMerchantQuery(query)}`) return
     const timer = setTimeout(() => void runSearch(query, searchMarket), BUSINESS_SEARCH_DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [draft.businessName, draft.mapsUrl, runSearch, searchMarket, step])
+  }, [draft.businessName, draft.candidate, draft.manualEntry, runSearch, searchMarket, step])
+  const chooseManual = useCallback(() => {
+    const link = googleMapsUrl(draft.businessName)
+    update({
+      candidate: null,
+      manualEntry: true,
+      mapsUrl: "",
+      ...(link ? { businessName: "" } : {}),
+    })
+    requestId.current += 1
+    lastQuery.current = ""
+    setSearch({ status: "idle", candidates: [], message: null })
+    setError("")
+  }, [draft.businessName, update])
+  const wrongBusiness = useCallback(() => {
+    update({ candidate: null, manualEntry: false })
+    lastQuery.current = `${searchMarket}:${normalizeMerchantQuery(draft.businessName)}`
+    setSearch({ status: "idle", candidates: [], message: null })
+    setError("")
+  }, [draft.businessName, searchMarket, update])
 
   async function findInstagram() {
     if (!website.ok) { setError(c.errors.website); websiteInput.current?.focus(); return }
@@ -316,7 +336,7 @@ export function useScanWizard({ locale, initialMarket, initialBusiness, initialI
   return {
     hydrated, c, language, step, setStep, draft, update, consent, setConsent, error, setError, submitting, marketChanged,
     search, igSearch, runSearch, searchMarket, websiteInput, errorBanner, stepHeading, website, requestedSources, requestedCount,
-    industries, districts, findInstagram, next, changeMarket, confidenceLabel,
+    industries, districts, findInstagram, next, changeMarket, confidenceLabel, chooseManual, wrongBusiness,
   }
 }
 

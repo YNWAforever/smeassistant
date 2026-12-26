@@ -250,7 +250,7 @@ describe("status and transport error mapping", () => {
   });
 
   it("every call carries an AbortSignal", async () => {
-    const fetchImpl = fetchReturning([{ ok: true, json: {} }]);
+    const fetchImpl = fetchReturning([{ ok: true, json: { name: REVIEW_NAME } }]);
     await getReview("tok", REVIEW_NAME, fetchImpl);
     await putReply("tok", REVIEW_NAME, "hi", fetchImpl);
     await deleteReply("tok", REVIEW_NAME, fetchImpl);
@@ -266,7 +266,7 @@ describe("getReview, putReply and deleteReply", () => {
     const replied = fetchReturning([
       { ok: true, json: { ...review("r1"), reviewReply: { comment: "Thank you", updateTime: "2026-10-03T00:00:00Z" } } },
     ]);
-    await expect(getReview("tok", REVIEW_NAME, replied)).resolves.toEqual({
+    await expect(getReview("tok", REVIEW_NAME, replied)).resolves.toMatchObject({
       name: REVIEW_NAME,
       replyComment: "Thank you",
       replyUpdateTime: "2026-10-03T00:00:00Z",
@@ -277,11 +277,12 @@ describe("getReview, putReply and deleteReply", () => {
     expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer tok");
 
     const bare = fetchReturning([{ ok: true, json: review("r1") }]);
-    await expect(getReview("tok", REVIEW_NAME, bare)).resolves.toEqual({
+    await expect(getReview("tok", REVIEW_NAME, bare)).resolves.toMatchObject({
       name: REVIEW_NAME,
       replyComment: null,
       replyUpdateTime: null,
     });
+    await expect(getReview("tok", REVIEW_NAME, fetchReturning([{ ok: true, json: {} }]))).rejects.toMatchObject({ code: "provider_error" });
   });
 
   it("putReply sends PUT with {comment} and a bearer header; deleteReply treats 404 as success", async () => {

@@ -26,7 +26,7 @@ export interface AeoProofModel {
 export interface MerchantProofModel {
   generatedAt: string;
   runs: Array<{
-    query: string; engine: string; found: boolean; confidence: string; aiMentioned: boolean; aiCited: boolean;
+    query: string; engine: string; found: boolean | null; confidence: string; aiMentioned: boolean | null; aiCited: boolean | null;
     organicRank: number | null; localPackRank: number | null; mapsRank: number | null;
     mapsRating: number | null; mapsReviews: number | null;
     competitors: Array<{ name: string; source: string; rank: number | null; rating: number | null; reviews: number | null }>;

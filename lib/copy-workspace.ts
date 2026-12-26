@@ -196,7 +196,7 @@ export type WorkspaceCopy = {
    * `unknown` covers a `null` attribution_basis -- pre-migration-0006 rows --
    * and must render as "not recorded", never as a guessed basis.
    */
-  basis: { exported: string; owner_asserted: string; verified: string; unknown: string };
+  basis: Record<AttributionBasis | "unknown", string>;
   states: Record<StateLabelKey, string>;
   priority: { urgent: string; high: string; medium: string; low: string };
   freshness: { today: string; days: string };
@@ -450,7 +450,11 @@ export const workspaceEn: WorkspaceCopy = {
     "gbp.rating": "Google rating", "gbp.reviews_count": "Google reviews", "gbp.reviews_sampled": "Reviews sampled", "gbp.unanswered_sampled": "Unanswered in sample",
     "gbp.response_rate_pct": "Owner response rate", "gbp.days_since_last_review": "Days since last review", "gbp.photos_count": "Google photos", "gbp.hours_complete": "Opening hours complete",
     "ig.followers": "Instagram followers", "ig.posts_sampled": "Posts sampled", "ig.days_since_last_post": "Days since last post", "ig.reels_count": "Reels", "ig.highlights_count": "Story highlights", "ig.avg_engagement": "Average engagement",
-    "aeo.runs_total": "Search queries run", "aeo.runs_usable": "Usable query runs", "aeo.ai_citation_count": "AI citations", "aeo.best_organic_rank": "Best organic rank", "aeo.best_maps_rank": "Best Maps rank", "aeo.competitors_above": "Competitors above you",
+    "aeo.runs_total": "Search runs inspected", "aeo.runs_usable": "Usable query runs", "aeo.ai_citation_count": "AI mentions (legacy)", "aeo.best_organic_rank": "Organic rank (legacy)", "aeo.best_maps_rank": "Maps rank (legacy)", "aeo.competitors_above": "Competitor mentions (legacy)",
+    "aeo.v2.ai_mentions": "AI answers mentioning you", "aeo.v2.ai_answers": "AI answers checked",
+    "aeo.v2.ai_cited_answers": "AI answers citing you", "aeo.v2.citation_answers": "Answers with verified citation evidence",
+    "aeo.v2.organic_rank": "Best organic rank", "aeo.v2.organic_observations": "Organic results checked",
+    "aeo.v2.maps_rank": "Best Maps rank", "aeo.v2.maps_observations": "Maps results checked",
     "aeo.ai_overview_presence_rate": "AI Overview presence", "aeo.ai_mode_presence_rate": "AI Mode presence", "aeo.organic_presence_rate": "Organic presence",
     "website.checks_passed": "Website checks passed", "website.checks_evaluated": "Website checks evaluated", "website.has_faq_schema": "FAQ schema present",
   },
@@ -461,10 +465,11 @@ export const workspaceEn: WorkspaceCopy = {
     publishing_to_google: "Publishing to Google · unconfirmed", published_on_google: "Published on Google",
   },
   basis: {
-    // A GBP reply published to Google (P4.6) earns the same basis as an export.
-    exported: "exported or published",
+    exported: "legacy: exported or published",
+    legacy_owner_asserted: "legacy: you reported applying this",
+    legacy_verified: "legacy: verified on site",
     owner_asserted: "you reported applying this",
-    verified: "verified on site",
+    verified: "application verified",
     unknown: "basis not recorded",
   } satisfies Record<AttributionBasis | "unknown", string>,
   states: {
@@ -552,6 +557,7 @@ export const workspaceEn: WorkspaceCopy = {
     },
     reasons: {
       already_replied: "This review already has a reply on Google, so nothing was sent.",
+      already_present: "This reply is already on Google. Nothing new was sent or counted.",
       connection_expired: "The Google connection has expired. Reconnect Google, then publish again.",
       provider_forbidden: "Google refused the request for this listing. Check that the connected account manages it, then try again.",
       review_not_found: "Google could not find this review. Pick another review.",
@@ -565,6 +571,9 @@ export const workspaceEn: WorkspaceCopy = {
       connection_missing: "Connect the Google account that manages this listing to publish replies.",
       too_long: "The reply is longer than Google allows (4,096 bytes). Shorten it and approve a new version.",
       empty_body: "The approved version is empty.",
+      unbound_target: "Choose and bind one review before publishing.",
+      bundle_export_only: "A reply set can be copied, not published.",
+      review_binding_changed: "The selected review or branch changed. Review it again before sending.",
       version_changed: "A newer version was saved. Review the latest version before publishing.",
       target_not_in_location: "That review is not on this location's Google listing.",
       location_not_managed: "The connected Google account does not manage this location's listing.",
@@ -794,7 +803,11 @@ export const workspaceZhHK: WorkspaceCopy = {
     "gbp.rating": "Google 評分", "gbp.reviews_count": "Google 評論數", "gbp.reviews_sampled": "抽樣評論數", "gbp.unanswered_sampled": "抽樣中未回覆",
     "gbp.response_rate_pct": "店主回覆率", "gbp.days_since_last_review": "距離最近評論日數", "gbp.photos_count": "Google 相片數", "gbp.hours_complete": "營業時間完整",
     "ig.followers": "Instagram 追蹤者", "ig.posts_sampled": "抽樣帖文數", "ig.days_since_last_post": "距離最近帖文日數", "ig.reels_count": "Reels 數", "ig.highlights_count": "精選故事數", "ig.avg_engagement": "平均互動",
-    "aeo.runs_total": "搜尋查詢次數", "aeo.runs_usable": "可用查詢次數", "aeo.ai_citation_count": "AI 引用次數", "aeo.best_organic_rank": "最佳自然排名", "aeo.best_maps_rank": "最佳地圖排名", "aeo.competitors_above": "排在你之上的競爭對手",
+    "aeo.runs_total": "已檢視搜尋次數", "aeo.runs_usable": "可用查詢次數", "aeo.ai_citation_count": "AI 提及次數（舊版）", "aeo.best_organic_rank": "自然排名（舊版）", "aeo.best_maps_rank": "地圖排名（舊版）", "aeo.competitors_above": "競爭對手提及次數（舊版）",
+    "aeo.v2.ai_mentions": "提及商戶的 AI 回答", "aeo.v2.ai_answers": "已檢視的 AI 回答",
+    "aeo.v2.ai_cited_answers": "引用商戶的 AI 回答", "aeo.v2.citation_answers": "有可核實引用證據的回答",
+    "aeo.v2.organic_rank": "最佳自然排名", "aeo.v2.organic_observations": "已檢視的自然搜尋結果",
+    "aeo.v2.maps_rank": "最佳地圖排名", "aeo.v2.maps_observations": "已檢視的地圖搜尋結果",
     "aeo.ai_overview_presence_rate": "AI 概覽出現率", "aeo.ai_mode_presence_rate": "AI 模式出現率", "aeo.organic_presence_rate": "自然搜尋出現率",
     "website.checks_passed": "網站檢查通過", "website.checks_evaluated": "網站檢查項目", "website.has_faq_schema": "已有 FAQ 結構化資料",
   },
@@ -805,9 +818,11 @@ export const workspaceZhHK: WorkspaceCopy = {
     publishing_to_google: "發佈到 Google · 尚未確認", published_on_google: "已發佈到 Google",
   },
   basis: {
-    exported: "已匯出或發佈",
+    exported: "舊記錄：已匯出或發佈",
+    legacy_owner_asserted: "舊記錄：你回報已套用",
+    legacy_verified: "舊記錄：已在網站核實",
     owner_asserted: "你回報已套用",
-    verified: "已在網站核實",
+    verified: "已核實套用",
     unknown: "未記錄依據",
   } satisfies Record<AttributionBasis | "unknown", string>,
   states: {
@@ -893,6 +908,7 @@ export const workspaceZhHK: WorkspaceCopy = {
     },
     reasons: {
       already_replied: "此評論在 Google 上已有回覆，因此沒有發送任何內容。",
+      already_present: "這則回覆已在 Google 上，沒有再次發送，也沒有計次。",
       connection_expired: "Google 連接已過期。請重新連接 Google，然後再發佈。",
       provider_forbidden: "Google 拒絕了此商戶的請求。請確認已連接的帳戶有管理此商戶，然後再試。",
       review_not_found: "Google 找不到這則評論。請選擇另一則評論。",
@@ -906,6 +922,9 @@ export const workspaceZhHK: WorkspaceCopy = {
       connection_missing: "請連接管理此商戶的 Google 帳戶，才可發佈回覆。",
       too_long: "回覆超出 Google 的長度上限（4,096 位元組）。請縮短內容並確認新版本。",
       empty_body: "已確認的版本沒有內容。",
+      unbound_target: "請先選定並綁定一則評論，再發佈。",
+      bundle_export_only: "多則回覆只可以複製，不可以直接發佈。",
+      review_binding_changed: "已選評論或分店有變，請重新核對後再發送。",
       version_changed: "已有較新的版本。請先審閱最新版本，再發佈。",
       target_not_in_location: "該評論不屬於此地點的 Google 商家檔案。",
       location_not_managed: "已連接的 Google 帳戶沒有管理此地點的商家檔案。",
@@ -1121,9 +1140,11 @@ export const workspaceZhTW: WorkspaceCopy = {
   // zh-TW 發布 that the publish states above already use.
   basis: {
     ...workspaceZhHK.basis,
-    exported: "已匯出或發布",
+    exported: "舊紀錄：已匯出或發布",
+    legacy_owner_asserted: "舊紀錄：您回報已套用",
+    legacy_verified: "舊紀錄：已在網站查證",
     owner_asserted: "您回報已套用",
-    verified: "已在網站查證",
+    verified: "已查證套用",
   } satisfies Record<AttributionBasis | "unknown", string>,
   // Same 核實/查證 split as `basis.verified` above -- inheritance from
   // zh-HK is NOT safe for this verb (that is exactly the inversion the
@@ -1175,6 +1196,7 @@ export const workspaceZhTW: WorkspaceCopy = {
     },
     reasons: {
       already_replied: "這則評論在 Google 上已有回覆，因此沒有傳送任何內容。",
+      already_present: "這則回覆已在 Google 上，沒有再次傳送，也沒有計次。",
       connection_expired: "Google 連結已過期。請重新連結 Google，再發布一次。",
       provider_forbidden: "Google 拒絕了這個商家的請求。請確認已連結的帳號有管理這個商家，然後再試一次。",
       review_not_found: "Google 找不到這則評論。請選擇另一則評論。",
@@ -1188,6 +1210,9 @@ export const workspaceZhTW: WorkspaceCopy = {
       connection_missing: "請連結管理這個商家的 Google 帳號，才能發布回覆。",
       too_long: "回覆超過 Google 的長度上限（4,096 位元組）。請縮短內容並確認新版本。",
       empty_body: "已確認的版本沒有內容。",
+      unbound_target: "請先選定並綁定一則評論，再發布。",
+      bundle_export_only: "多則回覆只能複製，不能直接發布。",
+      review_binding_changed: "選定的評論或據點已變更，請重新確認後再傳送。",
       version_changed: "已有較新的版本。請先審閱最新版本，再發布。",
       target_not_in_location: "這則評論不屬於此據點的 Google 商家檔案。",
       location_not_managed: "已連結的 Google 帳號沒有管理這個據點的商家檔案。",

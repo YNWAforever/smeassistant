@@ -385,7 +385,7 @@ test.describe("Conversation Studio", () => {
       const turnRequest = page.waitForRequest(request => request.method() === "POST" && /\/api\/studio\/conversations\/[^/]+\/messages$/.test(new URL(request.url()).pathname));
       await page.getByRole("button", { name: copy.composer.send, exact: true }).click();
       expect((await turnRequest).postDataJSON()).toMatchObject({ documentVersionIds: [versionId] });
-      await expect(page.locator(".studio-message-assistant")).toContainText(ANSWER);
+      await expect(page.locator(".studio-message-assistant[data-message-id]").last()).toContainText(ANSWER);
       const chat = new URL(page.url()).searchParams.get("chat");
       expect(chat).toMatch(/^[a-f0-9-]{36}$/);
       const persisted = await page.request.get(`/api/studio/conversations/${chat}?workspaceId=${merchant.workspaceId}`);
@@ -458,7 +458,7 @@ test.describe("Conversation Studio", () => {
     //    URL now names the conversation (?chat=) without a full navigation.
     const thread = page.locator(".studio-thread");
     await expect(thread.locator(".studio-message-user").first()).toContainText(edited);
-    await expect(thread.locator(".studio-message-assistant").last()).toContainText("Start with the unanswered reviews", { timeout: 90_000 });
+    await expect(thread.locator(".studio-message-assistant[data-message-id]").last()).toContainText("Start with the unanswered reviews", { timeout: 90_000 });
     // The answer is the model's prose, not the classifier's raw JSON envelope.
     await expect(thread.locator(".studio-message-assistant").last()).not.toContainText('"intent"');
     await expect(page.locator(".studio-pending")).toHaveCount(0, { timeout: 90_000 });
@@ -479,7 +479,7 @@ test.describe("Conversation Studio", () => {
 
     // 5. Reopen from the rail and read the history again.
     await rail.locator(".studio-rail-select").first().click();
-    await expect(page.locator(".studio-message-assistant").last()).toContainText("Start with the unanswered reviews");
+    await expect(page.locator(".studio-message-assistant[data-message-id]").last()).toContainText("Start with the unanswered reviews");
     await expect(page.getByLabel("Message Kinnso")).toBeVisible();
 
     // 6. An ordinary answer never starts a campaign or asks about posting.
@@ -690,7 +690,7 @@ test.describe("Conversation Studio", () => {
     await composer.fill("Corrected question");
     await retry.click();
     await expect(page.locator(".studio-message-user")).toContainText("Corrected question");
-    await expect(page.locator(".studio-message-assistant").last()).toContainText(ANSWER);
+    await expect(page.locator(".studio-message-assistant[data-message-id]").last()).toContainText(ANSWER);
     expect(sql(environment.db, `select content from studio_messages where workspace_id='${merchant.workspaceId}' and role='user';`)).toBe("Corrected question");
   });
 
@@ -846,7 +846,7 @@ test.describe("Conversation Studio", () => {
     await page.getByRole("button", { name: "Help with: Reply to reviews" }).click();
     await expect(page.getByLabel(studioText("en").composer.label)).toHaveValue(/Reply to reviews/);
     await sendDraft(page);
-    await expect(page.locator(".studio-message-assistant").last()).toContainText("Start with the unanswered reviews", { timeout: 90_000 });
+    await expect(page.locator(".studio-message-assistant[data-message-id]").last()).toContainText("Start with the unanswered reviews", { timeout: 90_000 });
     expect(new URL(page.url()).searchParams.get("chat")).toMatch(/^[a-f0-9-]{36}$/);
   });
 
@@ -870,7 +870,7 @@ test.describe("Conversation Studio", () => {
     const copy = studioText("en");
     await page.getByLabel(copy.composer.label).fill("What should we review?");
     await page.getByRole("button", { name: copy.composer.send, exact: true }).click();
-    await expect(page.locator('.studio-message-assistant:not([data-pending="true"])')).toContainText(ANSWER, { timeout: 90_000 });
+    await expect(page.locator(".studio-message-assistant[data-message-id]:not([data-pending=\"true\"])").last()).toContainText(ANSWER, { timeout: 90_000 });
     await expect(page.getByRole("article", { name: copy.message.you, exact: true })).toContainText("What should we review?");
     const history = await page.request.get(`/api/studio/conversations/${conversation.id}?workspaceId=${merchant.workspaceId}`);
     expect(history.status()).toBe(200);
@@ -899,7 +899,7 @@ test.describe("Conversation Studio", () => {
     await page.goto(`/en/owner/${merchant.slug}/conversation`);
     await chooseStarter(page, "starter_priorities");
     await sendDraft(page);
-    await expect(page.locator(".studio-message-assistant").last()).toContainText("Start with the unanswered reviews", { timeout: 90_000 });
+    await expect(page.locator(".studio-message-assistant[data-message-id]").last()).toContainText("Start with the unanswered reviews", { timeout: 90_000 });
     const conversationId = new URL(page.url()).searchParams.get("chat");
     expect(conversationId).toMatch(/^[a-f0-9-]{36}$/);
 
@@ -940,7 +940,7 @@ test.describe("Conversation Studio", () => {
     await page.goto(`/en/owner/${merchant.slug}/conversation`);
     await chooseStarter(page, "starter_priorities");
     await sendDraft(page);
-    await expect(page.locator(".studio-message-assistant").last()).toContainText("Start with the unanswered reviews", { timeout: 90_000 });
+    await expect(page.locator(".studio-message-assistant[data-message-id]").last()).toContainText("Start with the unanswered reviews", { timeout: 90_000 });
     const conversation = sql(environment.db, `select id from studio_conversations where workspace_id='${merchant.workspaceId}' and created_by=(select id from app_users where email='${merchant.emails.owner}');`);
     expect(conversation).toMatch(/^[a-f0-9-]{36}$/);
 

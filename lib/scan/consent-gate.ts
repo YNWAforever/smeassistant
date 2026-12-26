@@ -20,6 +20,10 @@ export type ScanConsentGate =
 
 type ConsentGateDeps = Pick<typeof jobsRepository, "readScanConsent" | "failRefusedScan">;
 
+export async function retireStaleRescanConsent(jobId: string, anonymousSessionId: string): Promise<void> {
+  await jobsRepository.failRefusedScan(jobId, "consent_policy_stale", randomUUID(), anonymousSessionId);
+}
+
 /**
  * `anonymousSessionId` is required: a refused job is terminal, so failRefusedScan
  * writes its scan_completed, and that row needs the caller's real analytics

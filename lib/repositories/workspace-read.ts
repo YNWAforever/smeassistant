@@ -3,6 +3,7 @@ import type { Pool, QueryResultRow } from "pg";
 import type { MonthWindow } from "../workspace/month-window";
 import { getPool } from "../db/client";
 import { withTransaction } from "../db/transaction";
+import { branchDiff, INSTAGRAM_PAIR_SQL, type BranchDiff } from "./location-scan-input";
 import type { WorkspaceRow, LocationRow, UsageRow, SnapshotRow, LocationCardRow } from "../workspace/queries";
 
 import type { ActionState } from "../domain";
@@ -10,10 +11,12 @@ import type { ActionRow } from "../workspace/overview";
 import { parseVersionMeta } from "../workspace/version-meta";
 import type { ScanSnapshotRow, ScanDiffRow } from "../workspace/snapshots";
 import type { AeoSnapshotRow } from "../trends/aeo-trend-model";
+import { searchObservations } from "../report/scan-metrics/search";
 import { COPY_FOLLOW_UP_EVENT, type HomeCopyFollowUp } from "../workspace/copy-follow-up";
 import { studioCampaignEnabled } from "../studio/flag";
 import { campaignEditor, campaignOrigin } from "./campaign-access";
 import { copiedVersion, downloadedCampaign } from "./campaign-delivery";
+import { projectMeasurement } from "./measurements";
 import type { HomeReviewCandidate } from "../workspace/home-review-follow-up";
 import { OWNER_REVIEW_CHECK_EVENT } from "../workspace/owner-review-check";
 import type { RunRow, VersionRow, MeasurementRow, AuditEventRow, NotificationRow, IntegrationsModel, DeliveredWorkRow } from "../workspace/queries-pages";
@@ -152,11 +155,12 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
       return rows<ScanSnapshotRow>(`SELECT ${SNAPSHOT_COLUMNS} FROM scan_snapshots WHERE workspace_id=$1 AND location_id=$2 ORDER BY observed_at DESC LIMIT $3`, [workspaceId, locationId, pageLimit(limit)]);
     },
     async diff(id: string, workspaceId: string, headJobId: string): Promise<ScanDiffRow | null> {
-      const [row] = await rows<ScanDiffRow>(`SELECT ${DIFF_COLUMNS} FROM scan_diffs
-        WHERE id=$1 AND head_job_id=$3
-          AND EXISTS (SELECT 1 FROM audit_jobs base WHERE base.id=scan_diffs.base_job_id AND base.workspace_id=$2)
-          AND EXISTS (SELECT 1 FROM audit_jobs head WHERE head.id=scan_diffs.head_job_id AND head.workspace_id=$2)`, [id, workspaceId, headJobId]);
-      return row ?? null;
+      const [row] = await rows<BranchDiff>(`SELECT d.*, ${INSTAGRAM_PAIR_SQL}
+        FROM (SELECT ${DIFF_COLUMNS} FROM scan_diffs WHERE id=$1 AND head_job_id=$3) d
+        JOIN audit_jobs h ON h.id=d.head_job_id AND h.workspace_id=$2
+        JOIN audit_jobs b ON b.id=d.base_job_id AND b.workspace_id=h.workspace_id
+          AND b.location_id IS NOT DISTINCT FROM h.location_id`, [id, workspaceId, headJobId]);
+      return branchDiff(row);
     },
     async actions(workspaceId: string, opts: { locationId?: string | null; states?: ActionState[]; ids?: string[] } = {}): Promise<Array<ActionRow & { source_snapshot_id: string | null }>> {
       return rows<ActionRow & { source_snapshot_id: string | null }>(`SELECT ${ACTION_COLUMNS} FROM actions
@@ -178,7 +182,7 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
     // treats as real (the first export/publish of an approved version), so a
     // repeat copy of the same version never appears twice.
     async deliveries(workspaceId: string, locationId: string | null, limit: number): Promise<DeliveredWorkRow[]> {
-      return rows<DeliveredWorkRow>(`SELECT a.id AS action_id, a.template_key, a.title, v.version_no, d.mode, d.channel, d.created_at::text AS delivered_at
+      return rows<DeliveredWorkRow>(`SELECT a.id AS action_id, a.template_key, a.title, v.id AS version_id, v.version_no, d.mode, d.channel, d.created_at::text AS delivered_at
         FROM deliveries d
         JOIN output_versions v ON v.id=d.version_id AND v.workspace_id=d.workspace_id
         JOIN actions a ON a.id=v.action_id AND a.workspace_id=v.workspace_id
@@ -240,14 +244,15 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
     // `on delete set null`, and a measurement whose snapshot has gone must not
     // vanish from the workspace-wide view.
     async measurements(workspaceId: string, actionId?: string, limit?: number, locationId?: string | null): Promise<MeasurementRow[]> {
-      return rows<MeasurementRow>(`SELECT m.id, m.action_id, m.metric_key, m.before_value, m.after_value,
+      const records = await rows<MeasurementRow>(`SELECT m.id, m.action_id, m.metric_key, m.before_value, m.after_value,
         m.delta, m.fact_type, m.attribution_basis, m.window_days, m.created_at::text, s.location_id,
         a.location_id AS action_location_id, s.observed_at::text AS after_observed_at
         FROM action_measurements m JOIN actions a ON a.id=m.action_id AND a.workspace_id=m.workspace_id
-        LEFT JOIN scan_snapshots s ON s.id=m.after_snapshot_id
+        LEFT JOIN scan_snapshots s ON s.id=m.after_snapshot_id AND s.workspace_id=m.workspace_id
         WHERE m.workspace_id=$1 AND ($2::uuid IS NULL OR m.action_id=$2)
           AND ($4::uuid IS NULL OR s.location_id=$4 OR s.location_id IS NULL)
         ORDER BY m.created_at DESC LIMIT $3`, [workspaceId, actionId ?? null, limit === undefined ? null : pageLimit(limit), locationId ?? null]);
+      return records.map(projectMeasurement);
     },
     // `location_id IS NULL` means "all locations" (CLAUDE.md 3.3), so a
     // workspace-wide action must stay counted in a location-scoped total --
@@ -348,15 +353,34 @@ export function workspaceReadRepository(client?: Pick<Pool, "query">) {
      * silently drifts into the past -- rendering it as a date promised a run on
      * a day that had already gone by. The anniversary day recurs and stays true.
      */
-    async schedules(workspaceId: string, placeIds: string[]): Promise<Array<{ place_id: string; cadence: string; next_run_at: string | null; anniversary_day: number | null }>> {
-      if (!placeIds.length) return [];
-      return rows<{ place_id: string; cadence: string; next_run_at: string | null; anniversary_day: number | null }>("SELECT place_id, cadence, next_run_at::text, anniversary_day FROM scan_schedules WHERE workspace_id=$1 AND place_id=ANY($2::text[])", [workspaceId, placeIds]);
+    async schedules(workspaceId: string, locationIds: string[], actorId?: string): Promise<Array<{ location_id: string; place_id: string; cadence: string; next_run_at: string | null; anniversary_day: number | null }>> {
+      if (!locationIds.length || !actorId) return [];
+      return rows<{ location_id: string; place_id: string; cadence: string; next_run_at: string | null; anniversary_day: number | null }>(`SELECT r.location_id,s.place_id,CASE WHEN r.enabled THEN s.cadence ELSE 'paused' END AS cadence,
+        CASE WHEN r.enabled AND s.cadence='monthly' THEN s.next_run_at::text END AS next_run_at,s.anniversary_day
+        FROM rescan_reminders r
+        JOIN scan_schedules s ON s.id=r.schedule_id AND s.workspace_id=r.workspace_id
+        JOIN locations l ON l.id=r.location_id AND l.workspace_id=r.workspace_id AND l.place_id=s.place_id
+        JOIN workspaces w ON w.id=r.workspace_id AND w.tier='paid'
+        JOIN workspace_members m ON m.workspace_id=w.id AND m.user_id=r.user_id AND m.accepted_at IS NOT NULL
+        WHERE r.workspace_id=$1 AND r.location_id=ANY($2::uuid[]) AND r.user_id=$3
+          AND (m.role='owner' OR (m.role='manager' AND (m.location_scope IS NULL OR l.id=ANY(m.location_scope))))`,
+      [workspaceId, locationIds, actorId]);
     },
-    async aeoSnapshots(workspaceId: string, jobIds: string[]): Promise<AeoSnapshotRow[]> {
-      if (!jobIds.length) return [];
-      return rows<AeoSnapshotRow>(`SELECT s.job_id, s.surface, s.cited, s.captured_at::text
-        FROM aeo_surface_snapshots s JOIN audit_jobs j ON j.id=s.job_id
-        WHERE j.workspace_id=$1 AND s.job_id=ANY($2::uuid[])`, [workspaceId, jobIds]);
+    async aeoSnapshots(workspaceId: string, jobIds: string[], locationId?: string): Promise<AeoSnapshotRow[]> {
+      if (!jobIds.length || !locationId) return [];
+      const jobs = await rows<{ id: string; aeo: unknown; captured_at: string }>(`SELECT j.id, j.raw_data->'aeo' AS aeo, j.completed_at::text AS captured_at
+        FROM audit_jobs j JOIN locations l ON l.id=j.location_id AND l.workspace_id=j.workspace_id
+        WHERE j.workspace_id=$1 AND j.id=ANY($2::uuid[]) AND j.location_id=$3 AND j.status IN ('done','partial')
+        AND j.module_results#>>'{aeo,status}'='measured' AND j.completed_at IS NOT NULL`, [workspaceId, jobIds.slice(0, 12), locationId]);
+      return jobs.flatMap(job => {
+        const result = searchObservations(job.aeo);
+        if (result.truncated) return [];
+        return result.observations.flatMap((item): AeoSnapshotRow[] => {
+          if (!item.scope || item.surface === "maps") return [];
+          return [{ job_id: job.id, captured_at: job.captured_at, cited: item.outcome === "present",
+            surface: item.surface === "organic" ? "organic" : item.engine === "google_ai_mode" ? "ai_mode" : "ai_overview" }];
+        });
+      });
     },
     async activity(workspaceId: string, limit: number, verificationFor?: ActionVerificationScope): Promise<AuditEventRow[]> {
       if (verificationFor) {

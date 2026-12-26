@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { type MouseEvent, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { ArrowRight, BadgeCheck, Check, CircleAlert, Globe2, ScanSearch, ShieldCheck, TriangleAlert, UserCheck } from "lucide-react"
 
 import { AuthFrame } from "@/components/auth/auth-frame"
@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea"
 import { InlineExplainer } from "@/components/visual/inline-explainer"
 import { copy, type PrototypeLocale } from "@/lib/copy"
+import { claimEntryCopy } from "@/lib/copy-claim-entry"
 import { fill } from "@/lib/copy-ui"
 
 const subscribeHydration = () => () => {}
@@ -24,6 +25,7 @@ const hydratedServer = () => false
 
 /** What the server page read from `audit_jobs` for the `claim` slug — public evidence only. */
 export type ClaimEvidence = {
+  destination?: { key: string; name: string | null } | null
   shareSlug: string
   businessName: string | null
   district: string | null
@@ -69,6 +71,7 @@ export type OnboardingProps = {
   scopeKey?: string
   /** `WORKSPACE_CLAIM_VIA_OAUTH_ENABLED === "true"` on the server. */
   oauthEnabled: boolean
+  verificationFailed?: boolean
   /**
    * The caller's own ownership-request status, or the form to file one (P2.4
    * items 22 and 27). A node, so this component stays unaware of how status is
@@ -143,10 +146,11 @@ export function OnboardingPage(props: OnboardingProps) {
   return <OnboardingForm key={[props.scopeKey, props.claim, props.evidence?.workspaceId, props.ownsWorkspace, props.savedUnavailable === true].join(":")} {...props} />
 }
 
-function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUnavailable = false, oauthEnabled, contacts = [], evidence, ownsWorkspace, gbpConnected, accessRequest, lookupFailed = false }: OnboardingProps) {
+function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUnavailable = false, oauthEnabled, verificationFailed, contacts = [], evidence, ownsWorkspace, gbpConnected, accessRequest, lookupFailed = false }: OnboardingProps) {
   const router = useRouter()
   const hydrated = useSyncExternalStore(subscribeHydration, hydratedClient, hydratedServer)
   const t = copy[locale].onboarding
+  const entry = claimEntryCopy[locale]
   const { market, timezone } = marketOf(evidence?.region ?? null)
   const marketName = t.markets[market]
   // 1 = verify ownership, 2 = business basics. A verified owner starts at basics.
@@ -170,12 +174,18 @@ function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUn
   const [voice, setVoice] = useState<BrandVoice>(isBrandVoice(saved?.voice) ? saved.voice : "warm")
   const [approvedClaims, setApprovedClaims] = useState(saved?.approvedClaims ?? "")
   const [submitState, setSubmitState] = useState<{ kind: "idle" | "saving" | "error"; message?: string }>({ kind: "idle" })
+  const [claiming, setClaiming] = useState(false)
+  const [claimStartFailed, setClaimStartFailed] = useState(false)
   const pending = useRef<AbortController | null>(null)
   const errorRef = useRef<HTMLDivElement>(null)
+  const claimAlertRef = useRef<HTMLParagraphElement>(null)
   useEffect(() => () => { pending.current?.abort(); pending.current = null }, [])
   useEffect(() => {
     if (savedUnavailable || submitState.kind === "error") errorRef.current?.focus()
   }, [savedUnavailable, submitState.kind])
+  useEffect(() => {
+    if (verificationFailed || claimStartFailed) claimAlertRef.current?.focus()
+  }, [verificationFailed, claimStartFailed])
 
   const stepNames = [t.steps.verify, t.steps.basics]
   const ownershipLabel = ownsWorkspace ? (gbpConnected ? t.ownership.verified : t.ownership.assigned) : t.ownership.pending
@@ -189,6 +199,50 @@ function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUn
   const reloadHref = `/${locale}/owner/onboarding${claim ? `?claim=${encodeURIComponent(claim)}` : ""}`
   const canContinue = !savedUnavailable && !lookupFailed && Boolean(evidence) && ownsWorkspace && (step === 1 || workspaceName.trim().length > 0)
   const ref = evidence?.shareSlug ?? claim ?? ""
+
+  async function startGoogleClaim(event: MouseEvent<HTMLAnchorElement>) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+    event.preventDefault()
+    if (!hydrated || claiming || !evidence?.destination) return
+    setClaiming(true)
+    setClaimStartFailed(false)
+    try {
+      const query = new URLSearchParams({
+        slug: evidence.shareSlug, locale, destination: evidence.destination.key,
+      })
+      const response = await fetch(`/api/oauth/google/claim/start?${query.toString()}`, {
+        headers: { accept: "application/json" },
+        redirect: "error",
+        cache: "no-store",
+      })
+      if (response.status === 401) {
+        const returnTo = `${window.location.pathname}${window.location.search}`
+        const signIn = new URLSearchParams({ claim: evidence.shareSlug, returnTo })
+        window.location.assign(`/${locale}/owner/sign-in?${signIn.toString()}`)
+        return
+      }
+      if (!response.ok) {
+        setClaimStartFailed(true)
+        return
+      }
+      const data = (await response.json().catch(() => null)) as { consentUrl?: unknown } | null
+      if (typeof data?.consentUrl !== "string") {
+        setClaimStartFailed(true)
+        return
+      }
+      const target = new URL(data.consentUrl)
+      if (target.protocol !== "https:" || target.origin !== "https://accounts.google.com" ||
+          target.pathname !== "/o/oauth2/v2/auth") {
+        setClaimStartFailed(true)
+        return
+      }
+      window.location.assign(target.toString())
+    } catch {
+      setClaimStartFailed(true)
+    } finally {
+      setClaiming(false)
+    }
+  }
 
   async function completeWorkspace() {
     if (!hydrated || !evidence || !ownsWorkspace || !canContinue || step !== 2 || pending.current) return
@@ -217,7 +271,12 @@ function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUn
       const data = (await response.json().catch(() => null)) as { workspaceSlug?: unknown; matchedActionId?: unknown; error?: unknown } | null
       if (controller.signal.aborted) return
       if (!response.ok) {
-        setSubmitState({ kind: "error", message: response.status === 403 ? t.errors.forbidden : t.errors.failed })
+        const message = response.status === 403
+          ? t.errors.forbidden
+          : response.status === 409 || response.status === 422
+            ? entry.completeRecovery
+            : t.errors.failed
+        setSubmitState({ kind: "error", message })
         return
       }
       const slug = typeof data?.workspaceSlug === "string" ? data.workspaceSlug.trim() : ""
@@ -246,8 +305,9 @@ function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUn
       <div>
         <Badge variant="outline">{t.evidence.badge}</Badge>
         <h3>{fill(t.evidence.title, { name: evidence.businessName ?? t.evidence.fallbackName })}</h3>
-        <p>{[evidence.district, marketName].filter(Boolean).join(" · ")}</p>
+        <p>{[evidence.address, evidence.district, marketName].filter(Boolean).join(" · ")}</p>
         <dl>
+          {evidence.destination && <div><dt>{entry.destination}</dt><dd>{evidence.destination.name ?? entry.create}</dd></div>}
           <div><dt>{t.evidence.ownership}</dt><dd>{ownershipLabel}</dd></div>
           <div><dt>{t.evidence.report}</dt><dd><Link href={`/${locale}/r/${evidence.shareSlug}`}>{t.evidence.viewReport}</Link></dd></div>
           {evidence.igHandle && <div><dt>Instagram</dt><dd>@{evidence.igHandle}</dd></div>}
@@ -281,7 +341,7 @@ function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUn
       <span className="onboarding-icon"><ShieldCheck /></span>
       <div><Badge variant="outline">{ownershipLabel}</Badge><h3>{t.verified.title}</h3><p>{t.verified.body}</p></div>
     </div>
-  ) : oauthEnabled && claim ? (
+  ) : oauthEnabled && claim && claim === evidence?.shareSlug && evidence.placeId && evidence.destination && !evidence.workspaceId ? (
     <div className="connection-choice">
       <div>
         <span><Globe2 /></span>
@@ -291,7 +351,12 @@ function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUn
         </div>
         <CapabilityBadge value="Live" />
       </div>
-      <Button asChild><a href={`/api/oauth/google/claim/start?slug=${encodeURIComponent(claim)}&locale=${locale}`}><ShieldCheck />{t.google.action}<ArrowRight /></a></Button>
+      <Button asChild><a
+        href={`/api/oauth/google/claim/start?slug=${encodeURIComponent(claim)}&locale=${locale}&destination=${encodeURIComponent(evidence.destination.key)}`}
+        onClick={(event) => void startGoogleClaim(event)}
+        aria-busy={claiming}
+        aria-disabled={!hydrated || claiming}
+      ><ShieldCheck />{t.google.action}<ArrowRight /></a></Button>
       <p className="limitation-note"><TriangleAlert /> {t.google.readOnly}</p>
     </div>
   ) : (
@@ -391,6 +456,7 @@ function OnboardingForm({ locale, claim, plan, resumeStep, saved = null, savedUn
           ))}
         </ol>
         <section className="onboarding-card" aria-live="polite">
+          {(verificationFailed || claimStartFailed) && <p ref={claimAlertRef} tabIndex={-1} role="alert" className="form-error">{entry.recover}</p>}
           <div><span className="step-kicker">{fill(t.steps.stepOf, { n: step + 1, total: STEP_COUNT })}</span><h2 ref={stepTitle} tabIndex={-1}>{stepNames[step - 1]}</h2></div>
           {lookupFailed
             ? <ErrorState locale={locale} body={t.errors.lookup} onRetry={() => router.refresh()} />

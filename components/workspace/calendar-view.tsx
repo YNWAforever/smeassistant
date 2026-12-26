@@ -5,20 +5,12 @@ import { EmptyState } from "@/components/kinnso/states"
 import { Badge } from "@/components/ui/badge"
 import { PageIntro, SectionCard } from "@/components/product-ui"
 import { copy, type PrototypeLocale } from "@/lib/copy"
+import { rescanReminderCopy } from "@/lib/copy-rescan-reminder"
 import { resolveText } from "@/lib/domain"
 import { formatDay, ordinal, priorityClass, priorityLabel, withLocation } from "@/lib/workspace/format"
 import type { CalendarModel } from "@/lib/workspace/queries-pages"
 import { fill } from "@/lib/copy-ui"
 
-/**
- * The rescan cadence comes from `scan_schedules` by place id; due items are
- * open actions with a `due_at`. No external publishing connector is claimed.
- *
- * The cadence is a reminder, not a promise: nothing in this app dispatches a
- * due `scan_schedules` row (no cron in vercel.json, no /api/cron route, no
- * `next_run_at <` query anywhere), and CLAUDE.md forbids adding a second
- * scheduler here. A rescan happens when the owner starts one.
- */
 /** `embedded`: shown as the Due view inside the Actions queue frame, which supplies the header. */
 export function CalendarView({ locale, workspaceSlug, timezone, model, embedded = false }: { locale: PrototypeLocale; workspaceSlug: string; timezone: string; model: CalendarModel; embedded?: boolean }) {
   const pc = copy[locale].workspaceHome.calendar
@@ -30,7 +22,7 @@ export function CalendarView({ locale, workspaceSlug, timezone, model, embedded 
         <div className="section-card-heading"><div><p className="eyebrow">{pc.monitoringCadence}</p><h2>{pc.rescanCadence}</h2></div><Badge variant="outline">{pc.youRunThese}</Badge></div>
         {model.nextScans.length === 0 ? <p>{pc.noCadenceYetOn}</p> : (
           <ul className="calendar-list">
-            {model.nextScans.map((scan) => <li key={scan.placeId}><span><CalendarClock /></span><div><strong>{scan.locationName ?? scan.placeId}</strong><small>{scan.cadence === "paused" ? pc.paused : scan.anniversaryDay ? fill(pc.monthlyAround, { day: scan.anniversaryDay, ordinal: ordinal(scan.anniversaryDay) }) : pc.monthly}</small></div><Link href={withLocation(`${base}/insights`, scan.locationSlug)}>{copy[locale].shell.nav.insights}</Link></li>)}
+            {model.nextScans.map((scan) => <li key={scan.placeId}><span><CalendarClock /></span><div><strong>{scan.locationName ?? scan.placeId}</strong><small>{scan.cadence === "paused" ? pc.paused : scan.nextDueAt ? fill(rescanReminderCopy[locale].due, { date: formatDay(scan.nextDueAt, locale, timezone) }) : scan.anniversaryDay ? fill(pc.monthlyAround, { day: scan.anniversaryDay, ordinal: ordinal(scan.anniversaryDay) }) : pc.monthly}</small></div><Link href={withLocation(`${base}/insights`, scan.locationSlug)}>{copy[locale].shell.nav.insights}</Link></li>)}
           </ul>
         )}
         <p className="limitation-note"><TriangleAlert /> {pc.thisIsAReminder}</p>

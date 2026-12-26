@@ -44,6 +44,7 @@ export interface GuardrailFlag {
 
 export interface VersionMeta {
   origin: VersionOrigin;
+  managedReviewReply?: true;
   agentKey: string | null;
   /**
    * True when the stored meta actually carried a `warnings` array -- i.e. an
@@ -131,6 +132,7 @@ export function parseVersionMeta(meta: unknown, authorType: "user" | "agent"): V
     // Rows written before `origin` existed fall back to the author type, so an
     // older agent version still reads as agent-generated rather than manual.
     origin: isOrigin(source?.origin) ? source.origin : authorType === "agent" ? "agent_run" : "manual",
+    ...(source?.review_reply_mode === "managed_single" ? { managedReviewReply: true as const } : {}),
     agentKey: typeof agentKeyRaw === "string" && agentKeyRaw ? agentKeyRaw : null,
     checked,
     guardrails,

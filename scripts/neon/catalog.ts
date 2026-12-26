@@ -19,6 +19,8 @@ export const additionalFunctions: string[] = ["prevent_owner_removal","offer_is_
 // They stay in retainedFunctions, so neon:readiness still requires them.
 export const changedFunctions: string[] = ["create_output_version","approve_output_version","decide_output_version","export_output_version","complete_report_unlock"];
 export const additionalTriggers: string[] = ["workspace_members_prevent_owner_removal","brand_revision_immutable","brand_profile_revision_capture","conversation_document_version_insert","conversation_document_version_immutable","conversation_document_asset_provenance","conversation_research_ledger_guard","conversation_research_account_guard","conversation_search_brief_guard"];
+additionalFunctions.push("guard_managed_review_approval", "guard_managed_review_delivery");
+additionalTriggers.push("managed_review_approval_guard", "managed_review_delivery_guard");
 // Exact PostgreSQL definitions added by 0015; the independently retained legacy catalog stays unchanged.
 export const additionalIndexes = [
   { tablename: "action_runs", indexname: "action_runs_latest_metadata_idx", indexdef: "CREATE INDEX action_runs_latest_metadata_idx ON public.action_runs USING btree (workspace_id, action_id, created_at DESC, id DESC) INCLUDE (state)" },
@@ -42,8 +44,10 @@ export const additionalIndexes = [
 // deepEqual and asserts their exact catalog below; each carries one
 // server_application policy, so the policy count is offset by three.
 export const additionalTables = ["studio_conversations", "studio_messages", "studio_conversation_members"] as const;
-// Tables added after the legacy capture, each with a server_application policy.
-export const postStudioTables = ["instagram_insights", "workspace_billing_checkouts", "mcp_clients", "mcp_connections", "mcp_auth_codes", "mcp_tokens", "report_summary_runs"] as const;
+// Tables added after the legacy capture, each with one server_application policy.
+export const postStudioTables = ["instagram_insights", "workspace_billing_checkouts", "mcp_clients", "mcp_connections", "mcp_auth_codes", "mcp_tokens",
+  "report_summary_runs", "location_scan_inputs", "rescan_reminders", "reminder_occurrences", "reminder_recipient_results",
+  "review_reply_bindings"] as const;
 export type ExpectedColumn = { table_name: string; column_name: string; data_type: string; udt_name: string; is_nullable: string; column_default: string | null };
 export type ExpectedConstraint = { table_name: string; name: string; type: string; definition: string };
 export type ExpectedIndex = { tablename: string; indexname: string; indexdef: string };

@@ -152,7 +152,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon GBP reply publishing"
   it("0014 applies after 0013 and a second applyMigrations returns []", async () => {
     const through0014 = (await loadMigrations()).filter(m => m.name <= "0014_publish_reply.sql");
     expect(await applyMigrations(owner, through0014)).toEqual(["0014_publish_reply.sql"]);
-    expect(await applyMigrations(owner)).toEqual(["0015_action_list_indexes.sql","0016_brand_revisions.sql","0017_brand_profile_revision_capture.sql","0018_content_version_retry_boundaries.sql","0019_conversation_resources.sql","0020_conversation_search.sql","0021_studio_conversations.sql","0022_studio_conversation_members.sql","0023_instagram_publish.sql","0024_instagram_insights.sql","0025_billing_checkout_intents.sql","0026_instagram_insights_connection.sql","0027_studio_title_140.sql","0028_mcp_server.sql","0029_mcp_connection_replaced.sql","0030_version_approval_and_run_base.sql","0031_unlock_request_fingerprint.sql","0032_publish_accounting_boundaries.sql","0033_reconcile_current_usage_allowance.sql","0034_studio_import_and_answer_durability.sql","0035_report_summary_runs.sql"]);
+    expect(await applyMigrations(owner)).toEqual(["0015_action_list_indexes.sql","0016_brand_revisions.sql","0017_brand_profile_revision_capture.sql","0018_content_version_retry_boundaries.sql","0019_conversation_resources.sql","0020_conversation_search.sql","0021_studio_conversations.sql","0022_studio_conversation_members.sql","0023_instagram_publish.sql","0024_instagram_insights.sql","0025_billing_checkout_intents.sql","0026_instagram_insights_connection.sql","0027_studio_title_140.sql","0028_mcp_server.sql","0029_mcp_connection_replaced.sql","0030_recheck_preferences.sql","0031_reminder_occurrences.sql","0032_review_reply_bindings.sql","0033_version_approval_and_run_base.sql","0034_unlock_request_fingerprint.sql","0035_publish_accounting_boundaries.sql","0036_reconcile_current_usage_allowance.sql","0037_studio_import_and_answer_durability.sql","0038_report_summary_runs.sql"]);
     expect(await applyMigrations(owner)).toEqual([]);
   });
 
@@ -254,6 +254,29 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon GBP reply publishing"
         expect(await usage(ws)).toBe(3);
       }
     }
+  });
+  it.each(["export", "copy"] as const)("allows %s to convert its own publish reservation without a second debit", async mode => {
+    const { ws, loc } = await seed("lite");
+    const make = async () => {
+      const versionId = await version(ws, await action(ws, loc));
+      await approve(versionId);
+      return versionId;
+    };
+    await exportVersion(await make());
+    await exportVersion(await make());
+    const pendingVersion = await make();
+    const pending = await beginInstagram(pendingVersion, `account-${mode}`);
+    const competing = await make();
+    await expect(exportVersion(competing)).rejects.toMatchObject({ code: "P0001", message: "allowance_exceeded" });
+    const exported = (await runtime.query(
+      "SELECT public.export_output_version($1,$2,$3,$4) AS r",
+      [pendingVersion, actor, mode, randomUUID()],
+    )).rows[0].r;
+    expect(exported).toMatchObject({ kind: "exported", counted: true });
+    expect(await usage(ws)).toBe(3);
+    await expect(finish(pending.delivery_id, "published", { media_id: "fixture-media", permalink: null, published_at: null }))
+      .resolves.toMatchObject({ state: "published", counted: false });
+    expect(await usage(ws)).toBe(3);
   });
 
   it("begin applies the offer guard", async () => {

@@ -4,7 +4,10 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { getPool } from "../db/client";
 import { withTransaction } from "../db/transaction";
 import { admitScanJob } from "../budgets/scan";
-import { CLAIMABLE_JOB_CONDITION_SQL, DEAD_LETTERED_JOB_CONDITION_SQL, LOCATION_LIVE_JOB_SQL } from "../scan/claimable";
+import { CLAIMABLE_JOB_CONDITION_SQL, DEAD_LETTERED_JOB_CONDITION_SQL } from "../scan/claimable";
+import { currentScanConsentPolicyVersion, SCAN_CONSENT_TYPE } from "../scan/consent";
+import { ScanInputConflict } from "../workspace/location-instagram";
+import { checkRescanAdmission, type ScanLocationGuard } from "./rescan";
 import { auditJobs } from "../db/schema/jobs";
 import type { buildScanConsentInsert, buildScanJobInsert } from "../scan/start-job";
 import {
@@ -19,11 +22,7 @@ export interface ScanSubmission {
     key: string;
     fingerprint: string;
 }
-/** F-13: a rescan reuses its location's live job (LOCATION_LIVE_JOB_SQL) instead of queueing another. */
-export interface ScanLocationGuard {
-    workspaceId: string;
-    locationId: string;
-}
+export type { ScanLocationGuard } from "./rescan";
 /** The key was already used for a different scan; nothing was written. */
 export class ScanSubmissionConflict extends Error {
     constructor() {
@@ -77,8 +76,11 @@ export const jobsRepository: JobsRepository & {
             // location, so two concurrent presses cannot both pass the check.
             if (location) {
                 await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`rescan_location:${location.locationId}`]);
-                const live = (await client.query<{ id: string }>(LOCATION_LIVE_JOB_SQL, [location.workspaceId, location.locationId])).rows[0];
-                if (live) return { id: live.id, replayed: true };
+                if (consent.consent_type !== SCAN_CONSENT_TYPE || consent.granted !== true || consent.policy_version !== currentScanConsentPolicyVersion()) {
+                    throw new ScanInputConflict();
+                }
+                const live = await checkRescanAdmission(client, location, row);
+                if (live) return { id: live, replayed: true };
             }
             // F-13: a retried submission returns the job it already created,
             // before the budget admission, so it is never admitted or charged
@@ -144,7 +146,7 @@ export const jobsRepository: JobsRepository & {
     /** Newest row wins. Only `granted = true` rows are written today. */
     async readScanConsent(jobId) {
         const { rows } = await getPool().query<{ granted: boolean; policy_version: string }>(
-            "SELECT granted, policy_version FROM consent_records WHERE job_id=$1 AND consent_type='public_evidence' ORDER BY recorded_at DESC LIMIT 1",
+            "SELECT granted, policy_version FROM consent_records WHERE job_id=$1 AND consent_type='public_evidence' ORDER BY recorded_at DESC, granted ASC, id DESC LIMIT 1",
             [jobId],
         );
         return rows[0] ?? null;
@@ -186,8 +188,13 @@ export const jobsRepository: JobsRepository & {
         return withTransaction(async (client) => {
             const { rows } = await client.query<{ id: string }>(
                 `UPDATE audit_jobs SET status='failed',processing_stage='failed',failure_category=$2,failure_correlation_id=$3,completed_at=now()
-                 WHERE id=$1 AND ${CLAIMABLE_JOB_CONDITION_SQL} RETURNING id`,
-                [jobId, category, correlationId],
+                 WHERE id=$1 AND ${CLAIMABLE_JOB_CONDITION_SQL}
+                 AND ($2 <> 'consent_policy_stale' OR COALESCE((
+                   SELECT granted AND policy_version IS DISTINCT FROM $4
+                   FROM consent_records WHERE job_id=$1 AND consent_type='public_evidence'
+                   ORDER BY recorded_at DESC, granted ASC, id DESC LIMIT 1
+                 ), false)) RETURNING id`,
+                [jobId, category, correlationId, currentScanConsentPolicyVersion()],
             );
             if (!rows.length) return false;
             await writeScanEventSafely(client, {

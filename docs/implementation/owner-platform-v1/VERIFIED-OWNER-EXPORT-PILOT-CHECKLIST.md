@@ -5,7 +5,7 @@ runbook and evidence template, not an authorization, a release approval or a
 hosted result. No hosted mutation was performed while preparing it.
 
 It applies to the prelaunch-remediation candidate, including migration
-`0034` for Studio durability and `0035` for report-summary accounting.
+`0037` for Studio durability and `0038` for report-summary accounting.
 Freeze a commit and build an approved
 target first; do not use an older preview, the production alias or a local
 fixture as a substitute.
@@ -88,13 +88,13 @@ counts and timestamps only.
   match the authorization. Readiness does not prove the deployment's runtime
   binding; record the deployment environment separately.
 - [ ] **P4 — Migration journal and catalog.** The journal is contiguous and
-  matches the frozen files. The candidate including L6 expects rows 1–35,
-  ending with `0035_report_summary_runs.sql` and the checksum prefix computed
+  matches the frozen files. The candidate including L6 expects rows 1–38,
+  ending with `0038_report_summary_runs.sql` and the checksum prefix computed
   from that frozen file. Record the last row; never paste a copied checksum
   from an old candidate. Confirm `docs/operations/check-missing-columns.sql`
   returns zero missing columns.
 - [ ] **P5 — Single-primary invariant.** The following query returns no rows
-  (after `0034` has applied; it is also the repair invariant):
+  (after `0037` has applied; it is also the repair invariant):
 
   ```sql
   SELECT workspace_id, count(*) AS primary_count
@@ -275,8 +275,8 @@ counted deliveries, and the first export's response must report allowance 3.
   alias cannot be moved and restored, or the previous build cannot load the
   target, mark blocked and do not start an owner journey.
 - [ ] **R2 — Rollback target valid.** The previous deployment **P** is still
-  available in Vercel, and the rollback operator and backup are named. **0034
-  and 0035 stay applied during an application rollback.** `0034` adds
+  available in Vercel, and the rollback operator and backup are named. **0037
+  and 0038 stay applied during an application rollback.** `0037` adds
   columns/indexes and de-duplicates primary-location flags without deleting
   rows. Do not drop the columns, the primary-location index or any migration
   row or the report-summary ledger to roll back. If the previous build cannot
@@ -561,7 +561,7 @@ tokens, auth links, customer content or unhashed draft bodies.
 | P1 | Frozen candidate and green CI | not run | | | |
 | P2 | Isolated target and access protection | not run | | | |
 | P3 | `neon:readiness` ready on target | not run | | | |
-| P4 | Journal through the frozen candidate (including `0035` for L6) and no missing columns | not run | | | |
+| P4 | Journal through the frozen candidate (including `0038` for L6) and no missing columns | not run | | | |
 | P5 | One primary location per workspace | not run | | | |
 | F1 | Flags and spend controls verified (section 3.2) | not run | | | |
 | P6 | Fresh HK/TW workspaces and initial drafts | not run | | | |
@@ -607,7 +607,7 @@ references, not hosted results.
 
 - Export response, exact-version approval and first-delivery counting:
   `app/api/versions/[versionId]/export/route.ts`,
-  `neon/migrations/0032_publish_accounting_boundaries.sql` and
+  `neon/migrations/0035_publish_accounting_boundaries.sql` and
   `neon/migrations/0004_atomic_operations.sql`.
 - Download filename, optional appended export text, copy/download controls and
   labels: `components/workspace/action-detail/editor-actions.ts`,
@@ -617,8 +617,8 @@ references, not hosted results.
   `lib/workspace/page-context.ts`, `lib/workspace/action-detail-props.ts`,
   `app/api/actions/_shared/mutation.ts`, and
   `app/api/workspaces/[workspaceId]/members/route.ts`.
-- Migration and readiness: `neon/migrations/0034_studio_import_and_answer_durability.sql`,
-  `neon/migrations/0035_report_summary_runs.sql`,
+- Migration and readiness: `neon/migrations/0037_studio_import_and_answer_durability.sql`,
+  `neon/migrations/0038_report_summary_runs.sql`,
   `docs/operations/studio-readiness.md`, `docs/operations/check-missing-columns.sql`
   and `scripts/neon/readiness.ts`.
 - Feature switches and pause semantics: `.env.example`,

@@ -107,7 +107,7 @@ describe("the action page's version landing (P4.3)", () => {
   for (const locale of ["en", "zh-HK"] as const) {
     it.each(["ver-nope", ""])("%s fails closed without mounting another version on first load (" + locale + ")", initialVersionId => {
       mount({ initialVersionId, locale });
-      expect(screen.getByRole("alert")).toHaveTextContent(locale === "en" ? "This saved version is unavailable" : "無法讀取指定的已儲存版本");
+      expect(screen.getByRole("alert")).toHaveTextContent(locale === "en" ? "This version is unavailable." : locale === "zh-HK" ? "暫時開唔到呢個版本。" : "目前無法開啟這個版本。");
       expect(document.querySelector("#draft-content")).toBeNull();
       expect(screen.getByRole("link")).toHaveAttribute("href", `/${locale}/owner/kam-man-house?location=yik-yam`);
       expect(screen.queryByRole("button", { name: /Approve|確認/ })).toBeNull();
@@ -140,7 +140,7 @@ describe("the action page's version landing (P4.3)", () => {
   it("blocks an unknown parameter and restores the selected version when the parameter is cleared", () => {
     const view = mount({ initialVersionId: "ver-1" });
     rerenderWith(view, "ver-nope");
-    expect(screen.getByRole("alert")).toHaveTextContent("This saved version is unavailable");
+    expect(screen.getByRole("alert")).toHaveTextContent("This version is unavailable.");
     expect(screen.queryByRole("textbox", { name: /^Draft$/ })).toBeNull();
     rerenderWith(view, null);
     expect(draft()).toBe("first body");

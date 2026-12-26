@@ -242,6 +242,7 @@ begin
     from public.deliveries d
     join public.output_versions pv on pv.id = d.version_id and pv.workspace_id = d.workspace_id
     where d.workspace_id = v.workspace_id and d.mode = 'publish' and d.state = 'publishing'
+      and d.version_id <> v.id
       and pv.first_exported_at is null and pv.first_published_at is null;
     if usage_row.allowance is not null and usage_row.approved_deliveries + pending_count >= usage_row.allowance then
       raise exception using errcode = 'P0001', message = 'allowance_exceeded';

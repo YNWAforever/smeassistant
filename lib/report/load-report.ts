@@ -1,4 +1,5 @@
 import { deriveScanMetrics } from "./scan-metrics/derive";
+import { ambiguousInstagramFinding, ambiguousStoredInstagram, limitedInstagramModule, unavailableInstagram, unavailableTrust } from "@/lib/scan/instagram-limit";
 import { deriveComparisonInput } from "./comparison/derive";
 import { loadScanComparison } from "./comparison/load";
 import { unstable_noStore as noStore } from "next/cache";
@@ -30,6 +31,15 @@ type SummaryCacheWork = (() => Promise<void>) & {
   column?: "summary_zh" | "summary_en" | "summary_tw";
 };
 const MODULES = ["ig", "gbp", "aeo", "trust"] as const;
+function limitedJob(job: LoadedJob): LoadedJob {
+  return {
+    ...job, overall_score: null, score_coverage: null,
+    module_results: { ...job.module_results, ig: unavailableInstagram, trust: unavailableTrust },
+  };
+}
+function independentFinding(finding: LoadedFinding) {
+  return finding.module !== "ig" && finding.module !== "trust";
+}
 function moduleResults(job: LoadedJob): ReportViewSource["job"]["moduleResults"] {
   return Object.fromEntries(MODULES.map((module) => {
     const result = job.module_results?.[module];
@@ -100,8 +110,10 @@ export function createReportLoader(
 ): (shareSlug: string, locale: string) => Promise<ReportViewModel> {
   const getMembership = deps.getMembership ?? noMembership;
   return async (shareSlug: string, locale: string) => {
-    const job = await deps.store.readPublicJobBySlug(shareSlug);
-    if (!job) notFound();
+    const original = await deps.store.readPublicJobBySlug(shareSlug);
+    if (!original) notFound();
+    const limited = limitedInstagramModule(original.module_results);
+    const job = limited ? limitedJob(original) : original;
 
     const viewerToken = await deps.getViewerToken();
     const staffUser = await deps.getStaffUser();
@@ -117,19 +129,24 @@ export function createReportLoader(
 
     if (access.kind === "public") {
       const publicData = await deps.store.readPublicFindings(job.id);
+      const safe = limited ? publicData.findings.filter(independentFinding) : publicData.findings;
       return buildReportViewModel(
-        sourceFor(job, publicData.findings, publicData.count, locale, false),
+        sourceFor(job, safe, limited ? safe.length : publicData.count, locale, false),
         access,
       );
     }
 
-    const [authorizedJob, findings, evidence, agentRuns] = await Promise.all([
+    const [authorizedJob, storedFindings, evidence, agentRuns] = await Promise.all([
       deps.store.readAuthorizedJobData(job.id),
       deps.store.readAuthorizedFindings(job.id),
       deps.loadEvidence(job.id),
       deps.store.readApprovedAgentRuns(job.id),
     ]);
-    const summary = await deps.languageService.resolveSummary(
+    const withhold = limited || storedFindings.some(ambiguousInstagramFinding) ||
+      (moduleResults(job).ig?.status === "measured" && ambiguousStoredInstagram(authorizedJob.raw_data));
+    const reported = withhold ? limitedJob(job) : job;
+    const findings = withhold ? storedFindings.filter(independentFinding) : storedFindings;
+    const summary = withhold ? null : await deps.languageService.resolveSummary(
       {
         jobId: job.id,
         businessName: job.business_name,
@@ -148,7 +165,7 @@ export function createReportLoader(
         deps.scheduleAfter(work);
       },
     );
-    const modules = moduleResults(job);
+    const modules = moduleResults(reported);
     const measured = {
       ig: modules.ig?.status === "measured",
       aeo: modules.aeo?.status === "measured",
@@ -156,15 +173,18 @@ export function createReportLoader(
     const comparisonInputFor = (candidate: PublicReportJob, data: { raw_data: unknown }) => {
       const candidateModules = moduleResults(candidate);
       return deriveComparisonInput(data.raw_data, {
-        ig: candidateModules.ig?.status === "measured",
+        ig: candidateModules.ig?.status === "measured" && !limitedInstagramModule(candidate.module_results) &&
+          !ambiguousStoredInstagram(data.raw_data),
         aeo: candidateModules.aeo?.status === "measured",
       }, candidate.completed_at ?? "");
     };
     const batchRead = deps.store.readAuthorizedJobDataMany;
-    const scanMetrics = deriveScanMetrics(authorizedJob.raw_data, measured);
+    const raw = authorizedJob.raw_data;
+    const safeRaw = !measured.ig && typeof raw === "object" && raw !== null ? { ...raw, ig: null } : raw;
+    const scanMetrics = deriveScanMetrics(safeRaw, measured);
     const scanComparison = await loadScanComparison(
       job,
-      deriveComparisonInput(authorizedJob.raw_data, measured, job.completed_at ?? ""),
+      deriveComparisonInput(safeRaw, measured, job.completed_at ?? ""),
       {
         list: (id, offset) => deps.store.readEarlierReportJobs(id, offset),
         authorize: async (candidate) => (await authorizeJob(candidate)).kind !== "public",
@@ -186,11 +206,11 @@ export function createReportLoader(
       scanMetrics,
       scanComparison,
       summary,
-      proof: sanitizeReportProof(authorizedJob.raw_data, findings),
-      evidence,
+      proof: sanitizeReportProof(safeRaw, findings),
+      evidence: measured.ig ? evidence : { ...evidence, items: evidence.items.filter(item => item.provider !== "instagram") },
     };
     return buildReportViewModel(
-      sourceFor(job, findings, findings.length, locale, true, authorized, agentRuns),
+      sourceFor(reported, findings, findings.length, locale, true, authorized, agentRuns),
       access,
     );
   };

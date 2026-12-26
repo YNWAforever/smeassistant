@@ -53,6 +53,8 @@ export type WorkspaceHomeCopy = {
     /** The visible per-scan chart: how much each scan could check, never the score. */
     historyTitle: string; historyNote: string;
     locationReady: string; locationWaiting: string;
+    comparisonFirstScan: string; comparisonNoPlace: string; comparisonPendingBase: string;
+    comparisonPendingDiff: string; comparisonIncompatible: string; comparisonFailed: string; repairComparison: string;
   }
   instagramInsights: {
     title: string; intro: string; accountSection: string; mediaSection: string;
@@ -248,6 +250,13 @@ export const workspaceHomeEn: WorkspaceHomeCopy = {
     allLead: "Each shop stays separate. Open one to see whether it got better.",
     locationReady: "Can compare with last time",
     locationWaiting: "No earlier visit to compare",
+    comparisonFirstScan: "No earlier scan to compare with yet.",
+    comparisonNoPlace: "No confirmed Google place is recorded for this scan, so it cannot be compared yet.",
+    comparisonPendingBase: "An earlier scan exists. Its saved baseline is still pending.",
+    comparisonPendingDiff: "We have both scans. The comparison is pending.",
+    comparisonIncompatible: "{reason}. No trend is shown.",
+    comparisonFailed: "The comparison could not be retrieved. Your scan is still available; try again later.",
+    repairComparison: "Compare saved scans",
   },
   instagramInsights: {
     title: "Instagram insights",
@@ -481,6 +490,13 @@ export const workspaceHomeZhHK: WorkspaceHomeCopy = {
     allLead: "每間舖分開睇，唔會砌一個總分。揀一間舖，先知道有冇好啲。",
     locationReady: "可以同之前比",
     locationWaiting: "未有上次可以比",
+    comparisonFirstScan: "未有上次掃描可以比。",
+    comparisonNoPlace: "今次掃描未有已確認嘅 Google 地點，暫時未可以比較。",
+    comparisonPendingBase: "之前有一次掃描，等緊嗰次嘅基準資料儲存好。",
+    comparisonPendingDiff: "兩次檢查都有記錄，等緊比較結果。",
+    comparisonIncompatible: "{reason}。唔會顯示走勢。",
+    comparisonFailed: "暫時未能讀取比較結果。掃描紀錄仍然保留，請稍後再試。",
+    repairComparison: "比較已儲存嘅掃描",
   },
   instagramInsights: {
     title: "Instagram 成效",
@@ -714,6 +730,13 @@ export const workspaceHomeZhTW: WorkspaceHomeCopy = {
     allLead: "每間店分開看，不會做成一個總分。選一間店，才知道有沒有比較好。",
     locationReady: "可以跟上一次比",
     locationWaiting: "還沒有上一次可以比",
+    comparisonFirstScan: "還沒有上一次掃描可以比較。",
+    comparisonNoPlace: "這次掃描沒有已確認的 Google 地點，暫時無法比較。",
+    comparisonPendingBase: "先前有一次掃描，正在等候該次基準資料儲存。",
+    comparisonPendingDiff: "兩次檢查都已記錄，正在等候比較結果。",
+    comparisonIncompatible: "{reason}。不顯示趨勢。",
+    comparisonFailed: "暫時無法讀取比較結果。掃描紀錄仍會保留，請稍後再試。",
+    repairComparison: "比較已儲存的掃描",
   },
   instagramInsights: {
     title: "Instagram 成效",

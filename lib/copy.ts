@@ -566,6 +566,7 @@ export const copy: Readonly<Record<PrototypeLocale, Copy>> = Object.freeze(
 export const scanMetricsCopy = {
  en: {
   title: "Captured scan samples", instagram: "Instagram post sample", organic: "Google Search", maps: "Google Maps", ai: "AI mentions",
+  rank: "Rank", citation: "Merchant cited", noCitation: "No matching citation in the complete source list", unknownCitation: "Citation evidence unavailable",
   appearances: "{x} of {n} eligible observations confirmed an appearance in the captured surface",
   scope: "This measures confirmed appearances in the captured results only, not overall search visibility.",
   posts: "{n} distinct posts", dated: "{n} posts with a recorded publication date", span: "Captured publication date span", published: "Publication date", scanned: "Scan date", observed: "Observation date", dateUnavailable: "Date not recorded", publicationUnavailable: "Publication date unavailable", scanUnavailable: "Scan date unavailable",
@@ -576,6 +577,7 @@ export const scanMetricsCopy = {
  },
  "zh-HK": {
   title: "已擷取的掃描樣本", instagram: "Instagram 帖文樣本", organic: "Google 搜尋", maps: "Google 地圖", ai: "AI 提及",
+  rank: "排名", citation: "有引用商戶資料", noCitation: "完整來源清單未見相符引用", unknownCitation: "未能核實引用資料",
   appearances: "{n} 次合資格觀察中，{x} 次確認在已擷取結果中出現", scope: "只量度已擷取結果中確認出現的次數，並非整體搜尋能見度。",
   posts: "{n} 則不重複帖文", dated: "{n} 則帖文有發佈日期記錄", span: "已擷取帖文的發佈日期範圍", published: "發佈日期", scanned: "掃描日期", observed: "觀察日期", dateUnavailable: "未有記錄日期", publicationUnavailable: "發佈日期未有提供", scanUnavailable: "掃描日期未有提供",
   historical: "未能量度平均互動及按追蹤者計算的互動率：歷史數據無法可靠地區分缺失數值與零。", zero: "歷史零值可能代表未有記錄", likes: "已記錄讚好數", comments: "已記錄留言數", missing: "未有記錄", recorded: "數值來自已儲存證據，並非目前總數。",
@@ -585,6 +587,7 @@ export const scanMetricsCopy = {
  },
  "zh-TW": {
   title: "已擷取的掃描樣本", instagram: "Instagram 貼文樣本", organic: "Google 搜尋", maps: "Google 地圖", ai: "AI 提及",
+  rank: "排名", citation: "有引用店家資料", noCitation: "完整來源清單中沒有相符的引用", unknownCitation: "無法確認引用資料",
   appearances: "{n} 次合資格觀察中，{x} 次確認在已擷取結果中出現", scope: "僅衡量已擷取結果中確認出現的次數，並非整體搜尋能見度。",
   posts: "{n} 則不重複貼文", dated: "{n} 則貼文有發布日期記錄", span: "已擷取貼文的發布日期範圍", published: "發布日期", scanned: "掃描日期", observed: "觀察日期", dateUnavailable: "未記錄日期", publicationUnavailable: "未提供發布日期", scanUnavailable: "未提供掃描日期",
   historical: "未能量度平均互動及依追蹤者計算的互動率：歷史資料無法可靠地區分缺漏數值與零。", zero: "歷史零值可能代表未有記錄", likes: "已記錄按讚數", comments: "已記錄留言數", missing: "未有記錄", recorded: "數值來自已儲存證據，並非目前總數。",

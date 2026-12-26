@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { request as apiRequest, type APIRequestContext, type Page } from "@playwright/test";
 import { copy } from "@/lib/copy";
+import { deliveryCopy } from "@/lib/copy-delivery";
 import { test, expect, signIn, waitForHydration } from "../../test/e2e/fixtures";
 import { sql, type AcceptanceEnvironment } from "../../test/e2e/environment";
 import { seedMerchant, type MerchantSeed } from "../../test/e2e/seed";
@@ -28,7 +29,7 @@ async function signInWithEmailCode(page: Page, environment: AcceptanceEnvironmen
   }).toPass({ timeout: 15_000 });
   await page.getByLabel("六位驗證碼", { exact: true }).fill(code);
   await page.getByRole("button", { name: "驗證並繼續", exact: true }).click();
-  await expect(page).toHaveURL(`${environment.app}${home}`);
+  await expect(page).toHaveURL(`${environment.app}${home}`, { timeout: 75_000 });
   await expect(page.locator(".workspace-shell")).toBeVisible();
   expect(sql(environment.db, `select count(*) from workspace_members where workspace_id='${merchant.workspaceId}' and email='${merchant.emails.owner}' and role='owner' and accepted_at is not null;`)).toBe("1");
 }
@@ -73,31 +74,42 @@ for (const { market, locale } of [{ market: "hk", locale: "zh-HK" }, { market: "
     expect((await approve).status()).toBe(200);
     expect(sql(environment.db, `select count(*) from output_versions v join workspace_members m on m.workspace_id=v.workspace_id and m.user_id=v.approved_by where v.id='${versionId}' and v.approval_state='approved' and m.role='owner';`)).toBe("1");
 
-    let firstDeliveryId: string | undefined;
-    for (const replay of [false, true]) {
-      if (replay) {
-        await page.reload();
-        await waitForHydration(page);
-      }
-      await page.locator("details.owner-workflow-disclosure").evaluate((element) => { (element as HTMLDetailsElement).open = true; });
-      const [response, download] = await Promise.all([
-        page.waitForResponse((result) => result.url().endsWith(`/api/versions/${versionId}/export`) && result.request().method() === "POST"),
-        page.waitForEvent("download"),
-        page.getByRole("button", { name: replay ? text.delivery.exportAgain : text.delivery.exportApproved, exact: true }).click(),
-      ]);
-      expect(response.status()).toBe(200);
-      const result = await response.json() as { deliveryId: string; counted: boolean; usage: { approved_deliveries: number } };
-      expect(result).toMatchObject({ counted: !replay, usage: { approved_deliveries: 1, allowance: 3 } });
-      if (replay) expect(result.deliveryId).toBe(firstDeliveryId);
-      else {
-        expect(result.deliveryId).toMatch(/^[0-9a-f-]{36}$/);
-        firstDeliveryId = result.deliveryId;
-      }
+    const exportPath = `/api/versions/${versionId}/export`;
+    let exportPosts = 0;
+    page.on("request", request => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === exportPath) exportPosts += 1;
+    });
+    await page.locator("details.owner-workflow-disclosure > summary").click();
+    const [response, firstDownload] = await Promise.all([
+      page.waitForResponse(result => result.url().endsWith(exportPath) && result.request().method() === "POST"),
+      page.waitForEvent("download"),
+      page.getByRole("button", { name: text.delivery.exportApproved, exact: true }).click(),
+    ]);
+    expect(response.status()).toBe(200);
+    const firstReceipt = await response.json() as { deliveryId: string };
+    expect(firstReceipt).toMatchObject({ counted: true, usage: { approved_deliveries: 1, allowance: 3 } });
+    expect(firstReceipt.deliveryId).toMatch(/^[0-9a-f-]{36}$/);
+
+    const [restored] = await Promise.all([
+      page.waitForResponse(result => result.url().endsWith(`${exportPath}?mode=export`) && result.request().method() === "GET"),
+      page.reload(),
+    ]);
+    await waitForHydration(page);
+    expect(restored.status()).toBe(200);
+    expect(await restored.json()).toMatchObject({
+      versionId, mode: "export", receipt: { deliveryId: firstReceipt.deliveryId, counted: false, receiptCounted: true },
+    });
+    const [secondDownload] = await Promise.all([
+      page.waitForEvent("download"),
+      page.locator(".approval-panel").getByRole("button", { name: deliveryCopy[locale].retryDownload, exact: true }).click(),
+    ]);
+    for (const download of [firstDownload, secondDownload]) {
       expect(download.suggestedFilename()).toBe("review-response-v1.md");
       expect(await readFile((await download.path())!, "utf8")).toBe(body);
     }
+    expect(exportPosts).toBe(1);
     expect(ledger(environment, merchant.workspaceId)).toEqual({ exports: 1, counted: 1, used: 1, published: 0 });
-    expect(sql(environment.db, `select version_id from deliveries where id='${firstDeliveryId}';`)).toBe(versionId);
+    expect(sql(environment.db, `select version_id from deliveries where id='${firstReceipt.deliveryId}';`)).toBe(versionId);
 
     const edited = await saveVersion(page.request, merchant.actionId, `${body} Edited.`, versionId);
     await exportDenial(page.request, edited, 409, "not_approved");

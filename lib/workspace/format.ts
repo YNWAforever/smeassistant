@@ -1,6 +1,7 @@
 import type { PrototypeLocale } from "@/lib/copy";
 import { copy } from "@/lib/copy";
 import { fill } from "@/lib/copy-ui";
+import { branchInstagramCopy } from "@/lib/copy-branch-instagram";
 import type { Priority } from "@/lib/domain";
 import { findingLabel as localizedFindingLabel } from "@/lib/funnel/report-labels";
 import { readableFindingKey } from "@/lib/report/finding-label";
@@ -18,6 +19,8 @@ import type { TemplateKey } from "@/lib/workspace/templates";
 export function comparisonReasonText(reason: string | null | undefined, locale: PrototypeLocale): string {
   const t = copy[locale].workspaceLabels.comparison;
   switch (reason) {
+    case "INSTAGRAM_IDENTITY_CHANGED":
+      return branchInstagramCopy[locale].incomparable;
     case "SCORING_VERSION_MISMATCH":
     case "SCORING_VERSION_UNKNOWN":
     case "NO_SHARED_MEASURED_MODULE":

@@ -258,6 +258,7 @@
     "limitationIgProviderFailed": "Instagram data provider failed",
     "limitationIgProviderNotConfigured": "Instagram data provider not configured",
     "limitationIgNotMeasured": "Instagram not measured",
+    "limitationIgEvidenceIncomplete": "We couldn’t verify enough public Instagram evidence. No deduction was made.",
     "limitationGbpProviderFailed": "Google Business data provider failed",
     "limitationGbpNotMeasured": "Google Business not measured",
     "limitationGooglePlacesHttpFailed": "Google Places request failed",

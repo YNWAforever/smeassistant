@@ -930,6 +930,29 @@ describe("loadReport", () => {
 });
 
 describe("scan metrics authorized projection", () => {
+  it("limits a historical empty Highlights deduction on public and authorized reload without changing storage", async () => {
+    const stored = publicJobFixture();
+    const missing = { ...authorizedFindingsFixture()[0], module: "ig", finding_key: "ig.story_highlights_missing", evidence: { highlights_count: 0 } };
+    const ig = { ...stored.module_results!.ig, findings: [missing] };
+    const publicJob = { ...stored, module_results: { ig } };
+    for (const access of [{}, createViewerAccessGrant()]) {
+      const deps = makeLoaderDeps({ ...access, publicJob, publicFindings: [missing], authorizedFindings: [missing] });
+      const report = await deps.loader("slug-1", "en");
+      expect(report.preview.overallScore).toBeNull();
+      expect(report.preview.coverage.modules).toContainEqual(expect.objectContaining({
+        module: "ig", score: null, status: "unavailable", limitation: "IG_EVIDENCE_INCOMPLETE",
+      }));
+      expect(report.preview.priorities).toEqual([]);
+      if (report.access !== "public") {
+        expect(report.fullFindings).toEqual([]);
+        expect(report.summary).toBeNull();
+        expect(report.scanMetrics?.instagram).toBeNull();
+        expect(report.evidence.items).toHaveLength(0);
+      }
+    }
+    expect(publicJob.module_results.ig.status).toBe("measured");
+    expect(publicJob.overall_score).toEqual(stored.overall_score);
+  });
   it.each(["viewer", "member"] as const)("projects stored metrics for %s", async (kind) => {
     const viewer = createViewerAccessGrant();
     const deps = makeLoaderDeps({
@@ -985,7 +1008,7 @@ it("projects search observations only from the authorized stored payload", async
 });
 
 describe("scan comparison authorization integration", () => {
-  const currentJob = () => ({ ...publicJobFixture(), workspace_id: "ws-1", location_id: "loc-1" });
+  const currentJob = () => ({ ...publicJobFixture(), workspace_id: "ws-1", location_id: "loc-1", place_id: "listing", ig_handle: "fixture" });
   const candidateJob = (): PublicReportJob => ({
     ...currentJob(), id: "job-previous", share_slug: "previous",
     completed_at: "2026-08-06T01:00:00.000Z",

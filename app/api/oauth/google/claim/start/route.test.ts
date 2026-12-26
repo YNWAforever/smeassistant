@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { claimDestination } from "@/lib/workspace/claim-destination";
+import type { ClaimJob } from "@/lib/repositories/claims";
 
 const mocks = vi.hoisted(() => ({
   getUser: vi.fn(),
@@ -7,10 +9,18 @@ const mocks = vi.hoisted(() => ({
   signClaimState: vi.fn(() => "signed-claim-state"),
   googleOAuthClaimConfigured: vi.fn(() => true),
   claimViaOAuthEnabled: vi.fn(() => true),
+  claimMemberships: vi.fn(async (): Promise<unknown[]> => []),
 }));
 
 vi.mock("@/lib/auth", () => ({getUser:async()=>{const response=await mocks.getUser();const user=response?.data?.user;return user?{...user,verified:true}:null;}}));
-vi.mock("@/lib/repositories/claims",()=>({claimsRepository:{jobBySlug:async(slug:string)=>{const r=await mocks.from("audit_jobs").select().eq("share_slug",slug).maybeSingle();if(r.error)throw r.error;return r.data;}}}));
+vi.mock("@/lib/repositories/claims",()=>({claimsRepository:{
+  claimMemberships: mocks.claimMemberships,
+  jobBySlug:async(slug:string)=>{
+    const result=await mocks.from("audit_jobs").select().eq("share_slug",slug).maybeSingle();
+    if(result.error)throw result.error;
+    return result.data ? { ...job(slug), ...result.data } : null;
+  },
+}}));
 vi.mock("@/lib/oauth/claim-flow-flag", () => ({ claimViaOAuthEnabled: mocks.claimViaOAuthEnabled }));
 vi.mock("@/lib/oauth/google-connection", () => ({
   buildConsentUrl: mocks.buildConsentUrl,
@@ -20,8 +30,31 @@ vi.mock("@/lib/oauth/google-connection", () => ({
 
 import { GET } from "./route";
 
+function job(slug: string): ClaimJob {
+  return {
+    id: "job-1", place_id: "ChIJ_test", share_slug: slug, region: "hk", status: "done",
+    workspace_id: null, location_id: null, business_name: "Fixture", industry: null, district: null,
+    ig_handle: null, website_url: null, input_snapshot: null, module_results: null,
+  };
+}
+
+function selected(slug = "abc123") {
+  return claimDestination(job(slug), "user-1", [])!.selection;
+}
+
+const OWNED = {
+  id: "membership-1", workspace_id: "ws-1", business_name: "Fixture", role: "owner", accepted_at: "now",
+  tier: "paid", market: "hk", is_demo: false, is_internal: false, location_scope: null,
+  locations: [{ id: "loc-1", name: "Fixture", place_id: "ChIJ_test", is_primary: true }],
+  connection: { id: "conn-1", account_ref: "locations/aaa" },
+};
+
 function request(query: string): Request {
   return new Request(`https://scanner.test/api/oauth/google/claim/start${query}`);
+}
+
+function acceptRequest(query: string, accept: string): Request {
+  return new Request(`https://scanner.test/api/oauth/google/claim/start${query}`, { headers: { accept } });
 }
 
 /** Pins the table name and the exact `eq` filter, not just the returned data. */
@@ -51,14 +84,75 @@ function mockAuditJobsQueryError(dbError: { message: string }) {
 }
 
 describe("GET /api/oauth/google/claim/start", () => {
+  it("QA14 refuses a report without an explicit server-confirmed destination", async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
+    mockAuditJobsRow({ id: "job-1", place_id: "ChIJ_test", workspace_id: null });
+    expect((await GET(request("?slug=abc123&locale=en"))).status).toBe(409);
+    expect(mocks.signClaimState).not.toHaveBeenCalled();
+  });
+
+  it("signs only the server-confirmed matching branch of two owned shops", async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
+    mockAuditJobsRow({ id: "job-1", place_id: "ChIJ_test", workspace_id: null });
+    const other = {
+      ...OWNED, id: "membership-2", workspace_id: "ws-2",
+      locations: [{ ...OWNED.locations[0], id: "loc-2", place_id: "ChIJ_other" }],
+    };
+    const selection = claimDestination(job("abc123"), "user-1", [OWNED])!.selection;
+    mocks.claimMemberships.mockResolvedValueOnce([other]);
+    expect((await GET(request(`?slug=abc123&destination=${selection.destination}`))).status).toBe(409);
+    mocks.claimMemberships.mockResolvedValueOnce([other, OWNED]);
+    expect((await GET(request(`?slug=abc123&destination=${selection.destination}`))).status).toBe(307);
+    expect(mocks.signClaimState).toHaveBeenLastCalledWith("job-1", "ChIJ_test", "abc123", "user-1", selection, undefined, "zh-HK");
+    expect(mocks.signClaimState).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a stale or another shop's destination", async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
+    mockAuditJobsRow({ id: "job-1", place_id: "ChIJ_test", workspace_id: null });
+    mocks.claimMemberships.mockResolvedValue([OWNED]);
+    for (const destination of ["forged", `${OWNED.tier}-other`, selected().destination]) {
+      expect((await GET(request(`?slug=abc123&destination=${destination}`))).status).toBe(409);
+    }
+    expect(mocks.signClaimState).not.toHaveBeenCalled();
+  });
+
+  it("returns a consent URL to the fetch entry instead of a cross-origin redirect", async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
+    mockAuditJobsRow({ id: "job-1", place_id: "ChIJ_test", workspace_id: null });
+    const response = await GET(acceptRequest(`?slug=abc123&destination=${selected().destination}`, "application/json"));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ consentUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=signed-claim-state" });
+  });
+
+  it.each([
+    { name: "missing server choice", query: "?slug=abc123", status: 409, verification: "verification_required" },
+    { name: "missing place ID", query: "?slug=no-place", status: 422, verification: "no_place_id" },
+  ])("QA17 redirects browser navigation for $name to localized recovery", async ({ query, status, verification }) => {
+    mocks.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
+    if (query.includes("no-place")) mockAuditJobsRow({ id: "job-1", place_id: null, workspace_id: null });
+    else mockAuditJobsRow({ id: "job-1", place_id: "ChIJ_test", workspace_id: null });
+    const response = await GET(acceptRequest(query, "text/html,application/xhtml+xml"));
+    expect(response.status).toBe(307);
+    const location = new URL(response.headers.get("location")!);
+    expect(location.pathname).toBe("/zh-HK/owner/onboarding");
+    expect(location.searchParams.get("verification")).toBe(verification);
+    if (!query.includes("no-place")) {
+      mocks.claimMemberships.mockResolvedValueOnce([]);
+      const json = await GET(acceptRequest(query, "application/json"));
+      expect(json.status).toBe(status);
+      expect(await json.json()).toEqual({ error: "verification_required" });
+    }
+  });
+
   it("preserves the audit report slug in signed OAuth state", async () => {
     const slug = "3cuOKFmHdiYf00BOs27E_NO1";
     mocks.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
     const eq = mockAuditJobsRow({ id: "job-1", place_id: "ChIJ_test", workspace_id: null });
-    const response = await GET(request(`?slug=${slug}&locale=zh-HK`));
+    const response = await GET(request(`?slug=${slug}&locale=zh-HK&destination=${selected(slug).destination}`));
     expect(response.status).toBe(307);
     expect(eq).toHaveBeenCalledWith("share_slug", slug);
-    expect(mocks.signClaimState).toHaveBeenCalledWith("job-1", "ChIJ_test", slug, "user-1", undefined, "zh-HK");
+    expect(mocks.signClaimState).toHaveBeenCalledWith("job-1", "ChIJ_test", slug, "user-1", selected(slug), undefined, "zh-HK");
   });
 
   it("rejects duplicate slug parameters before authentication or lookup", async () => {
@@ -70,6 +164,8 @@ describe("GET /api/oauth/google/claim/start", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.claimMemberships.mockReset();
+    mocks.claimMemberships.mockResolvedValue([]);
     mocks.googleOAuthClaimConfigured.mockReturnValue(true);
     mocks.claimViaOAuthEnabled.mockReturnValue(true);
   });
@@ -157,10 +253,8 @@ describe("GET /api/oauth/google/claim/start", () => {
     const body = await response.json();
     expect(body).toEqual({ error: "unavailable" });
     expect(JSON.stringify(body)).not.toMatch(/db\.internal/);
-    expect(consoleError).toHaveBeenCalledWith(
-      "[oauth/google/claim/start] failed",
-      expect.objectContaining({ message: "connection refused to db.internal:5432" }),
-    );
+    expect(consoleError).toHaveBeenCalledWith("[oauth/google/claim/start] failed");
+    expect(JSON.stringify(consoleError.mock.calls)).not.toMatch(/db\.internal/);
     consoleError.mockRestore();
   });
 
@@ -169,13 +263,13 @@ describe("GET /api/oauth/google/claim/start", () => {
     mocks.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
     const eq = mockAuditJobsRow({ id: "job-1", place_id: "ChIJ_test", workspace_id: null });
 
-    const response = await GET(request("?slug=abc123&locale=en"));
+    const response = await GET(request(`?slug=abc123&locale=en&destination=${selected().destination}`));
 
     expect(response.status).toBe(307);
     expect(eq).toHaveBeenCalledWith("share_slug", "abc123");
     // The locale rides along in the signed state (smeassistant addition) so
     // the callback can redirect to /{locale}/…; the nonce keeps its default.
-    expect(mocks.signClaimState).toHaveBeenCalledWith("job-1", "ChIJ_test", "abc123", "user-1", undefined, "en");
+    expect(mocks.signClaimState).toHaveBeenCalledWith("job-1", "ChIJ_test", "abc123", "user-1", selected(), undefined, "en");
     // Pins that the redirect target is actually built from signClaimState's
     // return value, not some other in-scope string that also happens to
     // contain "accounts.google.com" -- and that it uses the claim flow's OWN
@@ -194,11 +288,11 @@ describe("GET /api/oauth/google/claim/start", () => {
     mocks.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
     mockAuditJobsRow({ id: "job-1", place_id: "ChIJ_test", workspace_id: null });
 
-    await GET(request("?slug=abc123"));
-    expect(mocks.signClaimState).toHaveBeenLastCalledWith("job-1", "ChIJ_test", "abc123", "user-1", undefined, "zh-HK");
+    await GET(request(`?slug=abc123&destination=${selected().destination}`));
+    expect(mocks.signClaimState).toHaveBeenLastCalledWith("job-1", "ChIJ_test", "abc123", "user-1", selected(), undefined, "zh-HK");
 
-    await GET(request("?slug=abc123&locale=fr"));
-    expect(mocks.signClaimState).toHaveBeenLastCalledWith("job-1", "ChIJ_test", "abc123", "user-1", undefined, "zh-HK");
+    await GET(request(`?slug=abc123&locale=fr&destination=${selected().destination}`));
+    expect(mocks.signClaimState).toHaveBeenLastCalledWith("job-1", "ChIJ_test", "abc123", "user-1", selected(), undefined, "zh-HK");
   });
 
   it("refuses a job with no place_id on it -- there is nothing to verify against", async () => {

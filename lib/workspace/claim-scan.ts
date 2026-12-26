@@ -20,7 +20,7 @@ export interface ClaimScanInput {
   slug: string;
   sessionUser: { id: string; email: string | null } | null;
   lookupJobBySlug: (slug: string) => Promise<JobForClaim | null>;
-  findWorkspaceForUser: (userId: string) => Promise<{ id: string } | null>;
+  findWorkspaceForUser: (userId: string, workspaceId: string | null) => Promise<{ id: string } | null>;
 }
 
 /**
@@ -37,7 +37,7 @@ export async function claimScan(input: ClaimScanInput): Promise<ClaimOutcome> {
     const job = await input.lookupJobBySlug(input.slug);
     if (!job) return { kind: "not_entitled" };
 
-    const existing = await input.findWorkspaceForUser(userId);
+    const existing = await input.findWorkspaceForUser(userId, job.workspace_id);
     if (job.workspace_id && job.workspace_id === existing?.id) {
       return { kind: "claimed", workspaceId: job.workspace_id };
     }

@@ -2,7 +2,7 @@ import type { PrototypeLocale } from "@/lib/copy";
 import { localized, type FactType, type LocalizedText } from "@/lib/domain";
 import type { EvidenceReference } from "@/lib/pocket-assistant/contracts";
 import { metricLabel } from "@/lib/workspace/format";
-import { METRIC_KEYS, type MetricKey } from "@/lib/workspace/metrics";
+import { comparableSearchMetric, METRIC_KEYS, type MetricKey } from "@/lib/workspace/metrics";
 import type { ActionOverview } from "@/lib/workspace/overview";
 import type { ScanDiffRow, SnapshotRecord } from "@/lib/workspace/snapshots";
 
@@ -105,7 +105,8 @@ export function metricChange(key: MetricKey, snapshot: SnapshotRecord, base: Sna
   const after = snapshot.metrics[key];
   if (typeof after !== "number") return null;
   const before = typeof base?.metrics[key] === "number" ? (base.metrics[key] as number) : null;
-  const comparable = Boolean(diff?.comparable) && (diff?.intersection_modules ?? []).includes(diffModuleOfMetric(key));
+  const comparable = Boolean(diff?.comparable) && (diff?.intersection_modules ?? []).includes(diffModuleOfMetric(key)) &&
+    Boolean(base && comparableSearchMetric(key, base.metrics, snapshot.metrics));
   if (before === null || !comparable) return { key, before, after, delta: null, factType: "Unknown" };
   return { key, before, after, delta: Number((after - before).toFixed(2)), factType: "Observed" };
 }

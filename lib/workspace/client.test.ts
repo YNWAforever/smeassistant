@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   approveVersion,
+  clearExportIntents,
   confirmInstagramHandle,
   createObjectiveAction,
   createPromotions,
@@ -175,6 +176,82 @@ describe("mutation helpers", () => {
 });
 
 describe("export idempotency key", () => {
+  const actor = { userId: "member", workspaceId: "shop", revoke: vi.fn() };
+  const target = { versionId: "v1", mode: "copy" };
+  const receipt = { deliveryId: "delivery", counted: false, receiptCounted: true,
+    usage: { period: "2026-12", approved_deliveries: 3, allowance: 3 } };
+
+  it("QA20 recovers a committed receipt immediately after a lost response without a second mutation", async () => {
+    fetchMock.mockResolvedValueOnce(reply(200, { ...target, receipt: null }))
+      .mockRejectedValueOnce(new TypeError("fixture response lost"))
+      .mockResolvedValueOnce(reply(200, { ...target, receipt }));
+    expect(await exportVersion("v1", "copy", actor)).toEqual({ ok: true, data: { ...receipt, needsGesture: true } });
+    const key = JSON.parse(fetchMock.mock.calls[1][1].body).idempotency_key;
+    expect(new Headers(lastCall().init.headers).get("x-sme-export-key")).toBe(key);
+    expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(["GET", "POST", "GET"]);
+  });
+
+  it.each(["503", "network", "malformed"])("QA20 keeps the same intent after %s and reads it back after tab storage loss", async failure => {
+    fetchMock.mockResolvedValueOnce(reply(200, { ...target, receipt: null }));
+    if (failure === "network") fetchMock.mockRejectedValueOnce(new TypeError("interrupted"));
+    else fetchMock.mockResolvedValueOnce(failure === "503" ? reply(503, {}) : new Response("{"));
+    fetchMock.mockResolvedValueOnce(reply(200, { ...target, receipt: null }));
+    expect((await exportVersion("v1", "copy", actor)).ok).toBe(false);
+    const key = JSON.parse(fetchMock.mock.calls[1][1].body).idempotency_key;
+    fetchMock.mockResolvedValueOnce(reply(200, {
+      ...target, deliveryId: receipt.deliveryId, counted: false, receiptCounted: true, usage: receipt.usage,
+    }));
+    expect(await exportVersion("v1", "copy", actor)).toMatchObject({ ok: true, data: { deliveryId: receipt.deliveryId, counted: false, receiptCounted: true } });
+    expect(JSON.parse(String(lastCall().init.body)).idempotency_key).toBe(key);
+    window.sessionStorage.clear();
+    fetchMock.mockResolvedValueOnce(reply(200, { ...target, receipt }));
+    expect(await exportVersion("v1", "copy", actor)).toEqual({ ok: true, data: { ...receipt, needsGesture: true } });
+    expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(["GET", "POST", "GET", "POST", "GET"]);
+    expect(new Headers(lastCall().init.headers).has("x-sme-export-key")).toBe(false);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(new Headers(init.headers).get("x-sme-expected-actor")).toBe(actor.userId);
+      expect(new Headers(init.headers).get("x-sme-expected-workspace")).toBe(actor.workspaceId);
+    }
+  });
+
+  it("QA20 retains an unresolved key and accepts only an explicit pending usage response", async () => {
+    fetchMock.mockResolvedValueOnce(reply(200, { ...target, receipt: null }))
+      .mockResolvedValueOnce(reply(503, {}))
+      .mockResolvedValueOnce(reply(503, {}));
+    expect((await exportVersion("v1", "copy", actor)).ok).toBe(false);
+    const key = JSON.parse(fetchMock.mock.calls[1][1].body).idempotency_key;
+    const pending = { ...target, ...receipt, usage: null, usagePending: true };
+    fetchMock.mockResolvedValueOnce(reply(200, pending));
+    expect(await exportVersion("v1", "copy", actor)).toEqual({ ok: true, data: pending });
+    expect(JSON.parse(String(lastCall().init.body)).idempotency_key).toBe(key);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    { ...target, versionId: "v2", receipt }, { ...target, mode: "export", receipt },
+    { ...target, receipt: { ...receipt, usage: null } }, { ...target },
+  ])("QA23 never posts from a stale or incomplete projection", async projection => {
+    fetchMock.mockResolvedValueOnce(reply(200, projection));
+    expect((await exportVersion("v1", "copy", actor)).ok).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(lastCall().init.method).toBe("GET");
+  });
+
+  it("QA23 isolates intent keys, clears only export storage and does not reconcile a refusal", async () => {
+    window.sessionStorage.setItem("unrelated", "saved");
+    const key = idempotencyKeyFor("v9", "copy", actor);
+    expect(idempotencyKeyFor("v9", "copy", { ...actor, userId: "other" })).not.toBe(key);
+    expect(idempotencyKeyFor("v9", "copy", { ...actor, workspaceId: "other" })).not.toBe(key);
+    fetchMock.mockResolvedValueOnce(reply(200, { ...target, receipt: null }))
+      .mockResolvedValueOnce(reply(409, { error: "not_approved" }));
+    expect(await exportVersion("v1", "copy", actor)).toMatchObject({ ok: false, status: 409 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(lastCall().init.method).toBe("POST");
+    clearExportIntents();
+    expect(Object.keys(window.sessionStorage)).toEqual(["unrelated"]);
+    expect(idempotencyKeyFor("v9", "copy", actor)).not.toBe(key);
+  });
+
   it.each([
     ["truncated JSON", "{"],
     ["empty body", ""],
@@ -297,10 +374,20 @@ describe("phase 6 helpers", () => {
     expect(lastCall().init.method).toBe("PUT");
     expect(JSON.parse(String(lastCall().init.body))).toEqual(brand);
 
-    fetchMock.mockResolvedValue(reply(200, { ok: true, handle: "kammanhouse" }));
-    expect(await confirmInstagramHandle("ws", "@KamManHouse")).toEqual({ ok: true, data: { ok: true, handle: "kammanhouse" } });
+    const input = { locationId: "branch", expectedRevision: 0, handle: "@KamManHouse", locale: "zh-HK" } as const;
+    fetchMock.mockResolvedValue(reply(200, { ok: true, handle: "kammanhouse", revision: 1 }));
+    expect(await confirmInstagramHandle("ws", input)).toEqual({ ok: true, data: { ok: true, handle: "kammanhouse", revision: 1 } });
     expect(lastCall().url).toBe("/api/workspaces/ws/instagram-handle");
-    expect(JSON.parse(String(lastCall().init.body))).toEqual({ handle: "@KamManHouse" });
+    expect(JSON.parse(String(lastCall().init.body))).toEqual(input);
+  });
+
+  it("QA28 submits a deliberate clear and refuses a malformed acknowledgement", async () => {
+    const input = { locationId: "branch", expectedRevision: 1, handle: null, locale: "en" } as const;
+    fetchMock.mockResolvedValueOnce(reply(200, { ok: true, handle: null, revision: 2 }));
+    expect(await confirmInstagramHandle("ws", input)).toEqual({ ok: true, data: { ok: true, handle: null, revision: 2 } });
+    expect(JSON.parse(String(lastCall().init.body))).toEqual(input);
+    fetchMock.mockResolvedValueOnce(reply(200, { ok: true, handle: "stale" }));
+    expect(await confirmInstagramHandle("ws", input)).toMatchObject({ ok: false, error: "invalid_response" });
   });
 });
 

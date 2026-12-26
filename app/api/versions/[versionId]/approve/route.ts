@@ -12,6 +12,9 @@ import {
 } from "@/lib/workspace/notify";
 import { approveVersion, VersionError } from "@/lib/workspace/versions";
 import { checkCampaignApproval } from "@/lib/workspace/campaign-approval";
+import { replyPilotAvailable } from "@/lib/publishing/reply-pilot-transport";
+import { currentPilotReview } from "@/lib/publishing/review-pilot";
+import { approveBoundReview, boundReview, ReviewBindingError } from "@/lib/repositories/review-bindings";
 
 /**
  * POST /api/versions/[versionId]/approve { comment? } → 200 { state:'approved',
@@ -37,11 +40,18 @@ export async function POST(
       const refusal = await checkCampaignApproval({ ...auth.scope, actorId: auth.user.id });
       if (refusal) return json({ error: refusal }, refusal === "version_not_found" ? 404 : 409);
     }
-    const result = await approveVersion(auth.repository, {
-      versionId,
-      actorId: auth.user.id,
-      comment,
-    });
+    const binding = auth.scope.managedReviewReply ? await boundReview(versionId) : null;
+    if (auth.scope.managedReviewReply) {
+      if (!replyPilotAvailable() || !binding?.connection_id) return json({ error: "review_binding_changed" }, 409);
+      const current = await currentPilotReview({
+        workspaceId: auth.scope.workspaceId, connectionId: binding.connection_id,
+        placeId: binding.place_id, reviewName: binding.review_name, reviewRevision: binding.review_revision,
+      });
+      if (!current || current.replyComment) return json({ error: "review_binding_changed" }, 409);
+    }
+    const result = binding
+      ? await approveBoundReview({ versionId, actorId: auth.user.id, scope: auth.scope, binding, comment })
+      : await approveVersion(auth.repository, { versionId, actorId: auth.user.id, comment });
     // In-app notice (Phase 6 item 4), first approval only; never throws.
     if (result.kind !== "already-approved") {
       const home = await homeHrefWithRepository(
@@ -70,6 +80,7 @@ export async function POST(
       versionNo: result.versionNo,
     });
   } catch (error) {
+    if (error instanceof ReviewBindingError) return json({ error: error.code }, 409);
     if (error instanceof VersionError)
       return json(
         { error: error.code },

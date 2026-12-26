@@ -11,6 +11,7 @@ import {
 const mocks = vi.hoisted(() => ({
   authorizeWorkspaceRequest: vi.fn(),
   enforceRateLimit: vi.fn(),
+  readExportReceipt: vi.fn(),
   db: null as ReturnType<
     typeof import("@/app/api/actions/_shared/test-db").makeDb
   > | null,
@@ -30,6 +31,9 @@ vi.mock("@/lib/repositories/action-mutations", () => ({
 }));
 vi.mock("@/lib/repositories/workspace-read", () => ({
   workspaceReadRepository: () => mocks.db,
+}));
+vi.mock("@/lib/repositories/export-receipt", () => ({
+  readExportReceipt: mocks.readExportReceipt,
 }));
 vi.mock("@/lib/repositories/notifications", () => ({
   notificationRepository: () => mocks.db,
@@ -220,6 +224,7 @@ describe("POST /api/versions/[versionId]/export", () => {
     const res = await post("export", exportBody);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
+      versionId: VERSION_ID, mode: "export", receiptCounted: true,
       deliveryId: "d-1",
       counted: true,
       usage: { period: "2026-09", approved_deliveries: 1, allowance: 3 },
@@ -297,26 +302,30 @@ describe("POST /api/versions/[versionId]/export", () => {
     expect(mocks.db!.rpc).not.toHaveBeenCalled();
   });
 
-  it("reuses the delivery key after a committed export whose usage read failed", async () => {
+  it("QA20 keeps the committed receipt when usage fails and replays without incrementing", async () => {
+    usageRow = { period: "2026-09", approved_deliveries: 3, allowance: 3 };
     const usage = vi.spyOn(mocks.db!, "usage");
     usage.mockRejectedValueOnce(new Error("fixture_usage_unavailable"));
     mocks.db!.rpc.mockResolvedValueOnce({
       data: { kind: "exported", delivery_id: "d-1", version_id: VERSION_ID, counted: true },
       error: null,
     }).mockResolvedValueOnce({
-      data: { kind: "existing", delivery_id: "d-1", version_id: VERSION_ID, counted: false },
+      data: { kind: "existing", delivery_id: "d-1", version_id: VERSION_ID, counted: false, receipt_counted: true },
       error: null,
     });
 
-    const failed = await post("export", exportBody);
-    expect(failed.status).toBe(503);
-    expect(await failed.json()).toEqual({ error: "unavailable" });
+    const committed = await post("export", exportBody);
+    expect(committed.status).toBe(200);
+    expect(await committed.json()).toMatchObject({
+      deliveryId: "d-1", counted: true, usage: null, usagePending: true,
+    });
     const retry = await post("export", exportBody);
     expect(retry.status).toBe(200);
     expect(await retry.json()).toEqual({
+      versionId: VERSION_ID, mode: "export", receiptCounted: true,
       deliveryId: "d-1",
       counted: false,
-      usage: { period: "2026-09", approved_deliveries: 1, allowance: 3 },
+      usage: { period: "2026-09", approved_deliveries: 3, allowance: 3 },
     });
     expect(mocks.db!.rpc).toHaveBeenCalledTimes(2);
     for (const call of mocks.db!.rpc.mock.calls) {
@@ -327,6 +336,39 @@ describe("POST /api/versions/[versionId]/export", () => {
         p_idempotency_key: exportBody.idempotency_key,
       }]);
     }
+  });
+});
+
+describe("GET scoped export receipt", () => {
+  async function read(headers: HeadersInit = {}, mode = "copy") {
+    const { GET } = await import("./export/route");
+    return GET(new Request(`https://app.test/api/versions/${VERSION_ID}/export?mode=${mode}`, { headers }), PARAMS);
+  }
+  it("QA20 recovers only the actor's scoped receipt without workflow, usage writes or mutation quota", async () => {
+    const receipt = { deliveryId: "d1", counted: false, receiptCounted: true, usage: { period: "2026-12", approved_deliveries: 3, allowance: 3 } };
+    const usage = vi.spyOn(mocks.db!, "usage");
+    mocks.readExportReceipt.mockResolvedValueOnce(receipt).mockResolvedValueOnce(null);
+    const response = await read({ "x-sme-expected-actor": "user-1", "x-sme-expected-workspace": WORKSPACE_ID });
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ versionId: VERSION_ID, mode: "copy", receipt });
+    expect(mocks.readExportReceipt).toHaveBeenCalledWith({
+      workspaceId: WORKSPACE_ID, actionId: "act-1", locationId: LOCATION_ID, versionId: VERSION_ID,
+    }, "user-1", "copy", null);
+    expect(await (await read({}, "export")).json()).toEqual({ versionId: VERSION_ID, mode: "export", receipt: null });
+    expect(mocks.db!.rpc).not.toHaveBeenCalled();
+    expect(mocks.enforceRateLimit).not.toHaveBeenCalled();
+    expect(usage).not.toHaveBeenCalled();
+  });
+  it("QA23 refuses a changed actor, workspace, role, branch or mode before reading a receipt", async () => {
+    expect((await read({ "x-sme-expected-actor": "different" })).status).toBe(403);
+    expect((await read({ "x-sme-expected-workspace": "different" })).status).toBe(403);
+    expect((await read({}, "publish")).status).toBe(400);
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("viewer"));
+    expect((await read()).status).toBe(403);
+    mocks.authorizeWorkspaceRequest.mockImplementation(authorizeLike("manager", ["other"]));
+    expect((await read()).status).toBe(403);
+    expect(mocks.readExportReceipt).not.toHaveBeenCalled();
+    expect(mocks.db!.rpc).not.toHaveBeenCalled();
   });
 });
 

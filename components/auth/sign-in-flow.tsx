@@ -88,6 +88,10 @@ function ScopedSignInFlow({ flow, initialReason, plan }: SignInFlowProps) {
   const [now, setNow] = useState(() => Date.now());
   const heading = useRef<HTMLHeadingElement>(null);
   const previousKind = useRef(state.kind);
+  useEffect(() => {
+    if (fieldError) document.getElementById("sign-in-email")?.focus();
+    if (codeError && !verifying) document.getElementById("sign-in-code")?.focus();
+  }, [fieldError, codeError, verifying]);
   const busy = state.kind === "opening_google" || state.kind === "sending_email" || verifying;
 
   useEffect(() => {
@@ -134,6 +138,7 @@ function ScopedSignInFlow({ flow, initialReason, plan }: SignInFlowProps) {
     setFieldError("");
     setCode("");
     setCodeError("");
+    setNow(Date.now());
     setState({ kind: "sending_email" });
     const next = withMethod("email");
     router.replace(authFlowHref(next, "start"));
@@ -188,7 +193,9 @@ function ScopedSignInFlow({ flow, initialReason, plan }: SignInFlowProps) {
       completing = true;
     } catch (error) {
       // The pinned browser SDK throws normalized AuthApiError for HTTP failures.
-      if (live.current) setCodeError(verificationFailure(error));
+      if (live.current) {
+        setCodeError(verificationFailure(error));
+      }
     } finally {
       if (live.current && !completing) {
         verificationInFlight.current = false;

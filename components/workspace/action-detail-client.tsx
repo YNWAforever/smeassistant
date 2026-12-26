@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useState } from "react"
+import { lazy, Suspense, useState } from "react"
 import { AlertTriangle, Check, CloudOff } from "lucide-react"
 import { toast } from "sonner"
 
@@ -10,6 +10,7 @@ import { RoleNotice } from "@/components/states/role-notice"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { copy, homeReviewCopy } from "@/lib/copy"
+import { deliveryCopy } from "@/lib/copy-delivery"
 import { formatDateTime, withLocation } from "@/lib/workspace/format"
 import { EvidenceTab } from "@/components/workspace/action-detail/evidence-tab"
 import { OwnerSteps, editorStep } from "@/components/workspace/action-detail/owner-steps"
@@ -24,6 +25,8 @@ import { useActionEditor } from "@/components/workspace/action-detail/use-action
 import { originLabel } from "@/components/workspace/action-detail/helpers"
 import type { ActionDetailClientProps } from "@/components/workspace/action-detail/types"
 
+const ReviewPilotDraft = lazy(() => import("./action-detail/single-review-draft").then(module => ({ default: module.ReviewPilotDraft })))
+
 export type { ActionDetailClientProps, OfferCardData } from "@/components/workspace/action-detail/types"
 export { ownerInputPatch } from "@/components/workspace/action-detail/helpers"
 
@@ -33,7 +36,7 @@ export function ActionDetailClient(props: ActionDetailClientProps) {
   if (props.campaignReview) {
     if (!props.inScope || props.role === "viewer" || !props.initialVersionId ||
         !props.detail.versions.some(v => v.id === props.initialVersionId && v.action_id === props.detail.action.id)) {
-      return <p role="alert">{homeReviewCopy[props.locale].missingVersion}</p>
+      return <p role="alert">{deliveryCopy[props.locale].missingVersion}</p>
     }
     return <ActionDetailEditor key={`${props.workspaceId}:${props.detail.action.id}:${props.initialVersionId}`} {...props} />
   }
@@ -61,7 +64,7 @@ function VersionBoundActionDetail(props: ActionDetailClientProps) {
   ) : null
   return <>
     {invalid && <section className="section-card" data-testid="invalid-action-version" role="alert">
-      <h1>{text.missingVersion}</h1>
+      <h1>{deliveryCopy[props.locale].missingVersion}</h1>
       <p>{text.missingVersionHelp}</p>
       {restoreHref
         ? <Button type="button" variant="outline" onClick={() => router.replace(restoreHref)}>{text.restoreVersion}</Button>
@@ -128,6 +131,12 @@ function ActionDetailEditor(props: ActionDetailClientProps) {
 
         <TabsContent value="draft">
           <div className="draft-layout">
+            {ed.publishPanel?.singleReview?.canDraft && ed.canEdit && !ed.dirty && !props.embedded &&
+              <Suspense fallback={null}><ReviewPilotDraft actionId={action.id} locale={locale} branch={locationName} timezone={timezone}
+                onSaved={versionId => {
+                  router.replace(withLocation(`${base}/actions/${action.id}?version=${encodeURIComponent(versionId)}`, location))
+                  router.refresh()
+                }} /></Suspense>}
             <DraftEditorCard ed={ed} />
 
             <ApprovalPanel ed={ed} />
