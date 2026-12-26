@@ -1,8 +1,12 @@
 import { localized, type LocalizedText } from "@/lib/domain";
+import { exportReadyTitle } from "@/lib/copy-delivery";
+import type { Locale } from "@/lib/locale";
 import { notificationRepository } from "@/lib/repositories/notifications";
+import { completionId } from "./completion-id";
 import {
   homeHrefWithRepository,
   notifyWithRepository,
+  type NotificationRepository,
 } from "@/lib/workspace/notify";
 import { allowanceWarnAt, type Usage } from "@/lib/workspace/usage";
 
@@ -20,27 +24,42 @@ export type DeliveryNoticeKind = "export" | "copy" | "publish";
 
 const DELIVERY_TITLES: Record<DeliveryNoticeKind, LocalizedText> = {
   // QA F-14: the owner glossary (2026-10-26) says "confirmed" and "Used this month".
-  export: localized("Confirmed text downloaded", "已下載確認文字", "已下載確認文字"),
-  copy: localized("Confirmed text copied", "已複製確認文字", "已複製確認文字"),
+  export: exportReadyTitle,
+  copy: exportReadyTitle,
   publish: localized("Confirmed reply posted to Google", "確認回覆已貼上 Google", "確認回覆已發佈到 Google"),
 };
+
+function oncePerRecipient(repository: NotificationRepository, identity: string): NotificationRepository {
+  return {
+    ...repository,
+    insert: rows => repository.insert(rows.map(row => ({
+      ...row, id: completionId("delivery-notice", row.workspace_id, row.kind, identity, row.user_id),
+    })), true),
+  };
+}
 
 export async function sendDeliveryNotices(input: {
   workspaceId: string;
   actionId: string;
   kind: DeliveryNoticeKind;
-  usage: Usage;
+  usage: Usage | null;
+  versionId?: string;
+  location?: string | null;
+  locale?: Locale;
 }): Promise<void> {
   try {
     const repository = notificationRepository();
     const { usage } = input;
     const home = await homeHrefWithRepository(repository, input.workspaceId);
-    await notifyWithRepository(repository, {
+    const query = input.versionId && input.location
+      ? `?version=${encodeURIComponent(input.versionId)}&location=${encodeURIComponent(input.location)}` : "";
+    const localizedHome = home && input.locale ? `/${input.locale}${home}` : home;
+    await notifyWithRepository(input.versionId ? oncePerRecipient(repository, input.versionId) : repository, {
       workspaceId: input.workspaceId,
       kind: "delivery.exported",
       title: DELIVERY_TITLES[input.kind],
       body:
-        usage.allowance === null
+        !usage ? null : usage.allowance === null
           ? localized(
               `Used this month: ${usage.approvedDeliveries}.`,
               `本月已用 ${usage.approvedDeliveries} 次。`,
@@ -49,14 +68,14 @@ export async function sendDeliveryNotices(input: {
               `Used this month: ${usage.approvedDeliveries} of ${usage.allowance}.`,
               `本月已用 ${usage.approvedDeliveries} / ${usage.allowance} 次。`,
             ),
-      href: home ? `${home}/actions/${input.actionId}` : null,
+      href: localizedHome && (!input.versionId || query) ? `${localizedHome}/actions/${input.actionId}${query}` : null,
     });
   } catch {
     console.error("[workspace/delivery-notices] delivery notice not sent", {
       category: "delivery_notice_failed",
     });
   }
-  await sendAllowanceNotice({ workspaceId: input.workspaceId, usage: input.usage });
+  if (input.usage) await sendAllowanceNotice({ workspaceId: input.workspaceId, usage: input.usage });
 }
 
 /**
@@ -76,7 +95,7 @@ export async function sendAllowanceNotice(input: { workspaceId: string; usage: U
     // contradictory numbers in one notification. Report what is actually
     // left, which is the number the owner needs.
     const left = Math.max(0, (usage.allowance ?? 0) - usage.approvedDeliveries);
-    await notifyWithRepository(repository, {
+    await notifyWithRepository(oncePerRecipient(repository, usage.period), {
       workspaceId: input.workspaceId,
       kind: "usage.allowance_80",
       // Two arguments, as everywhere else here: 已用次數 is the term both

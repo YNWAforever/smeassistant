@@ -14,7 +14,7 @@ import { LandingPage } from "@/components/landing-page"
 import type { PublicBilling } from "@/lib/commercial/presentation"
 import { t } from "@/lib/i18n"
 
-const CLOSED: PublicBilling = { open: false, contactHref: { hk: null, tw: null } }
+const CLOSED: PublicBilling = { open: false, contactHref: { hk: null, tw: null }, contactGate: { hk: "blocked", tw: "blocked" } }
 
 function markup(locale: "en" | "zh-HK" | "zh-TW" = "en", billing: PublicBilling = CLOSED) {
   const root = document.createElement("div")
@@ -100,7 +100,7 @@ describe("LandingPage Growth plan card (P3.3)", () => {
   })
 
   it("omits the not-open label, but keeps the allowance line, when billing is open", () => {
-    const growth = markup("en", { open: true, contactHref: { hk: null, tw: null } }).querySelector("[data-plan=growth]")
+    const growth = markup("en", { open: true, contactHref: { hk: null, tw: null }, contactGate: { hk: "blocked", tw: "blocked" } }).querySelector("[data-plan=growth]")
     expect(growth?.textContent).not.toContain(t("en", "commercial.notOpen"))
     expect(growth?.textContent).toContain(t("en", "commercial.unlimitedLine"))
   })

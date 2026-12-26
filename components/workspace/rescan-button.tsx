@@ -10,6 +10,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Button } from "@/components/ui/button"
 import { useConfirmStudioDeparture } from "@/components/studio/draft-session"
 import { copy, type PrototypeLocale } from "@/lib/copy"
+import { branchInstagramCopy } from "@/lib/copy-branch-instagram"
 import { t as translate } from "@/lib/i18n"
 import { rescanLocation, type ClientResult } from "@/lib/workspace/client"
 import { canRescan } from "@/lib/workspace/rescan-eligibility"
@@ -23,8 +24,9 @@ import type { WorkspaceRole } from "@/lib/workspace/authorize-workspace"
  * moves to the scanning page for the new job. The routes enforce the same
  * rules server-side; this is display convenience, not the boundary.
  */
-export function RescanButton({ locale, workspaceId, locationId, tier, role, market, consentPolicyVersion, label }: {
+export function RescanButton({ locale, workspaceId, locationId, branchName, tier, role, market, consentPolicyVersion, label }: {
   label?: string
+  branchName?: string
   locale: PrototypeLocale
   market: Market
   workspaceId: string
@@ -54,7 +56,7 @@ export function RescanButton({ locale, workspaceId, locationId, tier, role, mark
     const result = await rescanLocation(workspaceId, locationId, { policyVersion: consentPolicyVersion, locale })
     setBusy(false)
     if (!result.ok) {
-      if (result.error === "consent_policy_stale") router.refresh()
+      if (result.error === "consent_policy_stale" || result.error === "scan_input_conflict") router.refresh()
       toast.error(rescanFailureMessage(result, locale))
       return
     }
@@ -76,7 +78,8 @@ export function RescanButton({ locale, workspaceId, locationId, tier, role, mark
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t.consentTitle}</AlertDialogTitle>
-          <AlertDialogDescription>{t.consentBody}</AlertDialogDescription>
+          {branchName && <strong className="break-words">{branchName}</strong>}
+          <AlertDialogDescription>{branchInstagramCopy[locale].consent}</AlertDialogDescription>
         </AlertDialogHeader>
         <p className="limitation-note">{t.consentVersion} {consentPolicyVersion}</p>
         <AlertDialogFooter>
@@ -98,6 +101,7 @@ export function rescanFailureMessage(result: Extract<ClientResult<unknown>, { ok
   if (result.error === "offline" || result.error === "network") return t.network
   if (result.error === "tier_required") return t.tier
   if (result.error === "consent_policy_stale") return copy[locale].funnel.scan.errors.consentStale
+  if (result.error === "scan_input_conflict") return branchInstagramCopy[locale].rescanConflict
   if (result.error === "snapshot_not_rescannable") return copy[locale].funnel.scan.errors.legacyRescan
   // A rescan refusal never created a job, so this is "nothing was started",
   // not the scanning page's own Resume path ("your scan is saved").
@@ -126,7 +130,6 @@ const COPY = {
     atCapacity: "Scanning is at capacity right now. Please try again in a few hours.",
     cancel: "Cancel",
     consentTitle: "Collect fresh public evidence for this location?",
-    consentBody: "A rescan re-reads the same public sources as the original scan — your Google Business Profile, public Instagram and website. It collects public evidence only, and nothing is published on your behalf. Confirming records your consent against the published policy version.",
     consentConfirm: "I agree, rescan now",
     consentVersion: "Policy version",
   },
@@ -145,7 +148,6 @@ const COPY = {
     atCapacity: "掃描服務暫時已滿額，請於數小時後再試。",
     cancel: "取消",
     consentTitle: "為這個地點重新收集公開證據？",
-    consentBody: "重新掃描會再次讀取與首次掃描相同的公開來源：你的 Google 商家檔案、公開 Instagram 及網站。只收集公開證據，不會代你發佈任何內容。確認即表示你就下列政策版本給予同意。",
     consentConfirm: "我同意，立即重新掃描",
     consentVersion: "政策版本",
   },
@@ -164,7 +166,6 @@ const COPY = {
     atCapacity: "掃描服務目前已達上限，請於幾個小時後再試。",
     cancel: "取消",
     consentTitle: "為這個據點重新收集公開證據？",
-    consentBody: "重新掃描會再次讀取與首次掃描相同的公開來源：你的 Google 商家檔案、公開 Instagram 與網站。只收集公開證據，不會代你發布任何內容。確認即表示你就下列政策版本給予同意。",
     consentConfirm: "我同意，立即重新掃描",
     consentVersion: "政策版本",
   },

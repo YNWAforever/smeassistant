@@ -8,11 +8,18 @@ const ok = {
   placeId: "ChIJplace",
   connectionActive: true,
   body: "Thank you for visiting.",
+  reviewName: "accounts/1/locations/2/reviews/one",
+  boundReviewName: "accounts/1/locations/2/reviews/one",
 };
 
 describe("publishEligibility", () => {
   it("is ok when every condition holds", () => {
     expect(publishEligibility(ok)).toEqual({ ok: true });
+  });
+
+  it("QA39 keeps an unbound or bundled reply export-only", () => {
+    expect(publishEligibility({ ...ok, boundReviewName: null })).toEqual({ ok: false, reason: "unbound_target" });
+    expect(publishEligibility({ ...ok, body: "1. Lunch — Thanks.\n2. Queue — Thank you." })).toEqual({ ok: false, reason: "bundle_export_only" });
   });
 
   it("flag_off first, even when every other check also fails", () => {
@@ -71,6 +78,12 @@ describe("publishEligibility", () => {
     expect(Buffer.byteLength(cjk1366, "utf8")).toBe(4098);
     expect(publishEligibility({ ...ok, body: cjk1365 })).toEqual({ ok: true });
     expect(publishEligibility({ ...ok, body: cjk1366 })).toEqual({ ok: false, reason: "too_long" });
+  });
+
+  it("QA40 enforces 4096 and 4097 even when the limit is reached with multibyte text", () => {
+    const boundary = `${"謝".repeat(1365)}!`;
+    expect(publishEligibility({ ...ok, body: boundary })).toEqual({ ok: true });
+    expect(publishEligibility({ ...ok, body: `${boundary}!` })).toEqual({ ok: false, reason: "too_long" });
   });
 
   it("whitespace-only body is empty_body", () => {

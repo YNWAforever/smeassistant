@@ -7,7 +7,8 @@ import { tierAllows } from "@/lib/commercial/contract";
 import { rescanRepository } from "@/lib/repositories/rescan";
 import { ipHashFor } from "@/lib/workspace/audit";
 import { parseScanConsent } from "@/lib/scan/consent";
-import { enqueueRescan, ensureMonthlySchedule } from "@/lib/workspace/rescan";
+import { ScanInputConflict } from "@/lib/workspace/location-instagram";
+import { enqueueRescan } from "@/lib/workspace/rescan";
 import { resolveAnalyticsSession } from "@/lib/analytics/record-event";
 
 /**
@@ -22,8 +23,6 @@ import { resolveAnalyticsSession } from "@/lib/analytics/record-event";
  * workspace's daily budget. Consent sits with body validation because it is
  * part of the request's shape, and refusing a malformed or stale one costs no
  * database read.
- * The monthly schedule is created after the job (paid only, once per
- * placeId); a refusal there is logged and never fails the rescan.
  */
 const WORKSPACE_ID_RE = /^[0-9a-f-]{36}$/i;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -82,7 +81,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ workspa
   // re-checks atomically for presses that arrive together.
   let live: string | null;
   try { live = await repo.inFlightJob(workspaceId, locationId); }
-  catch { return NextResponse.json({ error: "unavailable" }, { status: 503 }); }
+  catch (error) {
+    if (error instanceof ScanInputConflict) return NextResponse.json({ error: "scan_input_conflict" }, { status: 409 });
+    return NextResponse.json({ error: "unavailable" }, { status: 503 });
+  }
   if (live) return NextResponse.json({ jobId: live, existing: true }, { status: 200 });
 
   const decision = await enforceRateLimit({ req, scope: "rescan", identifiers: [workspaceId], failClosed: true });
@@ -100,6 +102,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ workspa
   if (!result.ok) {
     if (result.reason === "no_finished_job") return NextResponse.json({ error: "no_finished_scan" }, { status: 404 });
     if (result.reason === "snapshot_not_v2") return NextResponse.json({ error: "snapshot_not_rescannable" }, { status: 409 });
+    if (result.reason === "scan_input_conflict") return NextResponse.json({ error: result.reason }, { status: 409 });
     if (result.reason === "at_capacity") return NextResponse.json({ error: "at_capacity" }, { status: 503 });
     if (result.reason === "paused") return NextResponse.json({ error: "paused" }, { status: 503 });
     if (result.reason === "workspace_scan_budget_reached") return NextResponse.json({ error: "workspace_scan_budget_reached" }, { status: 429 });
@@ -107,15 +110,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ workspa
   }
   // A concurrent press found this location's rescan already queued.
   if (result.existing) return NextResponse.json({ jobId: result.jobId, existing: true }, { status: 200 });
-
-  try {
-    const schedule = await ensureMonthlySchedule(repo, { job: result.sourceJob, workspaceId, actorId: auth.user.id, nowIso: now.toISOString() });
-    if (!schedule.created && schedule.reason !== "exists") {
-      console.warn("[api/workspaces/rescan] monthly schedule not created", { category: "rescan_schedule_refused", reason: schedule.reason });
-    }
-  } catch {
-    console.error("[api/workspaces/rescan] monthly schedule failed", { category: "rescan_schedule_failed" });
-  }
 
   return NextResponse.json({ jobId: result.jobId }, { status: 201 });
 }

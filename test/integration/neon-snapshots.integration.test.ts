@@ -1,4 +1,6 @@
 import { measurementRepository } from '../../lib/repositories/measurements';
+import { workspaceReadRepository } from '../../lib/repositories/workspace-read';
+import { applicationRepository } from '../../lib/repositories/applications';
 import { recordMeasurements } from '../../lib/workspace/measurements';
 import { Pool } from 'pg';
 import { beforeAll, afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,7 +20,14 @@ describe.runIf(process.env.NEON_INTEGRATION === '1')('Neon snapshot persistence'
  beforeEach(async () => { await runtime.query('DELETE FROM audit_jobs; DELETE FROM workspaces'); });
  afterAll(async () => { await Promise.all([owner?.end(), runtime?.end()]); fixture?.stop(); });
  async function workspace(slug: string) { return (await runtime.query("INSERT INTO workspaces(slug,market) VALUES($1,'tw') RETURNING id", [slug])).rows[0].id as string; }
- async function job(ws: string | null) { return (await runtime.query("INSERT INTO audit_jobs(business_name,workspace_id,region,status,raw_data) VALUES('Fixture',$1,'tw','done','{\"ig\":{\"followers\":42}}') RETURNING id", [ws])).rows[0].id as string; }
+ async function job(ws: string | null) {
+  const raw = JSON.stringify({ ig: {
+   profile: { username: "fixture.tw", followers: 42, following: 10, posts_count: 1 },
+   posts: [{ id: "post-1" }], reels: [{ id: "reel-1" }], highlights: [{ id: "highlight-1", title: "Menu" }],
+  } });
+  const modules = JSON.stringify({ ig: { status: "measured", score: 70, confidence: "high", evidenceCollectedAt: null, limitationCode: null } });
+  return (await runtime.query("INSERT INTO audit_jobs(business_name,workspace_id,region,status,raw_data,module_results) VALUES('Fixture',$1,'tw','done',$2,$3) RETURNING id", [ws, raw, modules])).rows[0].id as string;
+ }
  it('builds TW metrics and repairs audit on replay without fetching a stored website', async () => {
   const ws = await workspace('one'), id = await job(ws), repo = snapshotRepository(runtime);
   await runtime.query("UPDATE audit_jobs SET website_url='https://example.test' WHERE id=$1", [id]);
@@ -93,24 +102,141 @@ describe.runIf(process.env.NEON_INTEGRATION === '1')('Neon snapshot persistence'
   expect(head.comparableTo).toBeNull();
  });
 
+ async function measurementPair(slug: string, baseCount = 1, headCount = 1) {
+  const ws = await workspace(slug), repo = snapshotRepository(runtime);
+  const loc = (await runtime.query(`INSERT INTO locations(workspace_id,slug,name,place_id)
+    VALUES($1,'branch','Fixture','listing') RETURNING id`, [ws])).rows[0].id as string;
+  const scan = async (start: string, finish: string, count: number, time: string, replied: boolean) => {
+   const raw = { gbp: { reviews_count: count, reviews: [{ time, owner_response: replied ? 'fixture' : null }] } };
+   return (await runtime.query(`INSERT INTO audit_jobs(business_name,workspace_id,location_id,place_id,region,status,
+     created_at,completed_at,scoring_version,module_results,raw_data)
+     VALUES('Fixture',$1,$2,'listing','tw','done',$3,$4,'2026-08-16','{"gbp":{"status":"measured"}}',$5)
+     RETURNING id`, [ws,loc,start,finish,raw])).rows[0].id as string;
+  };
+  const baseJob = await scan('2026-12-09T23:59:00Z','2026-12-10T00:00:00Z',baseCount,'2026-11-28T00:00:00Z',false);
+  const headJob = await scan('2026-12-20T00:00:00Z','2026-12-20T00:01:00Z',headCount,'2026-12-18T00:00:00Z',true);
+  const base = await buildSnapshot(repo,baseJob,{ persistedOnly: true, now: new Date('2026-12-10T00:00:00Z') });
+  await runtime.query(`INSERT INTO scan_diffs(base_job_id,head_job_id,comparable,intersection_modules)
+    VALUES($1,$2,true,ARRAY['gbp'])`, [baseJob,headJob]);
+  const head = await buildSnapshot(repo,headJob,{ persistedOnly: true, now: new Date('2026-12-20T00:01:00Z') });
+  return { ws,loc,repo,base,head,diff: (await repo.diff(headJob))! };
+ }
+
+ async function task(ws: string, loc: string | null, template = 'review-response', state = 'in_progress') {
+  return (await runtime.query(`INSERT INTO actions(workspace_id,location_id,template_key,title,summary,evidence,
+    priority,priority_score,priority_factors,effort_minutes,capability,dedupe_key,action_state,created_at)
+    VALUES($1,$2,$3,'{}','{}','{}','urgent',1,'[]',10,'Live',gen_random_uuid()::text,$4,'2026-11-20T00:00:00Z')
+    RETURNING id`,[ws,loc,template,state])).rows[0].id as string;
+ }
+
+ async function version(ws: string, action: string, copiedAt: string | null = null, publishedAt: string | null = null) {
+  const id = (await runtime.query(`INSERT INTO output_versions(workspace_id,action_id,version_no,body,author_type,
+    approval_state,created_at,approved_at,first_exported_at,first_published_at,delivery_state)
+    VALUES($1,$2,1,'fixture','user','approved','2026-11-21T00:00:00Z','2026-11-22T00:00:00Z',$3,$4,$5)
+    RETURNING id`,[ws,action,copiedAt,publishedAt,publishedAt ? 'published' : copiedAt ? 'exported' : 'export_ready'])).rows[0].id as string;
+  if (copiedAt) await runtime.query(`INSERT INTO deliveries(workspace_id,version_id,mode,state,counted,idempotency_key,created_at)
+    VALUES($1,$2,'copy','exported',true,gen_random_uuid()::text,$3)`,[ws,id,copiedAt]);
+  if (publishedAt) await runtime.query(`INSERT INTO deliveries(workspace_id,version_id,mode,channel,state,counted,
+    idempotency_key,target_ref,created_at,verified_at)
+    VALUES($1,$2,'publish','google_business','published',$3,gen_random_uuid()::text,gen_random_uuid()::text,$4,$4)`,
+    [ws,id,!copiedAt,publishedAt]);
+  return id;
+ }
+
+ async function assertion(ws: string, action: string, versionId: string | null, at = '2026-12-12T00:00:00Z', retracted: string | null = null) {
+  await runtime.query(`INSERT INTO action_applications(workspace_id,action_id,output_version_id,source,asserted_at,retracted_at)
+    VALUES($1,$2,$3,'owner_asserted',$4,$5)`,[ws,action,versionId,at,retracted]);
+ }
+
+ it('QA09: a Dec 1 Google post copy earns no task measurement for Dec 10–20 review age', async () => {
+  const {ws,loc,repo,base,head,diff} = await measurementPair('post-receipt');
+  const action = await task(ws,loc,'gbp-post');
+  await version(ws,action,'2026-12-01T00:00:00Z');
+  expect(await recordMeasurements(measurementRepository(runtime),{headSnapshot:head,diff})).toEqual({comparable:true,recorded:0,skipped:0});
+  expect(await workspaceReadRepository(runtime).measurements(ws,action)).toEqual([]);
+  expect((await loadSnapshotById(repo,base.id))?.metrics['gbp.days_since_last_review']).toBe(12);
+  expect((await loadSnapshotById(repo,head.id))?.metrics['gbp.days_since_last_review']).toBe(2);
+  expect((await runtime.query('SELECT mode,counted FROM deliveries WHERE workspace_id=$1',[ws])).rows).toEqual([{mode:'copy',counted:true}]);
+ });
+
+ it.each([
+  { count: 1, before: 0, delta: 100, fact: 'Observed' },
+  { count: 2, before: null, delta: null, fact: 'Unknown' },
+ ])('QA10: no application, $fact for a baseline population of $count', async ({count,before,delta,fact}) => {
+  const {ws,loc,head,diff} = await measurementPair('control',count);
+  const action = await task(ws,loc);
+  const repo = measurementRepository(runtime);
+  expect((await recordMeasurements(repo,{headSnapshot:head,diff})).recorded).toBe(1);
+  expect(await recordMeasurements(repo,{headSnapshot:head,diff})).toEqual({comparable:true,recorded:0,skipped:1});
+  const result = await runtime.query(`SELECT fact_type,attribution_basis,before_value::float,after_value::float,delta::float
+    FROM action_measurements WHERE action_id=$1`,[action]);
+  expect(result.rows).toEqual([{fact_type:fact,attribution_basis:null,before_value:before,after_value:100,delta}]);
+ });
+
+ it('QA11: verifies the exact published version despite an older copy, preserving assertions and one result on reload', async () => {
+  const {ws,loc,head,diff} = await measurementPair('publication');
+  const published = await task(ws,loc), asserted = await task(ws,loc);
+  const publishedId = await version(ws,published,'2026-12-01T00:00:00Z','2026-12-15T00:00:00Z');
+  await assertion(ws,published,publishedId);
+  await assertion(ws,asserted,await version(ws,asserted));
+  const repo = measurementRepository(runtime), read = workspaceReadRepository(runtime);
+  expect(await applicationRepository(runtime).forActions(ws,[published])).toMatchObject([
+    {workspace_id:ws,location_id:loc,action_id:published,output_version_id:publishedId},
+  ]);
+  expect((await recordMeasurements(repo,{headSnapshot:head,diff})).recorded).toBe(2);
+  for (const reload of [1,2]) {
+   expect(await read.measurements(ws,published,10,loc),`reload ${reload}`).toMatchObject([
+    {fact_type:'Attributed',attribution_basis:'verified',metric_key:'gbp.response_rate_pct'},
+   ]);
+   expect(await read.measurements(ws,asserted,10,loc)).toMatchObject([{fact_type:'Attributed',attribution_basis:'owner_asserted'}]);
+   expect(await recordMeasurements(repo,{headSnapshot:head,diff})).toEqual({comparable:true,recorded:0,skipped:2});
+  }
+  expect((await runtime.query('SELECT mode,counted FROM deliveries WHERE version_id=$1 ORDER BY mode',[publishedId])).rows)
+   .toEqual([{mode:'copy',counted:true},{mode:'publish',counted:false}]);
+ });
+
+ it.each(['2026-12-10T00:00:00Z','2026-12-20T00:00:00Z'])('QA11: neither source qualifies exactly at %s', async at => {
+  const {ws,loc,head,diff} = await measurementPair('boundaries');
+  const action = await task(ws,loc);
+  await assertion(ws,action,await version(ws,action,null,at),at);
+  await recordMeasurements(measurementRepository(runtime),{headSnapshot:head,diff});
+  expect(await workspaceReadRepository(runtime).measurements(ws,action)).toMatchObject([{fact_type:'Observed',attribution_basis:null}]);
+ });
+
+ it('QA11: rejects a withdrawn claim, cancelled publication, receipt alone and missing or foreign version and branch', async () => {
+  const {ws,loc,head,diff} = await measurementPair('isolation');
+  const otherLoc = (await runtime.query("INSERT INTO locations(workspace_id,slug,name) VALUES($1,'other','Other') RETURNING id",[ws])).rows[0].id;
+  const other = await task(ws,otherLoc), unscoped = await task(ws,null);
+  const otherVersion = await version(ws,other);
+  await assertion(ws,other,otherVersion);
+  await assertion(ws,unscoped,await version(ws,unscoped));
+  const wrong = await task(ws,loc), missing = await task(ws,loc), withdrawn = await task(ws,loc);
+  const cancelled = await task(ws,loc), receipt = await task(ws,loc);
+  await assertion(ws,wrong,otherVersion);
+  await assertion(ws,missing,null);
+  await assertion(ws,withdrawn,await version(ws,withdrawn),'2026-12-11T00:00:00Z','2026-12-13T00:00:00Z');
+  const cancelledId = await version(ws,cancelled,null,'2026-12-13T00:00:00Z');
+  await runtime.query("UPDATE deliveries SET state='cancelled' WHERE version_id=$1",[cancelledId]);
+  await version(ws,receipt,'2026-12-14T00:00:00Z');
+  expect(await applicationRepository(runtime).forActions(ws,[wrong,withdrawn])).toEqual([]);
+  expect((await recordMeasurements(measurementRepository(runtime),{headSnapshot:head,diff})).recorded).toBe(5);
+  const rows = await workspaceReadRepository(runtime).measurements(ws);
+  expect(rows.map(row => row.action_id).sort()).toEqual([wrong,missing,withdrawn,cancelled,receipt].sort());
+  for (const row of rows) expect(row).toMatchObject({fact_type:'Observed',attribution_basis:null});
+ });
+
+ it('QA11: rejects a different stored listing even on the same branch', async () => {
+  const {ws,loc,base,head,diff} = await measurementPair('different-listing');
+  const action = await task(ws,loc);
+  await assertion(ws,action,await version(ws,action));
+  await runtime.query("UPDATE audit_jobs SET place_id='different' WHERE id=$1",[base.jobId]);
+  expect(await recordMeasurements(measurementRepository(runtime),{headSnapshot:head,diff})).toEqual({comparable:false,recorded:0,skipped:0});
+  expect(await workspaceReadRepository(runtime).measurements(ws)).toEqual([]);
+ });
+
  it('records immutable measurements and repairs state only for the latest same-location snapshot', async () => {
-  const ws = await workspace('measure'), repo = snapshotRepository(runtime);
-  const baseJob = await job(ws), headJob = await job(ws);
-  await runtime.query("UPDATE audit_jobs SET created_at='2026-08-01',completed_at='2026-08-01' WHERE id=$1", [baseJob]);
-  await runtime.query("UPDATE audit_jobs SET created_at='2026-09-01',completed_at='2026-09-01',raw_data=jsonb_build_object('ig',jsonb_build_object('followers',64)) WHERE id=$1", [headJob]);
-  await buildSnapshot(repo,baseJob);
-  await runtime.query('INSERT INTO scan_diffs(base_job_id,head_job_id,comparable) VALUES($1,$2,true)', [baseJob,headJob]);
-  const head = await buildSnapshot(repo,headJob), diff = await repo.diff(headJob);
-  // Completed by the owner, so the action genuinely entered the loop --
-  // measurement_state is only written for actions someone worked on, and this
-  // case is about the repair and latest-snapshot rules rather than that gate.
-  //
-  // Completed rather than exported-before-head ON PURPOSE. The other arm of the
-  // same gate also makes the fact type `Attributed`, and this case asserts an
-  // `Observed` measurement: the metric moved and nobody claimed credit for it.
-  // Satisfying the gate with an export row is exactly what broke this test.
-  const action = (await runtime.query(`INSERT INTO actions(workspace_id,template_key,title,summary,evidence,priority,priority_score,priority_factors,effort_minutes,capability,dedupe_key,action_state)
-    VALUES($1,'ig-bio','{}','{}','{}','urgent',1,'[]',10,'Live',gen_random_uuid()::text,'completed') RETURNING id`,[ws])).rows[0].id;
+  const {ws,loc,repo,head,diff} = await measurementPair('measure',42,64);
+  const action = await task(ws,loc,'review-request','completed');
   const measurements = measurementRepository(runtime);
   const transaction = await runtime.connect();
   try {
@@ -129,7 +255,7 @@ describe.runIf(process.env.NEON_INTEGRATION === '1')('Neon snapshot persistence'
   await runtime.query("UPDATE actions SET measurement_state='not_eligible' WHERE id=$1",[action]);
   expect(await recordMeasurements(measurements,{headSnapshot:head,diff})).toEqual({comparable:true,recorded:0,skipped:1});
   expect((await runtime.query('SELECT measurement_state FROM actions WHERE id=$1',[action])).rows[0].measurement_state).toBe('measured');
-  const newerJob = await job(ws); await runtime.query("UPDATE audit_jobs SET completed_at='2026-09-05' WHERE id=$1",[newerJob]); await buildSnapshot(repo,newerJob);
+  const newerJob = await job(ws); await runtime.query("UPDATE audit_jobs SET location_id=$2,completed_at='2026-12-25' WHERE id=$1",[newerJob,loc]); await buildSnapshot(repo,newerJob);
   await runtime.query("UPDATE actions SET measurement_state='insufficient_coverage' WHERE id=$1",[action]);
   await recordMeasurements(measurements,{headSnapshot:head,diff});
   expect((await runtime.query('SELECT measurement_state FROM actions WHERE id=$1',[action])).rows[0].measurement_state).toBe('insufficient_coverage');
@@ -149,14 +275,15 @@ describe.runIf(process.env.NEON_INTEGRATION === '1')('Neon snapshot persistence'
   await expect(repo.save({... (await repo.forJob(head.jobId))!,comparable_to:wrong.id})).rejects.toThrow('snapshot_scope_mismatch');
  });
  it('denies forged and persisted cross-workspace measurement pairs and wrong diff heads', async () => {
-  const {head,diff,base}=await pair('pair-scope'), measurements=measurementRepository(runtime);
+  const {head,diff,base,loc}=await measurementPair('pair-scope'), measurements=measurementRepository(runtime);
+  expect((await measurements.base(head,diff))?.id).toBe(base.id);
   const foreign=await buildSnapshot(snapshotRepository(runtime),await job(await workspace('pair-foreign')));
   expect(await measurements.base({...head,comparableTo:foreign.id},diff)).toBeNull();
   expect(await measurements.base(head,{...diff,id:crypto.randomUUID()})).toBeNull();
   const location=(await runtime.query("INSERT INTO locations(workspace_id,slug,name) VALUES($1,'scoped','Scoped') RETURNING id",[head.workspaceId])).rows[0].id;
   await runtime.query('UPDATE scan_snapshots SET location_id=$1 WHERE id=$2',[location,base.id]);
   expect(await measurements.base(head,diff)).toBeNull();
-  await runtime.query('UPDATE scan_snapshots SET location_id=NULL WHERE id=$1',[base.id]);
+  await runtime.query('UPDATE scan_snapshots SET location_id=$2 WHERE id=$1',[base.id,loc]);
 
   expect(await recordMeasurements(measurements,{headSnapshot:head,diff:{...diff,head_job_id:foreign.jobId}})).toEqual({comparable:false,recorded:0,skipped:0});
   await runtime.query('UPDATE scan_snapshots SET workspace_id=$1 WHERE id=$2',[foreign.workspaceId,base.id]);
@@ -178,9 +305,8 @@ describe.runIf(process.env.NEON_INTEGRATION === '1')('Neon snapshot persistence'
   expect(Date.parse(rows[0].first_published_at!)).toBe(Date.parse('2026-01-01T00:00:00Z'));
  });
  it('excludes mismatched child workspace exports and measurements even with valid independent foreign keys', async () => {
-  const {ws,head,base}=await pair('child-scope'), other=await workspace('child-other'), repo=measurementRepository(runtime);
-  const action=(await runtime.query(`INSERT INTO actions(workspace_id,template_key,title,summary,evidence,priority,priority_score,priority_factors,effort_minutes,capability,dedupe_key)
-   VALUES($1,'ig-bio','{}','{}','{}','urgent',1,'[]',10,'Live',gen_random_uuid()::text) RETURNING id`,[ws])).rows[0].id;
+  const {ws,loc,head,base}=await measurementPair('child-scope'), other=await workspace('child-other'), repo=measurementRepository(runtime);
+  const action=await task(ws,loc);
   await runtime.query("INSERT INTO output_versions(workspace_id,action_id,version_no,body,author_type,first_exported_at) VALUES($1,$2,1,'fixture','agent','2026-01-01')",[other,action]);
   await runtime.query("INSERT INTO action_measurements(workspace_id,action_id,before_snapshot_id,after_snapshot_id,metric_key,fact_type) VALUES($1,$2,$3,$4,'ig.followers','Attributed')",[other,action,base.id,head.id]);
   expect(await repo.exports(head,[action])).toEqual([]);

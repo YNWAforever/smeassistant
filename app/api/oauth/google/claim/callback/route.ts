@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { parseReportSlug } from "@/lib/report-access/slug";
 import { getUser } from "@/lib/auth";
-import { claimsRepository, recordClaimAuditEvent } from "@/lib/repositories/claims";
+import { claimsRepository, insertAuditEvent } from "@/lib/repositories/claims";
+import { withTransaction } from "@/lib/db/transaction";
+import { claimDestination } from "@/lib/workspace/claim-destination";
 import { DEFAULT_LOCALE, isLocale, type Locale } from "@/lib/locale";
 import { claimViaOAuthEnabled } from "@/lib/oauth/claim-flow-flag";
 import { GBP_SCOPE_REQUIRED, exchangeCode, verifyClaimState } from "@/lib/oauth/google-connection";
@@ -10,8 +12,9 @@ import { encryptToken } from "@/lib/security/token-crypto";
 import {
   attachJobToWorkspace,
   createWorkspaceWithOwner,
-  findOwnedWorkspace,
 } from "@/lib/workspace/callback-queries";
+
+class ClaimRefusal extends Error {}
 
 /**
  * Verifies Google's own attestation of GBP ownership, then -- and only then --
@@ -52,12 +55,13 @@ function back(
   // upstream's unprefixed /owner dashboard.
   const validSlug = parseReportSlug(slug);
   let target: string;
-  if (outcome === "success" && validSlug) target = `/${locale}/owner/onboarding`;
+  const recover = validSlug && ["already_claimed", "verification_required", "storage_failed", "exchange_failed", "place_not_managed", "verification_failed", "missing_scope", "no_refresh_token"].includes(params.claim);
+  if ((outcome === "success" || recover) && validSlug) target = `/${locale}/owner/onboarding`;
   else if (validSlug) target = `/${locale}/r/${validSlug}`;
   else target = `/${locale}/owner/select-workspace`;
   const url = new URL(target, origin);
-  if (outcome === "success" && validSlug) url.searchParams.set("claim", validSlug);
-  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  if ((outcome === "success" || recover) && validSlug) url.searchParams.set("claim", validSlug);
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(recover ? "verification" : key, value);
   return NextResponse.redirect(url);
 }
 
@@ -111,80 +115,70 @@ export async function GET(req: Request) {
     let managed;
     try {
       managed = await listManagedPlaceIds(tokens.accessToken);
-    } catch (error) {
-      console.error(
-        "[oauth/google/claim/callback] Business Profile API call failed",
-        error instanceof Error ? error.message : "unknown",
-      );
+    } catch {
+      console.error("[oauth/google/claim/callback] Business Profile API call failed");
       return back(origin, locale, payload.slug, { claim: "verification_failed" });
     }
 
-    const match = managed.find((location) => location.placeId === payload.placeId);
-    if (!match) return back(origin, locale, payload.slug, { claim: "place_not_managed" });
-
-    const job = await claimsRepository.jobById(payload.jobId);
-    if (!job) return back(origin, locale, payload.slug, { claim: "not_found" });
-
-    const { data: existing, error: findError } = await findOwnedWorkspace(user.id);
-    if (findError) throw new Error("workspace lookup failed");
-
-    const workspace =
-      existing != null
-        ? { id: existing.workspaceId }
-        : await createWorkspaceWithOwner({
-            ownerUserId: user.id,
-            ownerEmail: user.email ?? "",
-            businessName: job.business_name ?? null,
-            industry: job.industry ?? null,
-            district: job.district ?? null,
-            market: job.region ?? null,
-          });
-
-    const attached = await attachJobToWorkspace(job.id, workspace.id);
-    if (!attached) return back(origin, locale, payload.slug, { claim: "already_claimed" });
-
-    const encrypted = {
-      access_token_encrypted: encryptToken(tokens.accessToken),
-      refresh_token_encrypted: encryptToken(tokens.refreshToken),
-    };
-    try {
-      await claimsRepository.replaceGoogleConnection({
-        workspaceId:workspace.id, accountRef:match.locationName,
-        accessTokenEncrypted:encrypted.access_token_encrypted, refreshTokenEncrypted:encrypted.refresh_token_encrypted,
-        scopes:tokens.scopes, expiresAt:tokens.expiresAt,
-      });
-    } catch {
-      console.error("[oauth/google/claim/callback] connection storage failed");
-      return back(origin,locale,payload.slug,{claim:"storage_failed"});
+    const matches = managed.filter(location => location.placeId === payload.placeId);
+    const match = matches[0];
+    if (!match || !/^locations\/[^/\s]+$/.test(match.locationName) ||
+        matches.some(location => location.locationName !== match.locationName)) {
+      return back(origin, locale, payload.slug, { claim: "place_not_managed" });
     }
 
-    // Best-effort. The claim itself already succeeded; a failed audit insert
-    // must not turn a successful claim into an error shown to the owner.
-    await claimsRepository.recordMerchantClaimEvent({
-      job_id:job.id,workspace_id:workspace.id,matched_location_id:match.locationName,claimed_by_user_id:user.id,
-    });
-
-    // Same posture for this app's own append-only audit log (CLAUDE.md
-    // §3.11 `workspace.claimed`; guardrail 10). workspace_claim_events above
-    // is upstream's staff-console table, audit_events is what the Activity
-    // page renders.
-    await recordClaimAuditEvent({
-      workspace_id: workspace.id,
-      actor_type: "user",
-      actor_id: user.id,
-      event: "workspace.claimed",
-      entity_type: "audit_job",
-      entity_id: job.id,
-      payload: { locale },
-    });
+    const actor = await getUser();
+    if (!actor?.verified || actor.id !== user.id) return back(origin, locale, payload.slug, { claim: "session_mismatch" });
+    const accessTokenEncrypted = encryptToken(tokens.accessToken);
+    const refreshTokenEncrypted = encryptToken(tokens.refreshToken);
+    try {
+      await withTransaction(async db => {
+        const job = await claimsRepository.jobById(payload.jobId, db);
+        if (!job) throw new ClaimRefusal("not_found");
+        if (job.workspace_id) throw new ClaimRefusal("already_claimed");
+        const target = claimDestination(job, actor.id, await claimsRepository.claimMemberships(actor.id, db));
+        if (!verifyClaimState(state) || !target || job.id !== payload.jobId || job.share_slug !== payload.slug ||
+            job.place_id !== payload.placeId ||
+            job.place_id !== match.placeId || target.selection.market !== payload.selection.market ||
+            target.selection.destination !== payload.selection.destination ||
+            (target.accountRef && target.accountRef !== match.locationName)) {
+          throw new ClaimRefusal("verification_required");
+        }
+        const workspaceId = target.workspaceId ?? (await createWorkspaceWithOwner({
+          ownerUserId: actor.id,
+          ownerEmail: actor.email ?? "",
+          businessName: job.business_name,
+          industry: job.industry,
+          district: job.district,
+          market: job.region,
+        }, db)).id;
+        if (!await attachJobToWorkspace(job.id, workspaceId, db)) throw new ClaimRefusal("already_claimed");
+        if (target.locationId) await claimsRepository.attachLocation(job.id, target.locationId, db);
+        await claimsRepository.replaceGoogleConnection({
+          workspaceId, accountRef: match.locationName, accessTokenEncrypted, refreshTokenEncrypted,
+          scopes: tokens.scopes, expiresAt: tokens.expiresAt,
+        }, db);
+        await claimsRepository.recordMerchantClaimEvent({
+          job_id: job.id, workspace_id: workspaceId, matched_location_id: match.locationName, claimed_by_user_id: actor.id,
+        }, db);
+        await insertAuditEvent({
+          workspace_id: workspaceId, location_id: target.locationId, actor_type: "user", actor_id: actor.id,
+          event: "workspace.claimed", entity_type: "audit_job", entity_id: job.id, payload: { locale },
+        }, db);
+      });
+    } catch (error) {
+      if (error instanceof ClaimRefusal) return back(origin, locale, payload.slug, { claim: error.message });
+      console.error("[oauth/google/claim/callback] claim transaction failed", { category: "claim_storage_failed" });
+      return back(origin, locale, payload.slug, { claim: "storage_failed" });
+    }
 
     // The merchant now has a workspace attached to this job. Onboarding derives
     // its own resume step from that persisted ownership, so no `claimed=1`
     // hint is passed: a parameter the owner can lose is not a place to keep
     // flow state.
     return back(origin, locale, payload.slug, {}, "success");
-  } catch (error) {
-    console.error("[oauth/google/claim/callback] failed", error);
+  } catch {
+    console.error("[oauth/google/claim/callback] failed");
     return back(origin, locale, payload.slug, { claim: "unavailable" });
   }
 }

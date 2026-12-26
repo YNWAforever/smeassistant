@@ -2,6 +2,9 @@
 // this helper from its index, and it has no `exports` map to forbid the path.
 import { computeOwnerResponseRate } from "@sme-scanner/scoring/src/response-rate";
 import type { WebsiteChecks } from "@/lib/website/checks";
+import { publicInstagram } from "@/lib/scan/instagram-limit";
+import { createHash } from "node:crypto";
+import { searchObservations } from "@/lib/report/scan-metrics/search";
 
 /**
  * Derived workspace metrics (CLAUDE.md §3.5.4), stored in
@@ -26,6 +29,14 @@ export const METRIC_KEYS = [
   "ig.avg_engagement",
   "aeo.runs_total",
   "aeo.runs_usable",
+  "aeo.v2.ai_mentions",
+  "aeo.v2.ai_answers",
+  "aeo.v2.ai_cited_answers",
+  "aeo.v2.citation_answers",
+  "aeo.v2.organic_rank",
+  "aeo.v2.organic_observations",
+  "aeo.v2.maps_rank",
+  "aeo.v2.maps_observations",
   "aeo.ai_citation_count",
   "aeo.best_organic_rank",
   "aeo.best_maps_rank",
@@ -39,7 +50,20 @@ export const METRIC_KEYS = [
 ] as const;
 
 export type MetricKey = (typeof METRIC_KEYS)[number];
-export type SnapshotMetrics = Partial<Record<MetricKey, number>>;
+export type SnapshotMetrics = Partial<Record<MetricKey, number>> & {
+  __searchV2?: Partial<Record<MetricKey, string>>;
+};
+
+export function comparableSearchMetric(key: MetricKey, base: SnapshotMetrics, head: SnapshotMetrics) {
+  if (!key.startsWith("aeo.")) return true;
+  const before = base.__searchV2?.[key];
+  return key.startsWith("aeo.v2.") && typeof before === "string" && /^[a-f0-9]{64}$/.test(before) &&
+    before === head.__searchV2?.[key];
+}
+
+export function visibleMetrics(metrics: SnapshotMetrics) {
+  return Object.fromEntries(METRIC_KEYS.filter(key => Number.isFinite(metrics[key])).map(key => [key, metrics[key]]));
+}
 
 export interface MetricFinding {
   finding_key: string;
@@ -58,6 +82,7 @@ export interface DeriveMetricsInput {
   aeoRows: MetricAeoRow[];
   websiteChecks: WebsiteChecks | null;
   now: Date;
+  identity?: { workspaceId: string; locationId: string | null; placeId: string | null; market: string | null; scoringVersion: string | null };
 }
 
 type Dict = Record<string, unknown>;
@@ -111,6 +136,36 @@ function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
+function addSearchMetrics(metrics: SnapshotMetrics, rawAeo: unknown, identity: DeriveMetricsInput["identity"]) {
+  const { inspected, usable, truncated, observations } = searchObservations(rawAeo);
+  if (!inspected) return;
+  metrics["aeo.runs_total"] = inspected;
+  metrics["aeo.runs_usable"] = usable;
+  function measure(rows: typeof observations, key: MetricKey, denominator: MetricKey, value: number | null) {
+    if (!rows.length) return;
+    metrics[denominator] = rows.length;
+    if (value === null) return;
+    metrics[key] = value;
+    if (truncated || !identity?.workspaceId || !identity.locationId || !identity.placeId ||
+        !identity.scoringVersion || !identity.market || rows.some(row => !row.scope)) return;
+    const basis = [key, identity.workspaceId, identity.locationId, identity.placeId, identity.market,
+      identity.scoringVersion, rows.map(row => row.scope).sort()];
+    const digest = createHash("sha256").update(JSON.stringify(basis)).digest("hex");
+    metrics.__searchV2 ??= {};
+    metrics.__searchV2[key] = digest;
+    metrics.__searchV2[denominator] = digest;
+  }
+  const answers = observations.filter(item => item.surface === "ai");
+  const sources = answers.filter(item => item.cited !== undefined);
+  measure(answers, "aeo.v2.ai_mentions", "aeo.v2.ai_answers", answers.filter(row => row.outcome === "present").length);
+  measure(sources, "aeo.v2.ai_cited_answers", "aeo.v2.citation_answers", sources.filter(row => row.cited).length);
+  for (const surface of ["maps", "organic"] as const) {
+    const rows = observations.filter(row => row.surface === surface);
+    const ranks = rows.flatMap(row => row.rank === undefined ? [] : [row.rank]);
+    measure(rows, `aeo.v2.${surface}_rank`, `aeo.v2.${surface}_observations`, ranks.length ? Math.min(...ranks) : null);
+  }
+}
+
 export function deriveMetrics(input: DeriveMetricsInput): SnapshotMetrics {
   const metrics: SnapshotMetrics = {};
   const raw = dict(input.rawData) ?? {};
@@ -150,7 +205,7 @@ export function deriveMetrics(input: DeriveMetricsInput): SnapshotMetrics {
 
   // Instagram
   const ig = dict(raw.ig);
-  if (ig) {
+  if (ig && publicInstagram(ig)) {
     const profile = dict(ig.profile) ?? ig;
     set(metrics, "ig.followers", evidenceNumber(input.findings, "ig.follower", "followers") ?? num(profile.followers));
     const posts = list(ig.posts);
@@ -173,47 +228,7 @@ export function deriveMetrics(input: DeriveMetricsInput): SnapshotMetrics {
 
   // Search & AI surfaces
   const aeo = dict(raw.aeo);
-  const runs = aeo ? list(aeo.serpapi_runs) : [];
-  if (runs.length > 0) {
-    set(metrics, "aeo.runs_total", runs.length);
-    // Read the PERSISTED run shape (RawData["aeo"]["serpapi_runs"]), not the
-    // scorer payload. `ai_overview_mentioned` / `ai_mode_mentioned` and a bare
-    // `error` key exist only on the payload the scan engine hands the scorer;
-    // what reaches audit_jobs.raw_data nests the flags under ai_overview /
-    // ai_mode and marks unusable runs with `available: false`. Reading the
-    // payload names here made every workspace's AI-citation count a stand-in
-    // zero and made runs_usable always equal runs_total -- wrong precisely when
-    // the evidence gap was worst. lib/report/sanitize-proof.ts reads the same
-    // rows correctly and is the reference for this shape.
-    const usable = runs.filter((r) => r.available !== false);
-    set(metrics, "aeo.runs_usable", usable.length);
-    // Absent, not zero, when nothing was usable: an unmeasurable surface must
-    // reduce coverage rather than report a confident nil (guardrail 2, and this
-    // module's own "never a stand-in zero" contract).
-    if (usable.length > 0) {
-      set(metrics, "aeo.ai_citation_count", usable.filter((r) => dict(r.ai_overview)?.brand_mentioned === true || dict(r.ai_mode)?.brand_mentioned === true).length);
-    }
-    const organicRanks = usable.map((r) => num(r.brand_organic_rank)).filter((r): r is number => r !== null && r > 0);
-    if (organicRanks.length) set(metrics, "aeo.best_organic_rank", Math.min(...organicRanks));
-    const mapsRanks = usable.map((r) => num(r.brand_maps_rank ?? r.maps_rank)).filter((r): r is number => r !== null && r > 0);
-    if (mapsRanks.length) set(metrics, "aeo.best_maps_rank", Math.min(...mapsRanks));
-    const competitorsAbove = evidenceNumber(input.findings, "aeo.competitor_gap", "competitors_above");
-    if (competitorsAbove !== null) set(metrics, "aeo.competitors_above", competitorsAbove);
-    else {
-      const counts = usable
-        .map((r) => (Array.isArray(r.competitors_mentioned) ? r.competitors_mentioned.length : null))
-        .filter((c): c is number => c !== null);
-      if (counts.length) set(metrics, "aeo.competitors_above", Math.max(...counts));
-    }
-  }
-  const presence = (surface: string): number | null => {
-    const rows = input.aeoRows.filter((r) => r.surface === surface);
-    if (!rows.length) return null;
-    return Math.round((rows.filter((r) => r.cited).length / rows.length) * 100);
-  };
-  set(metrics, "aeo.ai_overview_presence_rate", presence("ai_overview"));
-  set(metrics, "aeo.ai_mode_presence_rate", presence("ai_mode"));
-  set(metrics, "aeo.organic_presence_rate", presence("organic"));
+  addSearchMetrics(metrics, aeo, input.identity);
 
   // Website
   if (input.websiteChecks && input.websiteChecks.evaluated > 0) {

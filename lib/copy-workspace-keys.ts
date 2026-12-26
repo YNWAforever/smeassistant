@@ -41,8 +41,9 @@ export const DISPLAY_PHASE_KEYS: DisplayPhaseKey[] = [
 ];
 
 export const PUBLISH_REASON_KEYS = [
-  "already_replied", "connection_expired", "provider_forbidden", "review_not_found", "provider_rate_limited", "provider_unavailable", "not_applied",
+  "already_replied", "already_present", "connection_expired", "provider_forbidden", "review_not_found", "provider_rate_limited", "provider_unavailable", "not_applied",
   "flag_off", "not_review_response", "not_approved", "no_location_listing", "connection_missing", "too_long", "empty_body",
+  "unbound_target", "bundle_export_only", "review_binding_changed",
   "version_changed", "target_not_in_location", "location_not_managed", "already_publishing", "target_busy", "allowance_exceeded",
   "idempotency_key_conflict", "reply_changed_on_google", "delivery_not_published", "not_enabled", "unavailable", "too_soon",
   "rate_limited", "network", "forbidden", "generic",

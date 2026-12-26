@@ -44,6 +44,7 @@ export type GbpReviewTarget = {
   reviewer: string;
   starRating: 1 | 2 | 3 | 4 | 5 | null;
   createTime: string;
+  revision?: string;
   excerpt: string;
 };
 
@@ -183,6 +184,7 @@ export async function listUnrepliedReviews(
         reviewer: review.reviewer?.displayName ?? "",
         starRating: STAR_RATINGS.get(review.starRating ?? "") ?? null,
         createTime: review.createTime ?? "",
+        ...(review.updateTime && Number.isFinite(Date.parse(review.updateTime)) ? { revision: review.updateTime } : {}),
         excerpt: [...(review.comment ?? "")].slice(0, EXCERPT_CODE_POINTS).join(""),
       });
       if (targets.length >= REVIEWS_MAX_TARGETS) return targets;
@@ -199,17 +201,23 @@ export async function getReview(
   accessToken: string,
   reviewName: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ name: string; replyComment: string | null; replyUpdateTime: string | null }> {
+): Promise<{ name: string; replyComment: string | null; replyUpdateTime: string | null; revision?: string;
+  rating?: number; date?: string; excerpt?: string }> {
   const response = await send(fetchImpl, `${REVIEWS_BASE}/${reviewName}`, {
     method: "GET",
     headers: authHeaders(accessToken),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   const body = await readJson<ReviewResource>(response);
+  if (!body.name || body.name !== reviewName) throw new GbpError("provider_error");
   return {
-    name: body.name ?? reviewName,
+    name: body.name,
     replyComment: body.reviewReply?.comment ?? null,
     replyUpdateTime: body.reviewReply?.updateTime ?? null,
+    ...(body.updateTime && Number.isFinite(Date.parse(body.updateTime)) ? { revision: body.updateTime } : {}),
+    ...(STAR_RATINGS.has(body.starRating ?? "") ? { rating: STAR_RATINGS.get(body.starRating!) } : {}),
+    ...(body.createTime && Number.isFinite(Date.parse(body.createTime)) ? { date: body.createTime } : {}),
+    ...(typeof body.comment === "string" ? { excerpt: [...body.comment].slice(0, EXCERPT_CODE_POINTS).join("") } : {}),
   };
 }
 

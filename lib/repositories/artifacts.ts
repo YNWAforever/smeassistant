@@ -1,5 +1,5 @@
 import 'server-only';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { getPool } from '../db/client';
 import { withTransaction } from '../db/transaction';
@@ -7,6 +7,7 @@ import type { AgentOutput } from '../agents';
 import type { LLMUsage } from '../llm';
 import type { Json, WorkflowRepository } from './workflow';
 import { lockCampaignVersion } from './campaign-access';
+import { exportIntentKey } from './export-receipt';
 import { workflowRepository, type CreateOutputVersionInput } from './workflow';
 import { workspaceReadRepository, SNAPSHOT_COLUMNS, DIFF_COLUMNS } from './workspace-read';
 import { rowToSnapshot, type ScanSnapshotRow, type ScanDiffRow } from '../workspace/snapshots';
@@ -121,17 +122,23 @@ export function artifactRepository(client?: Executor) {
  }
  async function versionScope(versionId: string): Promise<VersionScope | null> {
   return operation(async () => {
-   const row=(await db().query<{id:string;action_id:string;workspace_id:string;location_id:string|null;campaign:boolean}>(`SELECT v.id,v.action_id,a.workspace_id,a.location_id,v.meta ? 'campaign_run_id' AS campaign FROM output_versions v
+   const row=(await db().query<{id:string;action_id:string;workspace_id:string;location_id:string|null;campaign:boolean;managed_review_reply:boolean}>(`SELECT v.id,v.action_id,a.workspace_id,a.location_id,v.meta->>'review_reply_mode'='managed_single' AS managed_review_reply,v.meta ? 'campaign_run_id' AS campaign FROM output_versions v
     JOIN actions a ON a.id=v.action_id AND a.workspace_id=v.workspace_id
     WHERE v.id=$1 AND ${ACTION_SCOPE_PREDICATE}
     AND (v.action_run_id IS NULL OR EXISTS(SELECT 1 FROM action_runs r WHERE r.id=v.action_run_id AND r.action_id=a.id AND r.workspace_id=a.workspace_id))`,[versionId])).rows[0];
-   return row ? {versionId:row.id,actionId:row.action_id,workspaceId:row.workspace_id,locationId:row.location_id,...(row.campaign && {campaign:true as const})} : null;
+   return row ? {versionId:row.id,actionId:row.action_id,workspaceId:row.workspace_id,locationId:row.location_id,
+    ...(row.campaign && {campaign:true as const}), ...(row.managed_review_reply && {managedReviewReply:true as const})} : null;
   });
  }
- async function writeVersion<T>(scope: VersionScope | null, actor: string | null, write: (repo: WorkflowRepository, tx: Executor) => Promise<T>) {
+ async function writeVersion<T>(scope: VersionScope | null, actor: string | null, write: (repo: WorkflowRepository, tx: Executor) => Promise<T>, transactional = false) {
   if (!scope) throw new Error('version_not_found');
   const executor = db();
-  if (!scope.campaign) return write(workflowRepository(executor), executor);
+  if (!scope.campaign) {
+   if (transactional && 'connect' in executor && !('release' in executor)) {
+    return withTransaction(tx => write(workflowRepository(tx), tx), executor as Pool);
+   }
+   return write(workflowRepository(executor), executor);
+  }
 
   // Pin the offer before the action, as campaign generation does. Hold the
   // current membership and originating chat through the existing atomic RPC,
@@ -371,23 +378,32 @@ export function artifactRepository(client?: Executor) {
   },
   exportOutputVersion(versionId: string, actor: string, mode: string, clientKey: string) {
    return operation(async () => {
-    // The SQL idempotency lookup is global and precedes its target lookup.
-    // Bind the untrusted retry token to the authorized target and delivery mode.
-    const key=createHash('sha256').update(JSON.stringify(['artifact-export',versionId,mode,clientKey])).digest('hex');
-    return writeVersion(await versionScope(versionId), actor, async (repo, tx) => {
+    const scope = await versionScope(versionId);
+    if (!scope) throw new Error('version_not_found');
+    return writeVersion(scope, actor, async (repo, tx) => {
+     const locked = await tx.query(
+      `SELECT id FROM output_versions WHERE workspace_id=$1 AND action_id=$2 AND id=$3 FOR UPDATE`,
+      [scope.workspaceId, scope.actionId, scope.versionId],
+     );
+     if (!locked.rows.length) throw new Error('version_not_found');
+     const key = exportIntentKey(scope.versionId, mode, clientKey);
      const receipt = await repo.exportOutputVersion(versionId, actor, mode, key);
+     if (receipt.version_id !== scope.versionId || receipt.state !== 'exported') throw new Error('version_not_found');
      // The RPC reconciles an uncertain write before checking eligibility. A
      // historical receipt alone cannot authorize another copy or download.
      if (receipt.kind === 'existing') {
-      const current = await tx.query<{ approval_state: string }>(
-       `SELECT v.approval_state, public.offer_current_for_version(v)
-        FROM output_versions v WHERE v.id=$1 FOR SHARE OF v`, [versionId],
+      const current = await tx.query<{ approval_state: string; counted: boolean }>(
+       `SELECT v.approval_state, public.offer_current_for_version(v), d.counted
+        FROM output_versions v JOIN deliveries d ON d.workspace_id=v.workspace_id AND d.version_id=v.id
+        WHERE v.id=$1 AND d.id=$2 AND d.created_by=$3 AND d.mode=$4 AND d.state='exported'`,
+       [scope.versionId, receipt.delivery_id, actor, mode],
       );
       if (!current.rows.length) throw new Error('version_not_found');
       if (current.rows[0].approval_state !== 'approved') throw new Error('not_approved');
+      return { ...receipt, receipt_counted: current.rows[0].counted };
      }
-     return receipt;
-    });
+     return { ...receipt, receipt_counted: receipt.counted };
+    }, true);
    });
   },
  };

@@ -96,10 +96,10 @@ export interface ReportProofData {
     runs: Array<{
       query: string;
       engine: string;
-      found: boolean;
+      found: boolean | null;
       confidence: string;
-      aiMentioned: boolean;
-      aiCited: boolean;
+      aiMentioned: boolean | null;
+      aiCited: boolean | null;
       organicRank: number | null;
       localPackRank: number | null;
       mapsRank: number | null;

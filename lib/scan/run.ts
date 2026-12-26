@@ -14,6 +14,7 @@ import { persistEvidenceSnapshots } from "@/lib/evidence/persist";
 import { getPool } from "@/lib/db/client";
 import { createScanExecutionStore, buildTrendDiffDeps, buildAeoSnapshotDeps } from "./execution-store";
 import { createFixtureCollector, isScanFixtureName, type ScanFixtureName } from "./fixtures";
+import { withEvidenceChecks } from "./instagram-evidence";
 import type { ScanBudgetScope } from "@/lib/budgets/scan";
 
 export {
@@ -54,10 +55,12 @@ export function resolveScanFixtureName(env: NodeJS.ProcessEnv = process.env): Sc
   return undefined;
 }
 
+const checkedLiveCollector = withEvidenceChecks(collectScanProviders);
+
 export function resolveScanCollector(env: NodeJS.ProcessEnv = process.env): ScanProviderCollector {
   return resolveScanSourceMode(env) === "fixture"
-    ? createFixtureCollector(resolveScanFixtureName(env))
-    : collectScanProviders;
+    ? withEvidenceChecks(createFixtureCollector(resolveScanFixtureName(env)))
+    : checkedLiveCollector;
 }
 
 /** processScan's outcomes, plus a claim refused on the spend budget (P3.5a) or the incident pause (P3.5d). */

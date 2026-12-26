@@ -1,6 +1,8 @@
 import { test, expect, signIn } from "../../test/e2e/fixtures";
 import { sql } from "../../test/e2e/environment";
 
+test.use({ trace: "off", screenshot: "off", video: "off" });
+
 type MailSummary = { ID: string; To: { Address: string }[] };
 
 for (const scenario of [
@@ -28,14 +30,14 @@ for (const scenario of [
       expect(fresh).toBeDefined();
     }).toPass({ timeout: 15000 });
     const mail = await (await fetch(`${environment.mail}/api/v1/message/${fresh!.ID}`)).json() as { Text: string };
-    expect(mail.Text).toMatch(/^\d{6}$/);
+    expect(/^\d{6}$/.test(mail.Text)).toBe(true);
     const code = page.getByLabel(locale === "en" ? "6-digit code" : "六位驗證碼");
     const verify = page.getByRole("button", { name: locale === "en" ? "Verify and continue" : "驗證並繼續" });
     await code.fill(mail.Text === "000000" ? "000001" : "000000");
     await verify.click();
     await expect(page.getByRole("main").getByRole("alert")).toContainText(locale === "en" ? "That code is invalid or has expired." : "驗證碼不正確或已過期。");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    await page.screenshot({ path: test.info().outputPath(`email-code-${locale}-${width}.png`), fullPage: true });
+    await expect(code).toBeFocused();
     await code.fill(mail.Text);
     await verify.click();
     await expect(page).toHaveURL(new RegExp(`/${locale}/owner/${merchant.slug}$`));

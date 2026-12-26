@@ -184,6 +184,28 @@ describe("owner home v2", () => {
     expect(html).toContain("Start with one free scan")
     expect(html).toContain("/en/scan")
   })
+
+  it("QA24 lists draft-ready and changes-requested work separately from generating and closed tasks", () => {
+    const waiting = [
+      ["draft", "draft_ready", "Version one"],
+      ["changes", "changes_requested", "Version two"],
+      ["generating", "generating", "Still writing"],
+      ["closed", "measured", "Already measured"],
+    ].map(([id, displayPhaseKey, text]) => ({
+      ...action, id, title: { en: text, "zh-HK": text, "zh-TW": text }, displayPhaseKey,
+      latestVersion: { id: `version-${id}`, versionNo: 1, approvalState: displayPhaseKey === "changes_requested" ? "changes_requested" : "draft",
+        deliveryState: "not_requested" },
+    })) as unknown as ActionOverview[]
+    const html = renderToStaticMarkup(<HomeView locale="en" workspaceSlug="shop" timezone="Asia/Hong_Kong" locations={[]}
+      brief={brief({ priority: null, openActions: waiting, openActionCount: 4, month: { resolved: null, regressed: null, awaitingApproval: 2, completed: 1, measured: 1 } })}
+      role="owner" />)
+    expect(html).toContain("Version one")
+    expect(html).toContain("Version two")
+    expect(html).not.toContain("Still writing")
+    expect(html).toContain("version=version-draft")
+    expect(html).toContain("version=version-changes")
+    expect(html).toMatch(/Waiting for you[\s\S]*?>2<\/dd>/)
+  })
 })
 
 describe("Today scan-age note (QA F-07)", () => {

@@ -13,13 +13,13 @@ it.each(["superseded", "offer_changed", "offer_expired", "approved"])(
       if (sql.includes("public.export_output_version")) return { rows: [{ value: receipt }] };
       if (sql.includes("public.offer_current_for_version")) {
         if (status.startsWith("offer_")) throw new Error(status);
-        return { rows: [{ approval_state: status }] };
+        return { rows: [{ approval_state: status, counted: true }] };
       }
       return { rows: [{ id: "task" }] };
     });
     const client = { query, release: vi.fn() };
     const result = artifactRepository(client as unknown as Pool).exportOutputVersion("v1", "owner", "copy", "same-key");
-    if (status === "approved") await expect(result).resolves.toEqual(receipt);
+    if (status === "approved") await expect(result).resolves.toEqual({ ...receipt, receipt_counted: true });
     else await expect(result).rejects.toThrow(status === "superseded" ? "not_approved" : status);
   },
 );

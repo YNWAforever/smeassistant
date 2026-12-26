@@ -227,7 +227,7 @@ export function CampaignReview({
         {review && requestId
           ? <>
             {concealed && <p className="p-4" role="status">{t.accessCheck}</p>}
-            <div hidden={concealed}>
+            <div hidden={concealed} className={styles.body}>
               <ReviewEditorBoundary key={review.initialVersionId} locale={locale}>
                 <ActionDetailPanel {...review} campaignReview reviewActions={{
                   onDirtyChange(value) { dirty.current = value },

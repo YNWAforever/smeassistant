@@ -130,8 +130,11 @@ describe("workflow registry", () => {
   it("derives TEMPLATE_METRIC from the template table", () => {
     const derived = Object.fromEntries(TEMPLATES.filter((t) => t.measurement).map((t) => [t.key, t.measurement]));
     expect(TEMPLATE_METRIC).toEqual(derived);
-    // Pinned as an open question (a Google post does not obviously move review recency), not as a fix.
-    expect(TEMPLATE_METRIC["gbp-post"]).toBe("gbp.days_since_last_review");
+    expect(TEMPLATE_METRIC["gbp-post"]).toBeUndefined();
+    expect(TEMPLATE_METRIC["menu-translation"]).toBeUndefined();
+    expect(TEMPLATE_METRIC["local-seo-brief"]).toBeUndefined();
+    expect(TEMPLATE_METRIC["ig-bio"]).toBeUndefined();
+    expect(TEMPLATE_METRIC["visibility-content"]).toBe("website.has_faq_schema");
   });
 
   it("uses every agent except validation_plan in some template", () => {

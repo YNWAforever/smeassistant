@@ -101,12 +101,17 @@ export async function loadScanComparison(
         if (!validCandidate(candidate, current, currentTime)) continue;
         sawValid = true;
         if (!await ports.authorize(candidate)) continue;
+        if (!current.place_id || candidate.place_id !== current.place_id || !current.scoring_version ||
+          candidate.scoring_version !== current.scoring_version || !current.region || candidate.region !== current.region) {
+          return { kind: 'unavailable', reason: 'not_comparable' };
+        }
         // Nothing on this side can be compared, so no earlier scan's input needs reading.
         if (!currentUsable) return { kind: 'unavailable', reason: 'insufficient_evidence' };
         const previous = await ports.readInput(candidate);
         if (!validTimestamp(previous.scannedAt) || !sameInstant(previous.scannedAt, candidate.completed_at!)) continue;
         sawAuthorized = true;
-        const result = compareScanMetrics(previous, input);
+        const sameProfile = current.ig_handle && current.ig_handle.toLowerCase() === candidate.ig_handle?.toLowerCase();
+        const result = compareScanMetrics(sameProfile ? previous : { ...previous, ig: null }, input);
         if (result.kind === 'changes') return { kind: 'available', changes: result.changes };
         if (result.kind === 'insufficient_evidence') sawInsufficient = true;
       }

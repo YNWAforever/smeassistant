@@ -6,7 +6,7 @@ import { SectionCard } from "@/components/product-ui"
 import type { PrototypeLocale } from "@/lib/copy"
 import { fill } from "@/lib/copy-ui"
 import { resultsNextCopy } from "@/lib/copy-results-next"
-import { formatDay } from "@/lib/workspace/format"
+import { formatDay, withLocation } from "@/lib/workspace/format"
 import { ageUnit, type ResultsNextStep } from "@/lib/workspace/results-next-step"
 
 /** "8 weeks ago" in the owner's language; "today" for a scan from today. */
@@ -23,9 +23,10 @@ export function scanAgeLabel(ageDays: number, locale: PrototypeLocale): string {
  * this person actually has. `rescanButton` is the existing RescanButton, built
  * by the page, which keeps its consent dialog and server-side gate.
  */
-export function ResultsNextStepCard({ locale, workspaceSlug, timezone, step, rescanButton }: {
+export function ResultsNextStepCard({ locale, workspaceSlug, locationSlug, timezone, step, rescanButton }: {
   locale: PrototypeLocale
   workspaceSlug: string
+  locationSlug: string
   timezone: string
   step: ResultsNextStep
   rescanButton?: ReactNode
@@ -59,7 +60,7 @@ export function ResultsNextStepCard({ locale, workspaceSlug, timezone, step, res
               </li>
             ))}
           </ul>
-          {fixableInConnections && <Link href={`${base}/business/integrations`}>{t.fixLink}<ArrowRight aria-hidden="true" /></Link>}
+          {fixableInConnections && <Link href={withLocation(`${base}/business/integrations`, locationSlug)}>{t.fixLink}<ArrowRight aria-hidden="true" /></Link>}
         </div>
       )}
     </SectionCard>

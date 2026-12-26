@@ -27,6 +27,7 @@ const sentinels = {
   DATABASE_URL: `postgresql://fixture:db-secret-${uuid()}@127.0.0.1:1/secret_boundary`,
   DATABASE_URL_UNPOOLED: `postgresql://fixture:direct-secret-${uuid()}@127.0.0.1:1/secret_boundary`,
   NEON_AUTH_COOKIE_SECRET: `auth-cookie-secret-${uuid()}`,
+  SME_TEST_IDENTITY_SECRET: `owned-fixture-relay-secret-${uuid()}`,
   RATE_LIMIT_SECRET: `rate-limit-secret-${uuid()}`,
   WORKSPACE_COMPLETION_SECRET: `workspace-completion-secret-${uuid()}`,
   STRIPE_SECRET_KEY: `stripe-secret-${uuid()}`,

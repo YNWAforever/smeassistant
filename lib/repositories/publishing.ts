@@ -75,6 +75,8 @@ export class PublishError extends Error {
  */
 export type PublishFailureReason =
   | "already_replied"
+  | "already_present"
+  | "review_binding_changed"
   | "connection_expired"
   | "connection_missing"
   | "provider_forbidden"
@@ -117,6 +119,7 @@ export type PublishDelivery = {
   failureReason: string | null;
   verifiedAt: string | null;
   createdAt: string;
+  managedReviewReply?: true;
 };
 
 export type GbpConnectionRow = {
@@ -384,12 +387,14 @@ export function publishingRepository(client?: Executor) {
           failure_reason: string | null;
           verified_at: Date | null;
           created_at: Date;
+          managed_review_reply: boolean | null;
         }>(
           `SELECT d.id, d.workspace_id, d.version_id, v.action_id, a.location_id, a.template_key, v.version_no, v.body,
-                  d.state, d.channel, d.payload, d.target_ref, d.counted, d.failure_reason, d.verified_at, d.created_at
+                  d.state, d.channel, d.payload, d.target_ref, d.counted, d.failure_reason, d.verified_at, d.created_at,
+                  v.meta->>'review_reply_mode'='managed_single' AS managed_review_reply
              FROM deliveries d
-             JOIN output_versions v ON v.id = d.version_id
-             JOIN actions a ON a.id = v.action_id
+             JOIN output_versions v ON v.id = d.version_id AND v.workspace_id=d.workspace_id
+             JOIN actions a ON a.id = v.action_id AND a.workspace_id=v.workspace_id
             WHERE d.id = $1 AND d.mode = 'publish'`,
           [deliveryId],
         )
@@ -412,6 +417,7 @@ export function publishingRepository(client?: Executor) {
         failureReason: row.failure_reason,
         verifiedAt: row.verified_at === null ? null : iso(row.verified_at),
         createdAt: iso(row.created_at),
+        ...(row.managed_review_reply ? { managedReviewReply: true as const } : {}),
       };
     },
 

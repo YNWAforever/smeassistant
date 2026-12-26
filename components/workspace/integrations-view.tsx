@@ -3,8 +3,9 @@ import { Camera, Globe2, History, MapPin, TriangleAlert } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { CapabilityBadge, PageIntro, ProviderBadge, SectionCard } from "@/components/product-ui"
-import { GoogleDisconnectButton, InstagramDisconnectButton, InstagramHandleForm } from "@/components/workspace/integrations-client"
+import { GoogleDisconnectButton, InstagramDisconnectButton, InstagramHandleForm, type InstagramBranch } from "@/components/workspace/integrations-client"
 import { copy, type PrototypeLocale } from "@/lib/copy"
+import { branchInstagramCopy } from "@/lib/copy-branch-instagram"
 import type { Capability } from "@/lib/domain"
 import { limitationLabel } from "@/lib/funnel/report-labels"
 import { formatDateTime } from "@/lib/workspace/format"
@@ -20,7 +21,7 @@ import { fill } from "@/lib/copy-ui"
  * the flag is on, connects a professional account (P20.1) for the future
  * explicit publishing and insight features. Nothing on this page publishes.
  */
-export function IntegrationsView({ locale, workspaceSlug, workspaceId, timezone, model, googleConfigured = true, instagramConfigured = false, instagramOutcome = null }: { locale: PrototypeLocale; workspaceSlug: string; workspaceId: string; timezone: string; model: IntegrationsModel; googleConfigured?: boolean; instagramConfigured?: boolean; instagramOutcome?: string | null }) {
+export function IntegrationsView({ locale, workspaceSlug, workspaceId, timezone, branch, model, googleConfigured = true, instagramConfigured = false, instagramOutcome = null }: { locale: PrototypeLocale; workspaceSlug: string; workspaceId: string; timezone: string; branch: InstagramBranch; model: IntegrationsModel; googleConfigured?: boolean; instagramConfigured?: boolean; instagramOutcome?: string | null }) {
   const pc = copy[locale].workspaceBusiness.integrations
   const base = `/${locale}/owner/${workspaceSlug}`
   const googleOk = model.google.status === "active"
@@ -42,7 +43,10 @@ export function IntegrationsView({ locale, workspaceSlug, workspaceId, timezone,
   const instagramConnected = instagramConnection.status === "active" && instagramConnection.accountRef !== null
   const instagramNeedsReauth = instagramConnection.status === "expired" || instagramConnection.status === "revoked" || instagramConnection.status === "error"
   const instagramAccount = instagramConnection.accountRef?.username ?? null
-  const instagramStatus = instagramConnected && instagramAccount ? fill(pc.instagramConnectedAs, { account: instagramAccount }) : model.instagram.handle ? `@${model.instagram.handle}` : pc.noHandleProvided
+  const input = branch.selected?.instagram
+  const instagramStatus = instagramConnected && instagramAccount ? fill(pc.instagramConnectedAs, { account: instagramAccount })
+    : input?.handle ? `@${input.handle}` : input?.state === "cleared" ? branchInstagramCopy[locale].cleared
+    : input?.state === "never_supplied" ? pc.noHandleProvided : null
   const instagramConnectLabel = instagramConnected || instagramNeedsReauth ? pc.instagramReconnect : pc.instagramConnectAccount
   // The callback's outcome code is content-free; only these two friendly
   // messages exist, and anything else is the generic failure. No provider text.
@@ -75,7 +79,9 @@ export function IntegrationsView({ locale, workspaceSlug, workspaceId, timezone,
       // The account connection, the public handle confirmation and the scan
       // limitation all sit on this one card because they are one integration
       // surface; each note names which of the three it is about.
-      action: <>{instagramOutcomeNote && <p className="limitation-note" role="status"><TriangleAlert /> {instagramOutcomeNote}</p>}{instagramConnected && <p className="limitation-note">{pc.instagramConnectionScope}</p>}{instagramNeedsReauth && instagramConfigured && <p className="limitation-note" role="status"><TriangleAlert /> {reauthNote}</p>}{!instagramConfigured && <p className="limitation-note" role="status"><TriangleAlert /> {pc.instagramUnavailableNote}</p>}{model.instagram.state !== "measured" && model.instagram.limitationCode && <p className="limitation-note" role="status"><TriangleAlert /> {limitationLabel(locale, model.instagram.limitationCode)}</p>}{instagramConfigured ? <Button asChild variant={instagramConnected ? "outline" : "default"}><a href={`/api/oauth/instagram/start?workspace=${encodeURIComponent(workspaceSlug)}&locale=${locale}`}>{instagramConnectLabel}</a></Button> : <Button variant="outline" disabled>{instagramConnectLabel}</Button>}{instagramConnected && <InstagramDisconnectButton locale={locale} workspaceId={workspaceId} />}<InstagramHandleForm locale={locale} workspaceId={workspaceId} handle={model.instagram.handle} /></>,
+      action: <>{instagramOutcomeNote && <p className="limitation-note" role="status"><TriangleAlert /> {instagramOutcomeNote}</p>}{instagramConnected && <p className="limitation-note">{pc.instagramConnectionScope}</p>}{instagramNeedsReauth && instagramConfigured && <p className="limitation-note" role="status"><TriangleAlert /> {reauthNote}</p>}{!instagramConfigured && <p className="limitation-note" role="status"><TriangleAlert /> {pc.instagramUnavailableNote}</p>}{model.instagram.state !== "measured" && model.instagram.limitationCode && <p className="limitation-note" role="status"><TriangleAlert /> {limitationLabel(locale, model.instagram.limitationCode)}</p>}{instagramConfigured ? <Button asChild variant={instagramConnected ? "outline" : "default"}><a href={`/api/oauth/instagram/start?workspace=${encodeURIComponent(workspaceSlug)}&locale=${locale}`}>{instagramConnectLabel}</a></Button> : <Button variant="outline" disabled>{instagramConnectLabel}</Button>}{instagramConnected && <InstagramDisconnectButton locale={locale} workspaceId={workspaceId} />}
+        <InstagramHandleForm key={`${workspaceId}:${branch.selected?.id}:${input?.revision}:${input?.state}`} locale={locale} workspaceId={workspaceId} branch={branch} />
+      </>,
       badge: <ProviderBadge state={igState} locale={locale} />,
     },
     {

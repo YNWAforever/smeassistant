@@ -72,8 +72,9 @@ describe('stored observation denominators', () => {
       ai('badrefs', { raw_refs: { ai_references: [{}] } }),
       ai('failed', { serpapi: { status: 'Error' }, raw_refs: {} }),
     ]).groups[0];
-    expect(group).toMatchObject({ numerator: 1, denominator: 3 });
-    expect(group.coverage.excluded).toMatchObject({ unknown: 1, no_answer: 2, failed: 1 });
+    expect(group).toMatchObject({ numerator: 1, denominator: 2 });
+    expect(group.coverage.excluded).toMatchObject({ unknown: 1, no_answer: 3, failed: 1 });
+    expect(group.observations[4].outcome).toBe('no_answer');
   });
 
   it('requires the explicit overview trigger for Google and supports overview answer engines', () => {

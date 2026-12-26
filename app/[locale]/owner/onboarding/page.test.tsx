@@ -13,7 +13,7 @@ const render=()=>Page({params:Promise.resolve({locale:"en"}),searchParams:Promis
 beforeEach(()=>{
  vi.resetAllMocks();mocks.user.mockResolvedValue({id:"mapped-app-id",email:"owner@example.test",verified:true});
  mocks.job.mockResolvedValue({share_slug:"abc123",business_name:"Shop",workspace_id:"workspace",input_snapshot:{instagramHandle:"@shop"}});
- mocks.membership.mockResolvedValue({role:"owner"});mocks.connection.mockResolvedValue(true);
+ mocks.membership.mockResolvedValue({role:"owner",location_scope:null});mocks.connection.mockResolvedValue(true);
  mocks.workspaces.mockResolvedValue([{id:"workspace",slug:"shop-a",business_name:"Confirmed Shop"}]);mocks.locations.mockResolvedValue([]);mocks.brand.mockResolvedValue(null);
 });
 it("uses mapped app ownership before showing connected onboarding steps",async()=>{

@@ -33,9 +33,9 @@ const rawData = {
   // non-existent fields and the pair stayed green while the metric was always 0.
   aeo: {
     serpapi_runs: [
-      { query: "café happy valley", engine: "google", ai_overview: { text: "…", brand_mentioned: true, sources: [] }, ai_mode: null, organic_results: [], brand_organic_rank: 4, competitors_mentioned: ["a", "b"] },
-      { query: "brunch happy valley", engine: "google", ai_overview: { text: "…", brand_mentioned: false, sources: [] }, ai_mode: null, organic_results: [], brand_organic_rank: null, competitors_mentioned: ["a", "b", "c"] },
-      { query: "coffee tin hau", engine: "google_ai_mode", ai_overview: null, ai_mode: { text: "…", brand_mentioned: true }, organic_results: [], brand_organic_rank: 9, competitors_mentioned: [] },
+      { query: "café happy valley", engine: "google", available: true, ai_overview: { text: "…", brand_mentioned: true, sources: [] }, ai_mode: null, organic_results: [], brand_organic_rank: 4, competitors_mentioned: ["a", "b"] },
+      { query: "brunch happy valley", engine: "google", available: true, ai_overview: { text: "…", brand_mentioned: false, sources: [] }, ai_mode: null, organic_results: [], brand_organic_rank: null, competitors_mentioned: ["a", "b", "c"] },
+      { query: "coffee tin hau", engine: "google_ai_mode", available: true, ai_overview: null, ai_mode: { text: "…", brand_mentioned: true }, organic_results: [], brand_organic_rank: 9, competitors_mentioned: [] },
     ] satisfies NonNullable<RawData["aeo"]>["serpapi_runs"],
     website: { url: "https://example.test", has_faq_schema: false, meta_description_len: 138, h1_count: 1 },
   },
@@ -71,29 +71,31 @@ describe("deriveMetrics", () => {
     expect(metrics["ig.avg_engagement"]).toBe(31);
     expect(metrics["aeo.runs_total"]).toBe(3);
     expect(metrics["aeo.runs_usable"]).toBe(3);
-    expect(metrics["aeo.ai_citation_count"]).toBe(2);
-    expect(metrics["aeo.best_organic_rank"]).toBe(4);
-    expect(metrics["aeo.best_maps_rank"]).toBeUndefined();
-    expect(metrics["aeo.competitors_above"]).toBe(3);
-    expect(metrics["aeo.ai_overview_presence_rate"]).toBe(50);
+    expect(metrics["aeo.v2.ai_mentions"]).toBe(2);
+    expect(metrics["aeo.v2.ai_answers"]).toBe(3);
+    expect(metrics["aeo.v2.ai_cited_answers"]).toBeUndefined();
+    expect(metrics["aeo.v2.organic_rank"]).toBe(4);
+    expect(metrics["aeo.v2.maps_rank"]).toBeUndefined();
+    expect(metrics["aeo.competitors_above"]).toBeUndefined();
+    expect(metrics["aeo.ai_overview_presence_rate"]).toBeUndefined();
     expect(metrics["aeo.ai_mode_presence_rate"]).toBeUndefined();
-    expect(metrics["aeo.organic_presence_rate"]).toBe(100);
+    expect(metrics["aeo.organic_presence_rate"]).toBeUndefined();
     expect(metrics["website.checks_passed"]).toBe(11);
     expect(metrics["website.checks_evaluated"]).toBe(15);
     expect(metrics["website.has_faq_schema"]).toBe(0);
     for (const key of Object.keys(metrics)) expect(METRIC_KEYS).toContain(key);
   });
 
-  it("counts AI citations from the persisted run shape, not the scorer payload", () => {
-    // The payload names the derivation used to read are never persisted, so a
-    // run carrying only those must count as zero citations rather than one.
+  it("does not treat a scorer payload without a stored answer as evidence of absence", () => {
     const payloadShaped = {
       ...rawData,
       aeo: { ...rawData.aeo, serpapi_runs: [
         { query: "a", engine: "google", ai_overview: null, ai_mode: null, organic_results: [], brand_organic_rank: null, competitors_mentioned: [], ai_overview_mentioned: true, ai_mode_mentioned: true },
       ] },
     };
-    expect(deriveMetrics({ rawData: payloadShaped, findings: [], aeoRows: [], websiteChecks: null, now })["aeo.ai_citation_count"]).toBe(0);
+    const result = deriveMetrics({ rawData: payloadShaped, findings: [], aeoRows: [], websiteChecks: null, now });
+    expect(result["aeo.v2.ai_cited_answers"]).toBeUndefined();
+    expect(result["aeo.v2.ai_answers"]).toBeUndefined();
   });
 
   it("excludes unavailable runs and reports no citation count when none is usable", () => {

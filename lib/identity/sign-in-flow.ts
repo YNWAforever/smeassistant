@@ -52,13 +52,17 @@ export function safeAuthFlowReturnPath(value: string | null): string | null {
 /** Parses only context that may safely survive an authentication redirect. */
 export function parseAuthFlow(query: URLSearchParams): AuthFlow {
   const locale = single(query, "locale");
-  const claim = single(query, "claim");
+  const returnTo = safeAuthFlowReturnPath(single(query, "returnTo"));
+  const onboarding = returnTo ? new URL(returnTo, "https://local.invalid") : null;
+  const claim = !query.has("claim") && onboarding && /^\/(?:en|zh-HK|zh-TW)\/owner\/onboarding$/.test(onboarding.pathname)
+    ? single(onboarding.searchParams, "claim")
+    : single(query, "claim");
   const method = single(query, "method");
 
   return {
     locale: isLocale(locale) ? locale : DEFAULT_LOCALE,
     claim: parseReportSlug(claim),
-    returnTo: safeAuthFlowReturnPath(single(query, "returnTo")),
+    returnTo,
     method:
       method && METHODS.has(method as AuthMethod)
         ? (method as AuthMethod)

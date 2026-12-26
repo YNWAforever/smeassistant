@@ -53,7 +53,13 @@ const assetsMock = vi.hoisted(() => ({ get: vi.fn(async () => state.asset) }));
 vi.mock("@/lib/repositories/assets", () => ({ assetRepository: () => assetsMock }));
 const mailOutboxMock = vi.hoisted(() => ({ memberSwitches: vi.fn() }));
 vi.mock("@/lib/repositories/mail-outbox", () => ({ mailOutboxRepository: () => mailOutboxMock }));
-vi.mock("@/lib/db/client", () => ({ getPool: () => ({}) }));
+const dbPool = vi.hoisted(() => ({ query: vi.fn(), connect: vi.fn() }));
+vi.mock("@/lib/db/client", () => ({ getPool: () => dbPool }));
+const comparisonContext = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/repositories/snapshots", () => ({
+  snapshotComparisonContext: comparisonContext,
+  snapshotRepository: vi.fn(),
+}));
 const mailAvailabilityMock = vi.hoisted(() => ({ mailAvailability: vi.fn() }));
 vi.mock("@/lib/mail/availability", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/mail/availability")>()), mailAvailability: mailAvailabilityMock.mailAvailability }));
 
@@ -152,6 +158,13 @@ beforeEach(() => {
   assetsMock.get.mockImplementation(async () => state.asset);
   mailOutboxMock.memberSwitches.mockResolvedValue(null);
   mailAvailabilityMock.mailAvailability.mockReturnValue({ open: true });
+  dbPool.query.mockReset();
+  comparisonContext.mockReset().mockImplementation(async (_db: unknown, input: { baseJobId?: string | null }) => ({
+    status: "done", placeId: "place-1",
+    baseJobId: input.baseJobId ?? null,
+    baseSnapshotId: input.baseJobId ? "snap-base" : null,
+    linkedBaseJobId: input.baseJobId ? "job-base" : null,
+  }));
 
   state.snapshots = [snapshotRow({})];
   state.diffs = {}; state.actions = [actionRow({}), actionRow({ id: "a2", template_key: "social-post", priority: "high", priority_score: 45, action_state: "recommended", required_inputs: [] })];
@@ -255,6 +268,31 @@ describe("getHomeBrief", () => {
     expect(comparable.month.resolved).toBe(1);
     expect(comparable.month.regressed).toBe(1);
     expect(comparable.ledger).toMatchObject({ resolved: ["gbp.rating_low"], regressed: ["gbp.owner_response_low"] });
+  });
+
+  it("QA24 uses the scoped open-list awaiting count, excluding generating, closed and foreign-location work", async () => {
+    state.actions = [
+      actionRow({ id: "draft", action_state: "recommended" }),
+      actionRow({ id: "changes", action_state: "recommended" }),
+      actionRow({ id: "generating", action_state: "recommended" }),
+      actionRow({ id: "closed", action_state: "completed" }),
+      actionRow({ id: "other", action_state: "recommended", location_id: "loc-2" }),
+      actionRow({ id: "foreign", action_state: "recommended", workspace_id: "ws-2" }),
+    ];
+    state.versions = [
+      ["draft", "draft"], ["changes", "changes_requested"], ["generating", "draft"],
+      ["closed", "draft"], ["other", "draft"], ["foreign", "draft"],
+    ].map(([action_id, approval_state]) => ({ id: `v-${action_id}`, action_id, version_no: 1, approval_state, delivery_state: "not_requested" }));
+    state.runs = [{ action_id: "generating", state: "running" }];
+    const owner = await getHomeBrief(ctx, "yik-yam");
+    const manager = await getHomeBrief({ ...ctx, membership: { ...ctx.membership, role: "manager", locationScope: ["loc-1"] } }, "all");
+    expect(owner.month.awaitingApproval).toBe(2);
+    expect(manager.month.awaitingApproval).toBe(2);
+    expect(await listActions(ctx, { location: "yik-yam", view: "awaiting_approval" })).toMatchObject({
+      counts: { awaiting_approval: 2, drafts: 2, completed: 1 },
+      actions: expect.arrayContaining([expect.objectContaining({ displayPhaseKey: "draft_ready" }), expect.objectContaining({ displayPhaseKey: "changes_requested" })]),
+    });
+    expect(repository.draftVersions).not.toHaveBeenCalled();
   });
 });
 
@@ -389,8 +427,14 @@ describe("getInsights", () => {
   });
 
   it("fills the change ledger only from a comparable diff (guardrail 3)", async () => {
-    state.snapshots = [snapshotRow({ diff_id: "d1" })];
-    state.diffs.d1 = { id: "d1", comparable: false, incomparable_reason: "NO_SHARED_MEASURED_MODULE", composite_withheld_reason: null, composite_base: null, composite_head: null, composite_delta: null, resolved_findings: ["gbp.rating_low"], regressed_findings: ["gbp.owner_response_low"], decayed_findings: [] };
+    state.snapshots = [snapshotRow({ diff_id: "d1", comparable_to: "snap-base" })];
+    state.diffs.d1 = {
+      id: "d1", base_job_id: "job-base", head_job_id: "job-1",
+      comparable: false, incomparable_reason: "NO_SHARED_MEASURED_MODULE", composite_withheld_reason: null,
+      composite_base: null, composite_head: null, composite_delta: null, intersection_modules: [],
+      resolved_findings: ["gbp.rating_low"], regressed_findings: ["gbp.owner_response_low"], decayed_findings: [],
+      lost_coverage: [], gained_coverage: [], created_at: "2026-09-01T00:01:00Z",
+    };
     const incomparable = await getInsights(ctx, "yik-yam");
     expect(incomparable.ledgerComparable).toBe(false);
     expect(incomparable.ledger).toEqual({ resolved: [], regressed: [], decayed: [] });
@@ -401,16 +445,86 @@ describe("getInsights", () => {
   });
 
   it("exposes the head diff's intersection modules only when the pair is comparable (§3.5.3)", async () => {
-    state.snapshots = [snapshotRow({ diff_id: "d1" })];
-    state.diffs.d1 = { id: "d1", comparable: false, incomparable_reason: "NO_SHARED_MEASURED_MODULE", composite_withheld_reason: null, intersection_modules: ["gbp"], composite_base: null, composite_head: null, composite_delta: null, resolved_findings: [], regressed_findings: [], decayed_findings: [] };
+    state.snapshots = [snapshotRow({ diff_id: "d1", comparable_to: "snap-base" })];
+    state.diffs.d1 = {
+      id: "d1", base_job_id: "job-base", head_job_id: "job-1", comparable: false,
+      incomparable_reason: "NO_SHARED_MEASURED_MODULE", composite_withheld_reason: null,
+      intersection_modules: ["gbp"], composite_base: null, composite_head: null, composite_delta: null,
+      resolved_findings: [], regressed_findings: [], decayed_findings: [], lost_coverage: [], gained_coverage: [],
+      created_at: "2026-09-01T00:01:00Z",
+    };
     expect((await getInsights(ctx, "yik-yam")).headIntersectionModules).toEqual([]);
     state.diffs.d1 = { ...state.diffs.d1, comparable: true, incomparable_reason: null };
     expect((await getInsights(ctx, "yik-yam")).headIntersectionModules).toEqual(["gbp"]);
   });
 
+  it.each([
+    ["first_scan", { placeId: "place-1", baseJobId: null, baseSnapshotId: null, linkedBaseJobId: null }],
+    ["no_place", { placeId: null, baseJobId: null, baseSnapshotId: null, linkedBaseJobId: null }],
+    ["pending_base", { placeId: "place-1", baseJobId: "job-base", baseSnapshotId: null, linkedBaseJobId: null }],
+    ["pending_diff", { placeId: "place-1", baseJobId: "job-base", baseSnapshotId: "snap-base", linkedBaseJobId: null }],
+  ] as const)("QA35 reports %s without writing during render", async (kind, overrides) => {
+    comparisonContext.mockResolvedValue({ status: "done", ...overrides });
+    const model = await getInsights(ctx, "yik-yam");
+    expect(model.comparisonState).toEqual({ kind, reason: null });
+    expect(dbPool.query).not.toHaveBeenCalled();
+    expect(model.trend.showScores).toBe(false);
+    expect(model.ledgerComparable).toBe(false);
+  });
+
+  it("QA35 separates incompatible version and retrieval failure from a first scan", async () => {
+    state.snapshots = [snapshotRow({ diff_id: "d1", comparable_to: null })];
+    state.diffs.d1 = {
+      id: "d1", base_job_id: "job-base", head_job_id: "job-1", comparable: false,
+      incomparable_reason: "SCORING_VERSION_MISMATCH", composite_withheld_reason: null,
+      composite_base: 66, composite_head: 62, composite_delta: null, intersection_modules: [],
+      resolved_findings: [], regressed_findings: [], decayed_findings: [], lost_coverage: [], gained_coverage: [],
+      created_at: "2026-09-01T00:01:00Z",
+    };
+    comparisonContext.mockResolvedValue({
+      status: "done", placeId: "place-1", baseJobId: "job-base",
+      baseSnapshotId: "snap-base", linkedBaseJobId: null,
+    });
+    const incompatible = await getInsights(ctx, "yik-yam");
+    expect(incompatible.comparisonState).toEqual({ kind: "incompatible", reason: "SCORING_VERSION_MISMATCH" });
+    expect(incompatible.trend.direction).toBe("unavailable");
+    expect(incompatible.ledgerComparable).toBe(false);
+
+    repository.diff.mockRejectedValue(new Error("fixture diff read failure"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const failed = await getInsights(ctx, "yik-yam");
+      expect(failed.comparisonState).toEqual({ kind: "failed", reason: "lookup_failed" });
+      expect(failed.trend.showScores).toBe(false);
+      expect(failed.ledgerComparable).toBe(false);
+    } finally {
+      log.mockRestore();
+      repository.diff.mockImplementation(async (id: string) => state.diffs[id] ?? null);
+    }
+  });
+
+  it("QA35 reports ready only for a scoped, stored, linked comparable pair", async () => {
+    state.snapshots = [snapshotRow({ diff_id: "d1", comparable_to: "snap-base" })];
+    state.diffs.d1 = {
+      id: "d1", base_job_id: "job-base", head_job_id: "job-1", comparable: true,
+      incomparable_reason: null, composite_withheld_reason: null, composite_base: 60,
+      composite_head: 62, composite_delta: 2, intersection_modules: ["gbp"],
+      resolved_findings: [], regressed_findings: [], decayed_findings: [], lost_coverage: [],
+      gained_coverage: [], created_at: "2026-09-01T00:01:00Z",
+    };
+    const model = await getInsights(ctx, "yik-yam");
+    expect(model.comparisonState).toEqual({ kind: "ready", reason: null });
+    expect(model.ledgerComparable).toBe(true);
+    expect(model.trend.showScores).toBe(true);
+    expect(model.trend.delta).toBe(2);
+    expect(comparisonContext).toHaveBeenCalledWith(dbPool, {
+      workspaceId: "ws-1", locationId: "loc-1", jobId: "job-1", baseJobId: "job-base",
+    });
+  });
+
   it("shows the approved/exported work itself, not only scores and checks (P2.1 item 7)", async () => {
     state.deliveries = [
-      { action_id: "a1", template_key: "review-response", title: { en: "Reply to reviews", "zh-HK": "回覆評論", "zh-TW": "回覆評論" }, version_no: 2, mode: "export", channel: null, delivered_at: "2026-09-05T00:00:00Z" },
+      { action_id: "a1", template_key: "review-response", title: { en: "Reply to reviews", "zh-HK": "回覆評論", "zh-TW": "回覆評論" }, version_id: "v1", version_no: 2, mode: "export", channel: null, delivered_at: "2026-09-05T00:00:00Z" },
     ];
     const one = await getInsights(ctx, "yik-yam");
     expect(repository.deliveries).toHaveBeenCalledWith("ws-1", "loc-1", 20);
@@ -418,7 +532,7 @@ describe("getInsights", () => {
   });
 
   it("never aggregates deliveries across locations for location=all, matching every other per-location field here", async () => {
-    state.deliveries = [{ action_id: "a1", template_key: "review-response", title: { en: "x", "zh-HK": "x", "zh-TW": "x" }, version_no: 1, mode: "copy", channel: null, delivered_at: "2026-09-05T00:00:00Z" }];
+    state.deliveries = [{ action_id: "a1", template_key: "review-response", title: { en: "x", "zh-HK": "x", "zh-TW": "x" }, version_id: "v1", version_no: 1, mode: "copy", channel: null, delivered_at: "2026-09-05T00:00:00Z" }];
     const all = await getInsights(ctx, "all");
     expect(all.deliveries).toEqual([]);
     expect(repository.deliveries).not.toHaveBeenCalled();

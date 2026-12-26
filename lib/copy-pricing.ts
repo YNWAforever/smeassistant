@@ -10,6 +10,7 @@ export type PricingPageCopy = {
   title: string
   lead: string
   recommended: string
+  contactUnavailable: string
   plans: {
     free: {
       label: string
@@ -26,6 +27,7 @@ export type PricingPageCopy = {
       meta: string
       features: string[]
       cta: string
+      contactCta: string
       cadence: string
     }
     multi: {
@@ -63,6 +65,7 @@ export const pricingPageEn: PricingPageCopy = {
   title: "Not a bundle of AI tools. One team that moves improvement forward.",
   lead: "Start with a free evidence scan, add a workspace for recurring monitoring and approvals, then scale by locations or add human-managed support.",
   recommended: "Recommended start",
+  contactUnavailable: "Online contact is unavailable for this market right now.",
   plans: {
     free: {
       label: "One free scan",
@@ -79,6 +82,7 @@ export const pricingPageEn: PricingPageCopy = {
       meta: "1 location",
       features: ["Comparable rescans, run whenever you choose", "Complete AI Visibility Team", "Versions, owner approval and proof"],
       cta: "Start Growth",
+      contactCta: "Ask about the Growth plan",
       cadence: " / {perMonth}",
     },
     multi: {
@@ -87,7 +91,7 @@ export const pricingPageEn: PricingPageCopy = {
       description: "One priority, approval and improvement rhythm across multiple business locations.",
       meta: "Includes 3 locations",
       features: ["Approved deliveries pooled across locations", "Cross-location prioritisation", "Location-scoped evidence and approvals", "Combined and per-location outcomes"],
-      cta: "Manage multiple locations",
+      cta: "Ask about multi-location plans",
     },
     managed: {
       label: "Human-managed",
@@ -116,6 +120,7 @@ export const pricingPageZhHK: PricingPageCopy = {
   title: "不是一堆 AI 工具，而是一隊替你推進改善的團隊。",
   lead: "由一次免費證據掃描開始；需要持續監察、草稿與確認時升級工作台，多地點或需要專人支援時再按業務規模擴展。",
   recommended: "推薦起點",
+  contactUnavailable: "此市場暫時未能提供網上聯絡。",
   plans: {
     free: {
       label: "一次免費掃描",
@@ -132,6 +137,7 @@ export const pricingPageZhHK: PricingPageCopy = {
       meta: "1 個地點",
       features: ["可隨時自行執行的可比較重新掃描", "完整 AI 能見度團隊", "草稿版本、店主確認及成效證明"],
       cta: "開始增長方案",
+      contactCta: "查詢增長方案",
       cadence: "／{perMonth}",
     },
     multi: {
@@ -140,7 +146,7 @@ export const pricingPageZhHK: PricingPageCopy = {
       description: "讓多個分店共用一個優先次序、確認流程及能見度改善節奏。",
       meta: "包括 3 個地點",
       features: ["跨地點共用確認後交付", "跨地點優先排序", "分店範圍證據及確認", "合併進度及各地點成效"],
-      cta: "管理多個地點",
+      cta: "查詢多地點方案",
     },
     managed: {
       label: "專人協作",
@@ -169,6 +175,7 @@ export const pricingPageZhTW: PricingPageCopy = {
   title: "不是一堆 AI 工具，而是一隊替你推進改善的團隊。",
   lead: "由一次免費證據掃描開始；需要持續監控、草稿與確認時升級工作台，多據點或需要專人支援時再按業務規模擴展。",
   recommended: "推薦起點",
+  contactUnavailable: "此市場目前無法提供線上聯絡。",
   plans: {
     free: {
       label: "一次免費掃描",
@@ -185,6 +192,7 @@ export const pricingPageZhTW: PricingPageCopy = {
       meta: "1 個據點",
       features: ["可隨時自行執行的可比較重新掃描", "完整 AI 能見度團隊", "草稿版本、店家確認及成效證明"],
       cta: "開始成長方案",
+      contactCta: "洽詢成長方案",
       cadence: "／{perMonth}",
     },
     multi: {
@@ -193,7 +201,7 @@ export const pricingPageZhTW: PricingPageCopy = {
       description: "讓多個分店共用一個優先次序、確認流程及能見度改善節奏。",
       meta: "包括 3 個據點",
       features: ["跨據點共用確認後交付", "跨據點優先排序", "分店範圍證據及確認", "合併進度及各據點成效"],
-      cta: "管理多個據點",
+      cta: "洽詢多據點方案",
     },
     managed: {
       label: "專人協作",

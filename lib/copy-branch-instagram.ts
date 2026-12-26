@@ -1,0 +1,43 @@
+import type { PrototypeLocale } from "./copy";
+
+export const branchInstagramCopy = {
+  en: {
+    branch: "Branch", choose: "Choose a branch", label: "Public Instagram handle",
+    confirm: "Confirm handle", update: "Update handle", clear: "Clear handle",
+    saving: "Saving…", saved: "Instagram handle confirmed.", cleared: "Handle cleared for this branch.",
+    note: "We only check public posts. We never post for you.",
+    comparison: "Instagram metrics from different accounts can’t be compared. Past checks stay unchanged.",
+    incomparable: "We couldn’t match the Instagram accounts across checks. Instagram changes and the overall score change are unavailable.",
+    sync: "The saved details don’t match. Confirm the right handle or clear it before checking again.",
+    stale: "These details changed. Review the latest handle before saving again.",
+    invalid: "Enter a valid Instagram handle or profile link.", failed: "The handle could not be saved.",
+    rescanConflict: "The branch details or pending check no longer match. Review this branch in Business integrations before trying again.",
+    consent: "Check this branch’s public Google Business Profile, website and current Instagram handle, if provided. Nothing is published. Confirming records your consent to the policy version below.",
+  },
+  "zh-HK": {
+    branch: "分店", choose: "揀一間分店", label: "公開 Instagram 帳號",
+    confirm: "確認帳號", update: "更新帳號", clear: "清除帳號",
+    saving: "儲存緊…", saved: "已確認 Instagram 帳號。", cleared: "已清除呢間分店嘅帳號。",
+    note: "我哋只睇公開帖文，唔會幫你發佈。",
+    comparison: "唔同 Instagram 帳號嘅數據唔可以互相比較。之前嘅檢查記錄唔會改。",
+    incomparable: "兩次檢查嘅 Instagram 帳號對唔上，所以比較唔到 Instagram 數據同總分嘅變化。",
+    sync: "儲存咗嘅資料唔一致。請先確認正確帳號或者清除帳號，再檢查。",
+    stale: "資料有更新。請睇清楚最新帳號先再儲存。",
+    invalid: "請輸入有效嘅 Instagram 帳號或者個人檔案連結。", failed: "儲存唔到帳號。",
+    rescanConflict: "分店資料同待處理嘅檢查可能唔一致。請先喺商戶連接設定核對呢間分店，再試一次。",
+    consent: "檢查呢間分店公開嘅 Google 商家檔案、網站，同埋目前提供嘅 Instagram 帳號（如有）。我哋唔會幫你發佈。確認後會記錄你同意以下版本嘅政策。",
+  },
+  "zh-TW": {
+    branch: "據點", choose: "選擇據點", label: "公開 Instagram 帳號",
+    confirm: "確認帳號", update: "更新帳號", clear: "清除帳號",
+    saving: "儲存中…", saved: "已確認 Instagram 帳號。", cleared: "已清除此據點的帳號。",
+    note: "我們只看公開貼文，不會幫你發布。",
+    comparison: "不同 Instagram 帳號的數據無法互相比較。過去的檢查記錄會保留。",
+    incomparable: "兩次檢查的 Instagram 帳號無法核對，因此無法比較 Instagram 數據和總分的變化。",
+    sync: "儲存的資料不一致。請先確認正確帳號或清除帳號，再進行檢查。",
+    stale: "資料已更新。請核對最新帳號後再儲存。",
+    invalid: "請輸入有效的 Instagram 帳號或個人檔案連結。", failed: "無法儲存帳號。",
+    rescanConflict: "據點資料或待處理的檢查不一致。請先到商家整合設定核對這個據點，再試一次。",
+    consent: "檢查這個據點公開的 Google 商家檔案、網站與目前提供的 Instagram 帳號（如有）。不會替你發布內容。確認後會記錄你同意以下版本的政策。",
+  },
+} as const satisfies Record<PrototypeLocale, Record<string, string>>;

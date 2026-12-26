@@ -14,7 +14,7 @@ function job(overrides: Partial<PublicReportJob> = {}): PublicReportJob {
   return {
     id: 'current', share_slug: 'current', business_name: 'Current', district: null, industry: null,
     status: 'done', overall_score: null, module_scores: null, module_results: null,
-    score_coverage: null, region: 'hk', scoring_version: null,
+    score_coverage: null, region: 'hk', scoring_version: 'fixture-v1', place_id: 'listing', ig_handle: 'fixture',
     workspace_id: 'workspace-1', location_id: 'location-1', completed_at: currentInput.scannedAt,
     ...overrides,
   };
@@ -41,6 +41,11 @@ function ports(candidates: PublicReportJob[], allowed = new Set(candidates.map(c
 }
 
 describe('loadScanComparison', () => {
+  it.each([{ scoring_version: null }, { scoring_version: 'old' }, { region: 'tw' }, { place_id: 'other' }])('refuses incompatible history before reading evidence: %o', async mismatch => {
+    const deps = ports([job({ ...mismatch, id: 'base', completed_at: '2026-09-07T12:00:00.000Z' })]);
+    expect(await loadScanComparison(job(), currentInput, deps, 'member')).toEqual({ kind: 'unavailable', reason: 'not_comparable' });
+    expect(deps.readInput).not.toHaveBeenCalled();
+  });
   it('skips denied evidence and selects the next authorized comparable scan', async () => {
     const denied = job({ id: 'denied', completed_at: '2026-09-07T12:00:00.000Z' });
     const accepted = job({ id: 'accepted', completed_at: '2026-09-06T12:00:00.000Z' });

@@ -25,6 +25,7 @@ export type DatabaseRows = {
   "instagram_insights": typeof schema.instagramInsights.$inferSelect;
   "leads": typeof schema.leads.$inferSelect;
   "locations": typeof schema.locations.$inferSelect;
+  "location_scan_inputs": typeof schema.locationScanInputs.$inferSelect;
   "mail_outbox": typeof schema.mailOutbox.$inferSelect;
   "mcp_auth_codes": typeof schema.mcpAuthCodes.$inferSelect;
   "mcp_clients": typeof schema.mcpClients.$inferSelect;
@@ -36,8 +37,12 @@ export type DatabaseRows = {
   "output_versions": typeof schema.outputVersions.$inferSelect;
   "preview_events": typeof schema.previewEvents.$inferSelect;
   "rate_limit_buckets": typeof schema.rateLimitBuckets.$inferSelect;
+  "reminder_occurrences": typeof schema.reminderOccurrences.$inferSelect;
+  "reminder_recipient_results": typeof schema.reminderRecipientResults.$inferSelect;
   "report_access_grants": typeof schema.reportAccessGrants.$inferSelect;
   "report_evidence": typeof schema.reportEvidence.$inferSelect;
+  "rescan_reminders": typeof schema.rescanReminders.$inferSelect;
+  "review_reply_bindings": typeof schema.reviewReplyBindings.$inferSelect;
   "scan_attempts": typeof schema.scanAttempts.$inferSelect;
   "scan_diffs": typeof schema.scanDiffs.$inferSelect;
   "scan_events": typeof schema.scanEvents.$inferSelect;
@@ -84,6 +89,7 @@ export type DatabaseInserts = {
   "instagram_insights": typeof schema.instagramInsights.$inferInsert;
   "leads": typeof schema.leads.$inferInsert;
   "locations": typeof schema.locations.$inferInsert;
+  "location_scan_inputs": typeof schema.locationScanInputs.$inferInsert;
   "mail_outbox": typeof schema.mailOutbox.$inferInsert;
   "mcp_auth_codes": typeof schema.mcpAuthCodes.$inferInsert;
   "mcp_clients": typeof schema.mcpClients.$inferInsert;
@@ -95,8 +101,12 @@ export type DatabaseInserts = {
   "output_versions": typeof schema.outputVersions.$inferInsert;
   "preview_events": typeof schema.previewEvents.$inferInsert;
   "rate_limit_buckets": typeof schema.rateLimitBuckets.$inferInsert;
+  "reminder_occurrences": typeof schema.reminderOccurrences.$inferInsert;
+  "reminder_recipient_results": typeof schema.reminderRecipientResults.$inferInsert;
   "report_access_grants": typeof schema.reportAccessGrants.$inferInsert;
   "report_evidence": typeof schema.reportEvidence.$inferInsert;
+  "rescan_reminders": typeof schema.rescanReminders.$inferInsert;
+  "review_reply_bindings": typeof schema.reviewReplyBindings.$inferInsert;
   "scan_attempts": typeof schema.scanAttempts.$inferInsert;
   "scan_diffs": typeof schema.scanDiffs.$inferInsert;
   "scan_events": typeof schema.scanEvents.$inferInsert;

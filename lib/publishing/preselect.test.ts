@@ -28,15 +28,15 @@ describe("preselectTarget", () => {
     expect(preselectTarget(list, [`${emoji}tail B`])).toBe("r/emoji");
   });
 
-  it("falls back to the newest", () => {
+  it("QA37 does not fall back to the newest", () => {
     expect(preselectTarget(targets, ["no matching text at all"]))
-      .toBe("accounts/1/locations/2/reviews/newest");
-    expect(preselectTarget(targets, [])).toBe("accounts/1/locations/2/reviews/newest");
+      .toBeNull();
+    expect(preselectTarget(targets, [])).toBeNull();
   });
 
   it("never matches on empty text", () => {
     const list = [target("r/newest", "real review"), target("r/blank", "   ")];
-    expect(preselectTarget(list, [""])).toBe("r/newest");
+    expect(preselectTarget(list, [""])).toBeNull();
   });
 
   it("null for no targets", () => {

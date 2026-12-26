@@ -10,10 +10,6 @@ import { recordApplication } from "../../lib/workspace/applications";
 import { recordMeasurements } from "../../lib/workspace/measurements";
 import { rowToSnapshot, type ScanDiffRow, type ScanSnapshotRow, type SnapshotRecord } from "../../lib/workspace/snapshots";
 
-// The template used throughout: it declares `verifyChecks: ["faq_schema"]`
-// (lib/workspace/templates.ts) and maps to metric "aeo.ai_citation_count"
-// (lib/workspace/measurements.ts TEMPLATE_METRIC), which the loop-closing
-// cases need.
 const TEMPLATE_KEY = "visibility-content";
 
 describe.runIf(process.env.NEON_INTEGRATION === "1")("website verification eligibility and attribution", () => {
@@ -121,13 +117,13 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("website verification eligi
     ws: string,
     actionId: string,
     source: "owner_asserted" | "verified",
-    opts: { assertedAt?: string; assertedBy?: string | null; retractedAt?: string | null } = {},
+    opts: { assertedAt?: string; assertedBy?: string | null; retractedAt?: string | null; versionId?: string } = {},
   ): Promise<string> {
     return (
       await runtime.query(
-        `INSERT INTO action_applications(workspace_id,action_id,source,asserted_by,asserted_at,retracted_at)
-         VALUES($1,$2,$3,$4,$5,$6) RETURNING id`,
-        [ws, actionId, source, opts.assertedBy ?? null, opts.assertedAt ?? new Date().toISOString(), opts.retractedAt ?? null],
+        `INSERT INTO action_applications(workspace_id,action_id,source,asserted_by,asserted_at,retracted_at,output_version_id)
+         VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+        [ws, actionId, source, opts.assertedBy ?? null, opts.assertedAt ?? new Date().toISOString(), opts.retractedAt ?? null, opts.versionId ?? null],
       )
     ).rows[0].id;
   }
@@ -192,25 +188,30 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("website verification eligi
     };
   }
 
-  /**
-   * A comparable base/head snapshot pair for one location, with the head job
-   * "starting" at 2026-09-01 -- the timestamp the attribution timing gate
-   * measures assertions against. `aeo.ai_citation_count` moves 0 -> 2.
-   */
   async function comparablePair(ws: string, loc: string): Promise<{ headSnapId: string; diffId: string }> {
     const baseJob = await job(ws, loc, "2026-08-01");
     const headJob = await job(ws, loc, "2026-09-01");
-    const baseSnap = await snapshot(ws, baseJob, loc, { metrics: { "aeo.ai_citation_count": 0 }, observedAt: "2026-08-01" });
+    await runtime.query("UPDATE audit_jobs SET place_id='fixture', scoring_version='2026-08-16' WHERE id IN ($1,$2)", [baseJob, headJob]);
+    const baseSnap = await snapshot(ws, baseJob, loc, { metrics: { "website.has_faq_schema": 0 }, observedAt: "2026-08-01" });
     const diffId = (
-      await runtime.query("INSERT INTO scan_diffs(base_job_id,head_job_id,comparable) VALUES($1,$2,true) RETURNING id", [baseJob, headJob])
+      await runtime.query("INSERT INTO scan_diffs(base_job_id,head_job_id,comparable,intersection_modules) VALUES($1,$2,true,ARRAY['gbp']) RETURNING id", [baseJob, headJob])
     ).rows[0].id;
     const headSnapId = await snapshot(ws, headJob, loc, {
-      metrics: { "aeo.ai_citation_count": 2 },
+      metrics: { "website.has_faq_schema": 1 },
       observedAt: "2026-09-01",
       comparableTo: baseSnap,
       diffId,
     });
+    await runtime.query(`UPDATE scan_snapshots SET scoring_version='2026-08-16',
+      module_states='{"website":{"status":"measured"},"google_business":{"status":"measured"}}' WHERE id IN ($1,$2)`,
+    [baseSnap, headSnapId]);
     return { headSnapId, diffId };
+  }
+
+  async function verifiedVersion(ws: string, act: string, assertedAt: string) {
+    const versionId = await approvedVersion(ws, act);
+    await runtime.query("UPDATE output_versions SET created_at='2026-08-02',approved_at='2026-08-03' WHERE id=$1", [versionId]);
+    await assertion(ws, act, "verified", { assertedAt, versionId });
   }
 
   // --- Engagement (owner_asserted / exported) and permanent exclusion (verified) ---
@@ -610,7 +611,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("website verification eligi
     const act = await action(ws, loc, headSnapId, { actionState: "in_progress" });
     // Verified BEFORE the head job's created_at ('2026-09-01'), so it precedes
     // the scan whose numbers it is meant to explain.
-    await assertion(ws, act, "verified", { assertedAt: "2026-08-15T00:00:00Z" });
+    await verifiedVersion(ws, act, "2026-08-15T00:00:00Z");
 
     const head = await loadSnapshotRecord(headSnapId);
     const diff = await loadDiffRecord(diffId);
@@ -620,16 +621,24 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("website verification eligi
     const measurement = (
       await runtime.query("SELECT fact_type,attribution_basis,before_value::float,after_value::float FROM action_measurements WHERE action_id=$1", [act])
     ).rows[0];
-    expect(measurement).toEqual({ fact_type: "Attributed", attribution_basis: "verified", before_value: 0, after_value: 2 });
+    expect(measurement).toEqual({ fact_type: "Attributed", attribution_basis: "verified", before_value: 0, after_value: 1 });
   });
 
-  // Negative twin of the case above. Without it, deleting the
-  // `at >= headStartedAtMs` timing gate in strongestBasis
-  // (lib/workspace/applications.ts) leaves every case in this file green --
-  // the positive case only proves a verified row propagates to `Attributed`,
-  // never that a LATE one is rejected. This is also the gate that fails open:
-  // dropping the check means any verified row counts regardless of when it
-  // was recorded relative to the scan it would be explaining.
+  it("QA11: keeps an unversioned website verification without inventing a version association", async () => {
+    const ws = await workspace();
+    const loc = await location(ws);
+    const { headSnapId, diffId } = await comparablePair(ws, loc);
+    const act = await action(ws, loc, headSnapId, { actionState: "in_progress" });
+    await approvedVersion(ws, act, { firstExportedAt: "2026-08-10T00:00:00Z" });
+    await assertion(ws, act, "verified", { assertedAt: "2026-08-15T00:00:00Z" });
+    const headSnapshot = await loadSnapshotRecord(headSnapId);
+    const diff = await loadDiffRecord(diffId);
+    await recordMeasurements(measurementRepository(runtime), { headSnapshot, diff });
+    expect(await applicationRepository(runtime).forActions(ws, [act])).toMatchObject([{ source: "verified", output_version_id: null }]);
+    expect((await runtime.query("SELECT fact_type,attribution_basis FROM action_measurements WHERE action_id=$1", [act])).rows)
+      .toEqual([{ fact_type: "Observed", attribution_basis: null }]);
+  });
+
   it("records an Observed measurement with no attribution when the verified row is dated AFTER the head job's start", async () => {
     const ws = await workspace();
     const loc = await location(ws);
@@ -638,7 +647,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("website verification eligi
     // The head job's created_at is '2026-09-01'; this assertion comes after
     // it, so it cannot explain that scan's numbers (Master Plan: no causal
     // claim from timing alone).
-    await assertion(ws, act, "verified", { assertedAt: "2026-09-15T00:00:00Z" });
+    await verifiedVersion(ws, act, "2026-09-15T00:00:00Z");
 
     const head = await loadSnapshotRecord(headSnapId);
     const diff = await loadDiffRecord(diffId);
@@ -648,6 +657,6 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("website verification eligi
     const measurement = (
       await runtime.query("SELECT fact_type,attribution_basis,before_value::float,after_value::float FROM action_measurements WHERE action_id=$1", [act])
     ).rows[0];
-    expect(measurement).toEqual({ fact_type: "Observed", attribution_basis: null, before_value: 0, after_value: 2 });
+    expect(measurement).toEqual({ fact_type: "Observed", attribution_basis: null, before_value: 0, after_value: 1 });
   });
 });

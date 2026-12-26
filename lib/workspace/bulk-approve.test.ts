@@ -56,4 +56,8 @@ describe("bulkApproveItems", () => {
     expect(bulkApproveItems([overview()], owner, [draft("a1", { guardrails: [{ code: "superlative" }] as never })])).toEqual([])
     expect(bulkApproveItems([overview()], owner, [draft("a1", { id: "newer", version_no: 3 })])).toEqual([])
   })
+
+  it("requires an exact review confirmation outside bulk approval for a managed reply", () => {
+    expect(bulkApproveItems([overview()], owner, [draft("a1", { managedReviewReply: true })])).toEqual([])
+  })
 })

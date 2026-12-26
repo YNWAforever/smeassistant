@@ -77,7 +77,7 @@ const CLOSED_STATES = ['dismissed', 'cancelled', 'expired'];
  * a never-retracted row still reports `retracted_at: null` rather than a
  * string, which the ApplicationRecord contract and every caller rely on.
  */
-const ISO_UTC = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+export const ISO_UTC = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
 /**
  * Resolves the connection the transactional methods should use. Throws
@@ -106,11 +106,15 @@ export function applicationRepository(client?: Pick<Pool, 'query'> & Partial<Pic
       // misparse there does not throw -- it silently changes which evidence
       // counts, the exact failure this table exists to prevent.
       return (await db().query<ApplicationRecord>(
-        `SELECT p.id, p.action_id, p.source,
+        `SELECT p.id, p.workspace_id, a.location_id, p.action_id, p.output_version_id, p.source,
                 ${ISO_UTC('p.asserted_at')} AS asserted_at,
                 ${ISO_UTC('p.retracted_at')} AS retracted_at
          FROM action_applications p JOIN actions a ON a.id = p.action_id AND a.workspace_id = p.workspace_id
          WHERE p.workspace_id = $1 AND p.action_id = ANY($2::uuid[]) AND p.retracted_at IS NULL
+           AND (p.output_version_id IS NULL OR EXISTS (
+             SELECT 1 FROM output_versions v
+             WHERE v.id = p.output_version_id AND v.workspace_id = p.workspace_id AND v.action_id = p.action_id
+           ))
          ORDER BY p.asserted_at DESC`,
         [workspaceId, actionIds],
       )).rows;
@@ -127,6 +131,9 @@ export function applicationRepository(client?: Pick<Pool, 'query'> & Partial<Pic
         `INSERT INTO action_applications(workspace_id, action_id, output_version_id, source, asserted_by, note, evidence)
          SELECT $1, $2, $3, $4, $5, $6, $7
          WHERE EXISTS(SELECT 1 FROM actions WHERE id = $2 AND workspace_id = $1)
+         AND ($3::uuid IS NULL OR EXISTS (
+           SELECT 1 FROM output_versions WHERE id = $3 AND workspace_id = $1 AND action_id = $2 AND approval_state = 'approved'
+         ))
          AND NOT EXISTS (
            SELECT 1 FROM action_applications
            WHERE workspace_id = $1 AND action_id = $2 AND source = $4

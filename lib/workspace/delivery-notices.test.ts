@@ -44,8 +44,8 @@ beforeEach(() => {
 
 describe("sendDeliveryNotices", () => {
   it.each([
-    ["export", "Confirmed text downloaded", "已下載確認文字"],
-    ["copy", "Confirmed text copied", "已複製確認文字"],
+    ["export", "Confirmed text ready", "已確認嘅文字準備好喇"],
+    ["copy", "Confirmed text ready", "已確認嘅文字準備好喇"],
     ["publish", "Confirmed reply posted to Google", "確認回覆已貼上 Google"],
   ] as const)("%s: one delivery notice linking the action", async (kind, en, zh) => {
     await sendDeliveryNotices({ workspaceId: WORKSPACE, actionId: ACTION, kind, usage: usage(1, 3) });
@@ -56,6 +56,17 @@ describe("sendDeliveryNotices", () => {
       body: { en: "Used this month: 1 of 3." },
       href: `/owner/kam-man-house/actions/${ACTION}`,
     });
+  });
+
+  it("QA22 binds a usage-pending notice to the exact version and branch, with a stable recipient id", async () => {
+    const intent = { workspaceId: WORKSPACE, actionId: ACTION, versionId: "v1", location: "second-shop", locale: "en" as const, kind: "copy" as const };
+    await sendDeliveryNotices({ ...intent, usage: null });
+    await sendDeliveryNotices({ ...intent, usage: usage(1, 3) });
+    expect(mocks.inserted[0]).toMatchObject({
+      id: expect.any(String), body: null, title: { en: "Confirmed text ready" },
+      href: `/en/owner/kam-man-house/actions/${ACTION}?version=v1&location=second-shop`,
+    });
+    expect(mocks.inserted[1].id).toBe(mocks.inserted[0].id);
   });
 
   it("adds the allowance notice once per period at the warning threshold", async () => {

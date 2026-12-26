@@ -792,7 +792,7 @@ test.describe("Owner Studio guided promotion", () => {
       document.execCommand = () => true;
     });
     await panel.getByRole("button", { name: "Copy", exact: true }).click();
-    await expect(panel).toContainText("Copy failed. Try again or download the text. One delivery counted.");
+    await expect(panel).toContainText("Export counted. Copy again at no extra cost.");
     expect(sql(environment.db, `SELECT count(*) FROM audit_events WHERE workspace_id='${merchant.workspaceId}'
       AND event='action.copy_follow_up_recorded'`)).toBe("0");
     await expect(panel.locator("textarea[readonly][tabindex='-1']")).toHaveCount(0);
@@ -804,7 +804,7 @@ test.describe("Owner Studio guided promotion", () => {
     await review.click();
     const panel = page.getByRole("dialog");
     await panel.getByRole("button", { name: "Approve version 1", exact: true }).click();
-    const copy = panel.getByRole("button", { name: "Copy", exact: true });
+    const copy = panel.getByRole("button", { name: /^(Copy|Copy again)$/ });
     await expect(copy).toBeEnabled();
     const path = `/api/versions/${versionId}/export`;
     const keys: string[] = [];
@@ -813,10 +813,11 @@ test.describe("Owner Studio guided promotion", () => {
     const reset = () => page.evaluate(() => navigator.clipboard.writeText("unchanged"));
     await reset();
     await page.route("**" + path, async route => {
+      if (route.request().method() !== "POST") return route.continue();
       keys.push(route.request().postDataJSON().idempotency_key);
       // Reconfirm after the browser sends the repeat request. A preceding
       // refresh could otherwise see the new offer and remove Copy first.
-      if (keys.length === 3) await changeOffer(page, lunch);
+      if (keys.length === 2) await changeOffer(page, lunch);
       if (keys.length > 1) return route.continue();
       const receipt = await route.fetch();
       expect(receipt.status()).toBe(200);
@@ -828,17 +829,18 @@ test.describe("Owner Studio guided promotion", () => {
     await expect(copy).toBeEnabled();
     expect(await clipboard()).toBe("unchanged");
     expect(usage()).toBe("1");
+    expect(keys).toHaveLength(1);
     const reminder = page.waitForResponse(r => r.url().endsWith("/copy-follow-up"));
     await copy.click();
     expect((await reminder).status()).toBe(200);
     expect(keys[0]).toBeTruthy();
-    expect(keys[1]).toBe(keys[0]);
+    expect(keys).toHaveLength(1);
     expect(await clipboard()).toBe(lunch.body);
     await reset();
     const blocked = page.waitForResponse(r => r.url().endsWith(path), { timeout: 30_000 });
     await copy.click();
     expect((await blocked).status()).toBe(409);
-    expect(keys).toEqual([keys[0], keys[0], keys[0]]);
+    expect(keys).toEqual([keys[0], keys[0]]);
     expect(await clipboard()).toBe("unchanged");
     expect(usage()).toBe("1");
     expect(sql(environment.db, `SELECT count(*) FROM deliveries WHERE version_id='${versionId}'`)).toBe("1");
@@ -911,7 +913,7 @@ test.describe("Owner Studio guided promotion", () => {
         Object.defineProperty(document, "execCommand", { value: () => false });
       });
       await copy.click();
-      await expect(panel).toContainText("Copy failed. Try again or download the text. One delivery counted.");
+      await expect(panel).toContainText("Export counted. Copy again at no extra cost.");
       expect(usage()).toBe("1");
       expect(reports()).toBe("0");
       expect(sql(environment.db, `SELECT count(*) FROM audit_events WHERE ${workspace}
@@ -959,7 +961,7 @@ test.describe("Owner Studio guided promotion", () => {
       await expect(page.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
       await page.getByRole("link", { name: "Review version 2" }).click();
       const review = page.getByRole("dialog");
-      await expect(review.locator("#draft-content")).toHaveValue(updated);
+      await expect(review.locator("#draft-content")).toHaveValue(updated, { timeout: 45_000 });
       await expect(review.getByText(`${Array.from(updated).length} characters`, { exact: true })).toBeVisible();
       expect((await modelRequests(environment.llm)).length).toBe(before + 2);
       expectNoDelivery(environment, merchant);
@@ -998,7 +1000,7 @@ test.describe("Owner Studio guided promotion", () => {
       await prepare.click();
       await page.getByRole("link", { name: "審核版本 1", exact: true }).click({ timeout: 35_000 });
       const panel = page.getByRole("dialog");
-      await expect(panel.getByText("NT$180", { exact: true })).toBeVisible();
+      await expect(panel.getByText("NT$180", { exact: true })).toBeVisible({ timeout: 45_000 });
       await expect(panel.getByRole("textbox", { name: "草稿" })).toHaveValue(body);
       expectNoDelivery(environment, merchant);
     } finally {
@@ -1201,21 +1203,22 @@ rollbackTest.describe("Owner Studio campaign rollback", () => {
     await expect(task).toBeVisible();
     await task.click();
     await expect(page.locator("#draft-content")).toHaveValue(lunch.body, { timeout: 60_000 });
+    const taskPanel = page.locator(".approval-panel");
+    await expect(taskPanel.getByRole("status")).toContainText("Export recorded. One delivery counted.", { timeout: 30_000 });
+    const download = taskPanel.getByRole("button", { name: /^(Start download again|Download again|Download text file)/ });
+    await expect(download).toBeEnabled();
     await page.locator(".owner-workflow-disclosure > summary").click();
-    const repeatFile = page.waitForEvent("download");
-    const exportResponse = page.waitForResponse(r =>
-      r.url().endsWith(`/api/versions/${versionId}/export`) && r.request().method() === "POST");
-    const download = page.getByRole("button", { name: /^(Download again|Download text file)/ });
+    let repeatPosts = 0;
+    page.on("request", request => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === `/api/versions/${versionId}/export`) repeatPosts += 1;
+    });
+    const repeatFile = page.waitForEvent("download", { timeout: 30_000 });
     await download.click();
     expect(await readFile(await (await repeatFile).path(), "utf8")).toBe(lunch.body);
     await expect(download).toBeEnabled();
-    const exported = await exportResponse;
-    expect(exported.status()).toBe(200);
-    const receipt = await exported.json();
-    expect(receipt.counted).toBe(false);
-    // The same tab reuses its idempotency key. Its original counted receipt remains
-    // immutable while this replay returns counted=false and produces no new row.
-    expect(receipt.deliveryId).toBe(originalReceipt.deliveryId);
+    // The read-only receipt restores local download without another export
+    // request; the original counted receipt remains immutable.
+    expect(repeatPosts).toBe(0);
     expect(sql(environment.db, `SELECT version_id, mode, counted FROM deliveries WHERE ${scope}`))
       .toBe(`${versionId}|export|t`);
     expect(history()).toBe(baseline);

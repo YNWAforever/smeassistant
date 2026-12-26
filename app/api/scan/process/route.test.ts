@@ -517,7 +517,7 @@ describe("scan process route boundaries", () => {
         }), { status: 200 });
       }
       if (url.includes("get_ig_user_highlights.php")) {
-        return new Response(JSON.stringify({ highlights: [] }), { status: 200 });
+        return new Response(JSON.stringify({ highlights: [{ id: "highlight-1", title: "Menu" }] }), { status: 200 });
       }
       if (url.includes("get_ig_user_stories.php")) {
         return new Response(JSON.stringify({

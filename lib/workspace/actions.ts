@@ -186,6 +186,8 @@ export function deriveActions(input: DeriveActionsInput): DerivedAction[] {
   const now = input.now ?? new Date();
   const grouped = new Map<TemplateKey, FindingRow[]>();
   for (const finding of input.findings) {
+    if ((finding.module === "ig" || finding.module === "trust") &&
+        input.snapshot.moduleStates.instagram.status !== "measured") continue;
     // Only findings that actually cost score create actions; trust's
     // zero-impact "encouragement" tiers and ledger-only keys never do.
     if (impactOf(finding) >= 0 || isLedgerOnly(finding.finding_key)) continue;

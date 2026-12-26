@@ -36,6 +36,8 @@ export interface SearchObservation {
   query: string;
   observedAt: string | null;
   outcome: 'present' | 'absent' | Exclusion;
+  rank?: number;
+  cited?: boolean;
 }
 
 export interface SearchMetric {

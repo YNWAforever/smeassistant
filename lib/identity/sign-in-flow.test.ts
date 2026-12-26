@@ -55,3 +55,12 @@ describe("sign-in flow context", () => {
     expect(url.searchParams.get("returnTo")).toBe("/zh-TW/owner/shop?tab=evidence");
   });
 });
+it("QA13 recovers a sign-in interrupted on the exact onboarding report only", () => {
+  for (const [returnTo, claim] of [
+    ["/zh-TW/owner/onboarding?claim=Ab_cd-12", "Ab_cd-12"],
+    ["/en/owner/onboarding?claim=Ab_cd-12&claim=Other-12", null],
+    ["/en/owner/other?claim=Ab_cd-12", null],
+  ] as const) {
+    expect(parseAuthFlow(new URLSearchParams({ returnTo })).claim).toBe(claim);
+  }
+});

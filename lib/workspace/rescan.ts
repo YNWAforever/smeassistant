@@ -11,6 +11,8 @@ import { buildScheduleInsert, type SchedulableJob, type ScheduleRefusal } from "
 import { recordNeonEvent } from "@/lib/workspace/audit";
 import { scanStartedEvent } from "@/lib/analytics/scan-events";
 import { ScanBudgetRefusal } from "@/lib/budgets/scan";
+import { normalizeInstagramHandle } from "@/lib/scanner/ig-search/handle";
+import { ScanInputConflict, type CurrentInstagram, type LocationInstagram } from "./location-instagram";
 
 /**
  * Owner "Rescan now" (CLAUDE.md §3.2.3, Phase 6 item 1): queue a new
@@ -38,9 +40,12 @@ const CONFIDENCES = new Set<string>(["high", "medium", "low"]);
 export interface RescanSourceJob extends SchedulableJob {
   workspace_id: string | null;
   location_id: string | null;
+  location_place_id: string | null;
+  market: string;
+  instagram: LocationInstagram;
 }
 
-export type RescanRefusal = "no_finished_job" | "snapshot_not_v2" | "insert_failed" | "at_capacity" | "workspace_scan_budget_reached" | "paused";
+export type RescanRefusal = "no_finished_job" | "snapshot_not_v2" | "scan_input_conflict" | "insert_failed" | "at_capacity" | "workspace_scan_budget_reached" | "paused";
 
 export type EnqueueRescanResult =
   | { ok: true; jobId: string; sourceJob: RescanSourceJob; existing?: true }
@@ -66,7 +71,7 @@ function stringList(value: unknown): string[] {
  * exactly the row `POST /api/scan/start` would have, plus `parentJobId`.
  * Throws on a non-v2 envelope or a missing required field.
  */
-export function scanInputFromSnapshot(raw: unknown, parentJobId: string): ScanStartInput {
+export function scanInputFromSnapshot(raw: unknown, parentJobId: string, instagram: CurrentInstagram): ScanStartInput {
   const snapshot = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
   if (!snapshot || snapshot.version !== 2) throw new Error("snapshot must be the v2 envelope");
 
@@ -83,13 +88,15 @@ export function scanInputFromSnapshot(raw: unknown, parentJobId: string): ScanSt
   const hasProviderIdentity = Boolean(placeId || dataId || dataCid);
   const manualEntry = snapshot.manualEntry === true || snapshot.continueWithoutPlace === true || !hasProviderIdentity;
   const confidence = optionalString(snapshot, "placeMatchConfidence");
-  const instagramHandle = (optionalString(snapshot, "instagramHandle") ?? "").replace(/^@+/, "");
+  const instagramHandle = instagram.handle ?? "";
+  const previousHandle = normalizeInstagramHandle(optionalString(snapshot, "instagramHandle") ?? "");
   const provenance = optionalString(snapshot, "instagramMatchProvenance");
 
   return {
     businessName: requiredString(snapshot, "businessName"),
     instagramHandle,
-    instagramMatchProvenance: instagramHandle && provenance && IG_MATCH_PROVENANCE.has(provenance) ? (provenance as IgMatchProvenance) : null,
+    instagramMatchProvenance: instagramHandle && instagram.revision > 0 ? "manual_typed"
+      : instagramHandle === previousHandle && provenance && IG_MATCH_PROVENANCE.has(provenance) ? (provenance as IgMatchProvenance) : null,
     websiteUrl: optionalString(snapshot, "websiteUrl") ?? "",
     industry: requiredString(snapshot, "industry"),
     district: requiredString(snapshot, "district"),
@@ -145,17 +152,28 @@ export interface EnqueueRescanInput {
 export async function enqueueRescan(repo: RescanRepository, input: EnqueueRescanInput): Promise<EnqueueRescanResult> {
   const sourceJob = await loadLatestFinishedJob(repo, input.workspaceId, input.locationId);
   if (!sourceJob) return { ok: false, reason: "no_finished_job" };
+  const { instagram } = sourceJob;
+  if (!instagram || instagram.state === "conflict" || sourceJob.workspace_id !== input.workspaceId || sourceJob.location_id !== input.locationId) {
+    return { ok: false, reason: "scan_input_conflict" };
+  }
 
   let scanInput: ScanStartInput;
   try {
-    scanInput = scanInputFromSnapshot(sourceJob.input_snapshot, sourceJob.id);
+    scanInput = scanInputFromSnapshot(sourceJob.input_snapshot, sourceJob.id, instagram);
   } catch {
     return { ok: false, reason: "snapshot_not_v2" };
+  }
+  if (scanInput.market.toLowerCase() !== sourceJob.market || scanInput.placeId !== sourceJob.place_id || scanInput.placeId !== sourceJob.location_place_id) {
+    return { ok: false, reason: "scan_input_conflict" };
   }
 
   // Server-side attribution only (CLAUDE.md 3.2.2): workspace_id + location_id
   // come from the authorized membership, never from a request body.
-  const row = buildScanJobInsert(scanInput, { workspaceId: input.workspaceId, locationId: input.locationId });
+  const previousHandle = normalizeInstagramHandle(optionalString(sourceJob.input_snapshot ?? {}, "instagramHandle") ?? "");
+  const row = buildScanJobInsert(scanInput, {
+    workspaceId: input.workspaceId, locationId: input.locationId,
+    instagramInput: { state: instagram.state, revision: instagram.revision, identityChanged: instagram.handle !== previousHandle },
+  });
   // A rescan is the second writer of audit_jobs and must not become a consent
   // hole. It records a FRESH row rather than copying the parent job's.
   //
@@ -172,9 +190,10 @@ export async function enqueueRescan(repo: RescanRepository, input: EnqueueRescan
     created = await jobsRepository.insert(row, buildScanConsentInsert(input.consent), {
       anonymousSessionId: input.anonymousSessionId,
       event: scanStartedEvent(scanInput.market, scanInput.locale),
-    }, { workspaceId: input.workspaceId, locationId: input.locationId });
+    }, { workspaceId: input.workspaceId, locationId: input.locationId, actorId: input.actorId, instagram });
   }
   catch (error) {
+    if (error instanceof ScanInputConflict) return { ok: false, reason: "scan_input_conflict" };
     // P3.5a: refused before anything was written, and already logged by the
     // admission check, so it is neither a failure nor worth a second log line.
     // P3.5d: the incident pause is reported the same way, distinguished by scope.
@@ -202,7 +221,7 @@ export async function enqueueRescan(repo: RescanRepository, input: EnqueueRescan
     entityId: created.id,
     locale: input.locale ?? null,
     ipHash: input.ipHash ?? null,
-    payload: { parent_job_id: sourceJob.id, trigger: "rescan" },
+    payload: { parent_job_id: sourceJob.id, trigger: "rescan", instagram_revision: instagram.revision, instagram_state: instagram.state },
   });
 
   // The public funnel deliberately emits no audit_events row for consent:

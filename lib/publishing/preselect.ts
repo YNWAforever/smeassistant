@@ -9,20 +9,15 @@ function prefix(text: string): string {
 }
 
 /**
- * Pick the review the reply most likely answers (spec §3.1): the first target
- * (the list is newest first) whose excerpt starts like one of the candidate
- * review texts the draft was written from. Otherwise the newest target, or
- * null when there is none. This is only a default; the owner confirms the
- * target before anything is published.
+ * Suggest a review only when exactly one excerpt matches the draft source.
+ * Never fall back to the newest review. The owner still confirms the target.
  */
 export function preselectTarget(targets: GbpReviewTarget[], candidateTexts: string[]): string | null {
   const candidates = new Set(candidateTexts.map(prefix).filter((value) => value !== ""));
-  if (candidates.size > 0) {
-    const match = targets.find((target) => {
-      const excerpt = prefix(target.excerpt);
-      return excerpt !== "" && candidates.has(excerpt);
-    });
-    if (match) return match.reviewName;
-  }
-  return targets[0]?.reviewName ?? null;
+  if (candidates.size === 0) return null;
+  const matches = targets.filter((target) => {
+    const excerpt = prefix(target.excerpt);
+    return excerpt !== "" && candidates.has(excerpt);
+  });
+  return matches.length === 1 ? matches[0].reviewName : null;
 }

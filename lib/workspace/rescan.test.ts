@@ -11,6 +11,7 @@ vi.mock("@/lib/workspace/audit", () => ({ recordNeonEvent: vi.fn(async (input) =
 vi.mock("@/lib/repositories/jobs", () => ({ jobsRepository: { insert: vi.fn(async (row, consent, started) => { if(state.jobInsertError) throw state.jobInsertError; const saved={id: `job-${state.inserted.audit_jobs.length+1}`, ...row}; state.inserted.audit_jobs.push(saved); state.inserted.consent_records.push({ job_id: saved.id, ...consent }); state.inserted.scan_events.push({ job_id: saved.id, ...started }); return {id:saved.id}; }) } }));
 import { LEGAL_POLICY_VERSION } from "@/lib/legal/policy";
 import { ScanBudgetRefusal } from "@/lib/budgets/scan";
+import { jobsRepository } from "@/lib/repositories/jobs";
 import { enqueueRescan, ensureMonthlySchedule, scanInputFromSnapshot } from "./rescan";
 
 type Row = Record<string, unknown>;
@@ -65,6 +66,9 @@ const sourceJob = {
   input_snapshot: SNAPSHOT,
   workspace_id: "ws-1",
   location_id: "loc-1",
+  location_place_id: "place-1",
+  market: "hk",
+  instagram: { state: "confirmed", handle: "kammanhouse", revision: 0 } as const,
 };
 
 beforeEach(() => {
@@ -77,7 +81,7 @@ beforeEach(() => {
 
 describe("scanInputFromSnapshot", () => {
   it("rebuilds the funnel input from a v2 snapshot with the parent job attached", () => {
-    const input = scanInputFromSnapshot(SNAPSHOT, "job-src");
+    const input = scanInputFromSnapshot(SNAPSHOT, "job-src", sourceJob.instagram);
     expect(input).toMatchObject({
       businessName: "Kam Man House",
       instagramHandle: "kammanhouse",
@@ -97,17 +101,54 @@ describe("scanInputFromSnapshot", () => {
   });
 
   it("treats a snapshot without a provider identity as manual entry", () => {
-    const input = scanInputFromSnapshot({ ...SNAPSHOT, placeId: null, placeMatchConfidence: null, provider: null, manualEntry: true, continueWithoutPlace: true }, "job-src");
+    const input = scanInputFromSnapshot({ ...SNAPSHOT, placeId: null, placeMatchConfidence: null, provider: null, manualEntry: true, continueWithoutPlace: true }, "job-src", sourceJob.instagram);
     expect(input).toMatchObject({ placeId: null, provider: null, manualEntry: true, placeMatchConfidence: null });
   });
 
   it("refuses a v1 envelope, which carries no confirmed identity", () => {
-    expect(() => scanInputFromSnapshot({ version: 1, businessName: "x" }, "job-src")).toThrow(/v2/);
-    expect(() => scanInputFromSnapshot(null, "job-src")).toThrow(/v2/);
+    expect(() => scanInputFromSnapshot({ version: 1, businessName: "x" }, "job-src", sourceJob.instagram)).toThrow(/v2/);
+    expect(() => scanInputFromSnapshot(null, "job-src", sourceJob.instagram)).toThrow(/v2/);
   });
 });
 
 describe("enqueueRescan", () => {
+  const admission = { workspaceId: "ws-1", locationId: "loc-1", actorId: "user-1", anonymousSessionId: "session-1", consent: CONSENT };
+
+  it("QA28 admits the branch correction and revision, not the parent picker choice", async () => {
+    const instagram = { state: "confirmed", handle: "corrected.branch", revision: 3 };
+    state.jobs = [{ ...sourceJob, instagram }];
+    expect(await enqueueRescan(client(), admission)).toMatchObject({ ok: true });
+    expect(state.inserted.audit_jobs[0]?.ig_handle === instagram.handle).toBe(true);
+    expect(state.inserted.audit_jobs[0]?.input_snapshot).toMatchObject({
+      instagramHandle: instagram.handle, instagramMatchProvenance: "manual_typed",
+      instagramInputRevision: 3, instagramInputState: "confirmed", instagramIdentityChanged: true,
+    });
+    expect(jobsRepository.insert).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(),
+      expect.objectContaining({ workspaceId: "ws-1", locationId: "loc-1", actorId: "user-1", instagram }));
+    expect(SNAPSHOT.instagramHandle).toBe("kammanhouse");
+    expect(SNAPSHOT.instagramMatchProvenance).toBe("picker_confirmed");
+  });
+
+  it.each([["cleared", 4], ["never_supplied", 0]] as const)("QA28 keeps %s distinct and never restores a handle from history", async (inputState, revision) => {
+    state.jobs = [{ ...sourceJob, instagram: { state: inputState, handle: null, revision } }];
+    expect(await enqueueRescan(client(), admission)).toMatchObject({ ok: true });
+    expect(state.inserted.audit_jobs[0]?.ig_handle === null).toBe(true);
+    expect(state.inserted.audit_jobs[0]?.input_snapshot).toMatchObject({
+      instagramHandle: "", instagramMatchProvenance: null, instagramInputRevision: revision,
+      instagramInputState: inputState, instagramIdentityChanged: true,
+    });
+  });
+
+  it("QA28 refuses an unsynchronised branch before a job, consent or audit write", async () => {
+    state.jobs = [{ ...sourceJob, instagram: { state: "conflict", handle: null, revision: 3 } }];
+    const result = await enqueueRescan(client(), admission);
+    expect(result.ok).toBe(false);
+    expect(result).toEqual({ ok: false, reason: "scan_input_conflict" });
+    expect(state.inserted.audit_jobs).toHaveLength(0);
+    expect(state.inserted.consent_records).toHaveLength(0);
+    expect(state.inserted.audit_events).toHaveLength(0);
+  });
+
   it("inserts a queued job attributed to the workspace and location with parent_job_id = the last finished job", async () => {
     const result = await enqueueRescan(client(), { workspaceId: "ws-1", locationId: "loc-1", actorId: "user-1", anonymousSessionId: "session-1", locale: "en", consent: CONSENT });
     expect(result).toMatchObject({ ok: true, jobId: "job-1" });

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ScanInputConflict } from "@/lib/workspace/location-instagram";
 
 const mocks = vi.hoisted(() => ({
   authorizeWorkspaceRequest: vi.fn(),
@@ -80,7 +81,7 @@ describe("POST /api/workspaces/[workspaceId]/rescan", () => {
     expect(mocks.enqueueRescan).not.toHaveBeenCalled();
   });
 
-  it("enqueues for an owner on a paid workspace: 201 { jobId }, limiter keyed on the workspace id, schedule ensured", async () => {
+  it("QA25 enqueues for a paid owner without creating or resuming an unrequested reminder", async () => {
     mocks.authorizeWorkspaceRequest.mockResolvedValue(auth("owner"));
 
     const res = await post({ locationId: LOCATION_ID, locale: "en" });
@@ -99,10 +100,7 @@ describe("POST /api/workspaces/[workspaceId]/rescan", () => {
       expect.anything(),
       expect.objectContaining({ workspaceId: WORKSPACE_ID, locationId: LOCATION_ID, actorId: "user-1", locale: "en" }),
     );
-    expect(mocks.ensureMonthlySchedule).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ workspaceId: WORKSPACE_ID, actorId: "user-1", job: expect.objectContaining({ id: "job-src" }) }),
-    );
+    expect(mocks.ensureMonthlySchedule).not.toHaveBeenCalled();
   });
 
   it("403 tier_required on a lite workspace, before the limiter spends anything", async () => {
@@ -162,6 +160,7 @@ describe("POST /api/workspaces/[workspaceId]/rescan", () => {
     expect((await post({ locationId: LOCATION_ID })).status).toBe(201);
     mocks.ensureMonthlySchedule.mockRejectedValue(new Error("boom"));
     expect((await post({ locationId: LOCATION_ID })).status).toBe(201);
+    expect(mocks.ensureMonthlySchedule).not.toHaveBeenCalled();
     warn.mockRestore();
     error.mockRestore();
   });
@@ -171,7 +170,7 @@ it("keeps authorization, tier, atomic rate limit and enqueue ordering", async ()
  mocks.authorizeWorkspaceRequest.mockResolvedValue(auth("owner"));
  expect((await post({locationId:LOCATION_ID,locale:"zh-TW"})).status).toBe(201);
  expect(mocks.readTier).toHaveBeenCalledWith(WORKSPACE_ID);
- const order=[mocks.authorizeWorkspaceRequest,mocks.readTier,mocks.enforceRateLimit,mocks.enqueueRescan,mocks.ensureMonthlySchedule].map(fn=>fn.mock.invocationCallOrder[0]);
+ const order=[mocks.authorizeWorkspaceRequest,mocks.readTier,mocks.enforceRateLimit,mocks.enqueueRescan].map(fn=>fn.mock.invocationCallOrder[0]);
  expect(order).toEqual([...order].sort((a,b)=>a-b));
 });
 it("maps tier SQL failure to503 before spending the budget",async()=>{
@@ -221,6 +220,37 @@ describe("POST /api/workspaces/[workspaceId]/rescan spend budget", () => {
 // F-13: a retry or a second press while this location's rescan is still under
 // way must land on that job and must not spend one of the three daily rescans.
 describe("POST /api/workspaces/[workspaceId]/rescan reuses a live rescan", () => {
+  it("QA29 rejects a stale live job before spending the rate allowance", async () => {
+    mocks.authorizeWorkspaceRequest.mockResolvedValue(auth("manager"));
+    mocks.inFlightJob.mockRejectedValue(new ScanInputConflict());
+    const res = await post({ locationId: LOCATION_ID });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "scan_input_conflict" });
+    expect(mocks.enforceRateLimit).not.toHaveBeenCalled();
+    expect(mocks.enqueueRescan).not.toHaveBeenCalled();
+  });
+
+  it("QA29 returns a specific conflict if the branch changes during admission", async () => {
+    mocks.authorizeWorkspaceRequest.mockResolvedValue(auth("owner"));
+    mocks.enqueueRescan.mockResolvedValue({ ok: false, reason: "scan_input_conflict" });
+    const res = await post({ locationId: LOCATION_ID });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "scan_input_conflict" });
+  });
+
+  it("QA29 refuses missing, refused or stale consent even on a retry", async () => {
+    mocks.authorizeWorkspaceRequest.mockResolvedValue(auth("manager"));
+    mocks.inFlightJob.mockResolvedValue("job-live");
+    for (const [body, status] of [
+      [{}, 400],
+      [{ ...CONSENT_BODY, public_evidence_consent: false }, 400],
+      [{ ...CONSENT_BODY, consent_policy_version: "old" }, 409],
+    ] as const) expect((await postRaw({ locationId: LOCATION_ID, ...body })).status).toBe(status);
+    expect(mocks.inFlightJob).not.toHaveBeenCalled();
+    expect(mocks.enforceRateLimit).not.toHaveBeenCalled();
+    expect(mocks.enqueueRescan).not.toHaveBeenCalled();
+  });
+
   it("returns the location's live rescan before the limiter and without a new job", async () => {
     mocks.authorizeWorkspaceRequest.mockResolvedValue(auth("manager"));
     mocks.inFlightJob.mockResolvedValue("job-live");
