@@ -4,6 +4,7 @@
 // unless `eval:workflows --check-load` still loads afterwards.
 import { isSensitiveQueryName } from "@sme-scanner/scan-engine/src/sensitive-name";
 import type { ReportProofModel, TrustProofModel } from "./view-model";
+import { proofObservations } from "./scan-metrics/search";
 
 type UnknownRecord = Record<string, unknown>;
 const asRecord = (value: unknown): UnknownRecord | null => value != null && typeof value === "object" && !Array.isArray(value) ? value as UnknownRecord : null;
@@ -57,6 +58,8 @@ export function sanitizeReportProof(rawData: unknown, findings: Array<{ evidence
   const gbp = asRecord(raw?.gbp);
   const aeo = asRecord(raw?.aeo);
   const merchant = asRecord(aeo?.merchant_performance);
+  const observations = proofObservations(aeo);
+  const full = merchant && Object.hasOwn(merchant, "runs");
 
   return {
     ig: profile ? {
@@ -81,22 +84,24 @@ export function sanitizeReportProof(rawData: unknown, findings: Array<{ evidence
       }),
     } : null,
     aeo: aeo ? {
-      runs: asArray(aeo.serpapi_runs).slice(0, 6).flatMap((value) => {
+      runs: asArray(aeo.serpapi_runs).slice(0, 6).flatMap((value, index) => {
         const run = asRecord(value); if (!run) return [];
-        const overview = asRecord(run.ai_overview); const mode = asRecord(run.ai_mode);
-        return [{ query: text(run.query, 300), available: run.available !== false, aiOverviewMentioned: overview ? nullableBool(overview.brand_mentioned) : null,
-          aiModeMentioned: mode ? nullableBool(mode.brand_mentioned) : null, organicRank: nullableNumber(run.brand_organic_rank) }];
+        const retained = full ? undefined : observations.get(index);
+        const mentioned = retained?.ai ? retained.ai.outcome === "present" : null;
+        return [{ query: text(run.query, 300), available: Boolean(retained), aiOverviewMentioned: run.engine === "google" ? mentioned : null,
+          aiModeMentioned: run.engine === "google_ai_mode" ? mentioned : null, organicRank: retained?.organic?.rank ?? null }];
       }),
       website: (() => { const website = asRecord(aeo.website); return website ? { url: safeUrl(website.url) ?? "", hasFaqSchema: bool(website.has_faq_schema),
         metaDescriptionLength: number(website.meta_description_len), h1Count: number(website.h1_count) } : null; })(),
     } : null,
     merchant: merchant ? {
       generatedAt: text(merchant.generated_at, 40),
-      runs: asArray(merchant.runs).slice(0, 8).flatMap((value) => {
+      runs: asArray(merchant.runs).slice(0, 8).flatMap((value, index) => {
         const run = asRecord(value); const presence = asRecord(run?.merchant_presence); if (!run || !presence) return [];
-        return [{ query: text(run.query, 300), engine: text(run.engine, 40), found: bool(presence.found), confidence: text(presence.confidence, 20),
-          aiMentioned: bool(presence.ai_mentioned), aiCited: bool(presence.ai_cited), organicRank: nullableNumber(presence.organic_rank),
-          localPackRank: nullableNumber(presence.local_pack_rank), mapsRank: nullableNumber(presence.maps_rank),
+        const retained = observations.get(index);
+        return [{ query: text(run.query, 300), engine: text(run.engine, 40), found: retained ? nullableBool(presence.found) : null, confidence: text(presence.confidence, 20),
+          aiMentioned: retained?.ai ? retained.ai.outcome === "present" : null, aiCited: retained?.ai?.cited ?? null,
+          organicRank: retained?.organic?.rank ?? null, localPackRank: null, mapsRank: retained?.maps?.rank ?? null,
           mapsRating: nullableNumber(presence.maps_rating), mapsReviews: nullableNumber(presence.maps_reviews),
           // rating survives the normalizer -> type -> sanitizer -> view-model chain intact but
           // is not yet rendered (report-proof.tsx's gap line uses only reviews) — kept as a

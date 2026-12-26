@@ -12,6 +12,7 @@ const {
   deliverMail,
   mailOutboxRepositoryMock,
   createMailTransportMock,
+  jobDispatchState,
 } = vi.hoisted(() => ({
   notifyDueSchedules: vi.fn(),
   claimableJobIds: vi.fn(),
@@ -24,10 +25,11 @@ const {
   deliverMail: vi.fn(),
   mailOutboxRepositoryMock: vi.fn(() => ({})),
   createMailTransportMock: vi.fn(() => ({})),
+  jobDispatchState: vi.fn(),
 }));
 vi.mock("@/lib/db/client", () => ({ getPool }));
 vi.mock("@/lib/scan/notify-due-schedules", () => ({ notifyDueSchedules }));
-vi.mock("@/lib/repositories/scheduler", () => ({ schedulerRepository: () => ({ claimableJobIds }) }));
+vi.mock("@/lib/repositories/scheduler", () => ({ schedulerRepository: () => ({ claimableJobIds, jobDispatchState }) }));
 vi.mock("@/lib/workspace/completion", () => ({ reconcileWorkspaceScans }));
 vi.mock("@vercel/functions", () => ({ waitUntil: waitUntilMock }));
 vi.mock("@/lib/verify/website-sweep", () => ({ runWebsiteVerification }));
@@ -44,6 +46,28 @@ import { GET, POST } from "./route";
 
 const SECRET = "a".repeat(32);
 const DEFAULT_MAIL_SUMMARY = { sent: 0, retried: 0, held: 0, dead: 0, expired: 0, paused: false, deferred: false };
+const DEFAULT_VERIFIED = { locationsChecked: 0, actionsConsidered: 0, actionsVerified: 0, actionsFailed: 0 };
+const EMPTY_RECLAIM = {
+  transport: { completed: 0, deferred: 0, unknown: 0, configuration: 0 },
+  persisted: { completed: 0, failed: 0, leased: 0, claimable: 0, exhausted: 0, missing: 0, unknown: 0 },
+};
+const DONE_STATE = { status: "done", attemptCount: 1, claimable: false, deadLettered: false };
+const CLAIMABLE_STATE = { status: "queued", attemptCount: 0, claimable: true, deadLettered: false };
+const LEASED_STATE = { status: "collecting", attemptCount: 1, claimable: false, deadLettered: false };
+
+function summary(overrides: Record<string, unknown> = {}) {
+  return {
+    ok: true,
+    notified: { due: 0, notified: 0, skipped: 0, failed: 0, duplicate: 0, deferred: false },
+    reclaimCandidates: 0,
+    reclaim: EMPTY_RECLAIM,
+    autoClosed: 0,
+    reconciled: {},
+    verified: DEFAULT_VERIFIED,
+    mail: DEFAULT_MAIL_SUMMARY,
+    ...overrides,
+  };
+}
 
 function request(token = SECRET, method: "GET" | "POST" = "POST") {
   return new Request("http://localhost/api/cron/dispatch", {
@@ -64,6 +88,7 @@ beforeEach(() => {
   runWebsiteVerification.mockResolvedValue({ locationsChecked: 0, actionsConsidered: 0, actionsVerified: 0, actionsFailed: 0 });
   closeExhausted.mockResolvedValue([]);
   deliverMail.mockResolvedValue(DEFAULT_MAIL_SUMMARY);
+  jobDispatchState.mockResolvedValue(DONE_STATE);
 });
 
 describe("POST /api/cron/dispatch", () => {
@@ -87,14 +112,15 @@ describe("POST /api/cron/dispatch", () => {
     const response = await POST(request());
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      notified: { due: 2, notified: 1 },
+    expect(await response.json()).toEqual(summary({
+      notified: { due: 2, notified: 1, skipped: 0, failed: 0, duplicate: 0, deferred: false },
       reclaimCandidates: 2,
-      autoClosed: 0,
+      reclaim: {
+        transport: { completed: 2, deferred: 0, unknown: 0, configuration: 0 },
+        persisted: { completed: 2, failed: 0, leased: 0, claimable: 0, exhausted: 0, missing: 0, unknown: 0 },
+      },
       reconciled: { completed: 2, retry: 1 },
-      verified: { locationsChecked: 0, actionsConsidered: 0, actionsVerified: 0, actionsFailed: 0 },
-      mail: DEFAULT_MAIL_SUMMARY,
-    });
+    }));
   });
 
   it("awaits each cron scan/process response within the shared budget", async () => {
@@ -125,7 +151,7 @@ describe("POST /api/cron/dispatch", () => {
     expect((await response.json()).reclaimCandidates).toBe(1);
     expect(errorSpy).toHaveBeenCalledWith(
       "[cron/dispatch] reclaim_abandoned_scans failed",
-      expect.objectContaining({ message: expect.stringContaining("APP_ORIGIN not configured") }),
+      expect.objectContaining({ category: "cron_dispatch_step_failed", step: "reclaim_abandoned_scans", errorClass: "configuration" }),
     );
     errorSpy.mockRestore();
   });
@@ -149,14 +175,12 @@ describe("POST /api/cron/dispatch", () => {
     const response = await POST(request());
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      notified: { due: 1, notified: 1 },
-      reclaimCandidates: 0,
-      autoClosed: 0,
+    expect(await response.json()).toEqual(summary({
+      ok: false,
+      notified: { due: 1, notified: 1, skipped: 0, failed: 0, duplicate: 0, deferred: false },
       reconciled: { completed: 1 },
-      verified: { locationsChecked: 0, actionsConsidered: 0, actionsVerified: 0, actionsFailed: 0 },
-      mail: DEFAULT_MAIL_SUMMARY,
-    });
+      failedSteps: ["reclaim_abandoned_scans"],
+    }));
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -180,14 +204,11 @@ describe("POST /api/cron/dispatch", () => {
     const response = await POST(request());
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      notified: { due: 1, notified: 1 },
-      reclaimCandidates: 0,
-      autoClosed: 0,
-      reconciled: {},
-      verified: { locationsChecked: 0, actionsConsidered: 0, actionsVerified: 0, actionsFailed: 0 },
-      mail: DEFAULT_MAIL_SUMMARY,
-    });
+    expect(await response.json()).toEqual(summary({
+      ok: false,
+      notified: { due: 1, notified: 1, skipped: 0, failed: 0, duplicate: 0, deferred: false },
+      failedSteps: ["reconcile_stuck_completions"],
+    }));
   });
 
   it("reports what the website verifier checked", async () => {
@@ -208,15 +229,18 @@ describe("POST /api/cron/dispatch", () => {
     const response = await POST(request());
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      notified: { due: 1, notified: 1 },
+    expect(await response.json()).toEqual(summary({
+      ok: false,
+      notified: { due: 1, notified: 1, skipped: 0, failed: 0, duplicate: 0, deferred: false },
       reclaimCandidates: 1,
-      autoClosed: 0,
+      reclaim: {
+        transport: { completed: 1, deferred: 0, unknown: 0, configuration: 0 },
+        persisted: { completed: 1, failed: 0, leased: 0, claimable: 0, exhausted: 0, missing: 0, unknown: 0 },
+      },
       reconciled: { completed: 1 },
-      verified: { locationsChecked: 0, actionsConsidered: 0, actionsVerified: 0, actionsFailed: 0 },
-      mail: DEFAULT_MAIL_SUMMARY,
-    });
-    expect(errorSpy).toHaveBeenCalledWith("[cron/dispatch] verify_website_actions failed", expect.objectContaining({ message: "boom" }));
+      failedSteps: ["verify_website_actions"],
+    }));
+    expect(errorSpy).toHaveBeenCalledWith("[cron/dispatch] verify_website_actions failed", expect.objectContaining({ errorClass: "Error" }));
     errorSpy.mockRestore();
   });
 
@@ -268,7 +292,7 @@ describe("POST /api/cron/dispatch", () => {
     expect(body.reconciled).toEqual({ completed: 1 });
     expect(errorSpy).toHaveBeenCalledWith(
       "[cron/dispatch] deliver_mail failed",
-      expect.objectContaining({ category: "cron_dispatch_step_failed", step: "deliver_mail", message: "boom" }),
+      expect.objectContaining({ category: "cron_dispatch_step_failed", step: "deliver_mail", errorClass: "Error" }),
     );
     errorSpy.mockRestore();
   });
@@ -284,14 +308,10 @@ describe("GET /api/cron/dispatch (how Vercel Cron calls it)", () => {
     const response = await GET(request(SECRET, "GET"));
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      notified: { due: 1, notified: 1 },
-      reclaimCandidates: 0,
-      autoClosed: 0,
+    expect(await response.json()).toEqual(summary({
+      notified: { due: 1, notified: 1, skipped: 0, failed: 0, duplicate: 0, deferred: false },
       reconciled: { completed: 1 },
-      verified: { locationsChecked: 0, actionsConsidered: 0, actionsVerified: 0, actionsFailed: 0 },
-      mail: DEFAULT_MAIL_SUMMARY,
-    });
+    }));
     expect(notifyDueSchedules).toHaveBeenCalled();
     expect(claimableJobIds).toHaveBeenCalled();
     expect(closeExhausted).toHaveBeenCalled();
@@ -317,6 +337,7 @@ describe("GET /api/cron/dispatch (how Vercel Cron calls it)", () => {
 describe("POST /api/cron/dispatch and a budget refusal", () => {
   it("treats 503 at_capacity from scan/process as skip-and-retry: nothing logged, the job offered again next tick", async () => {
     claimableJobIds.mockResolvedValue(["job-1"]);
+    jobDispatchState.mockResolvedValue(CLAIMABLE_STATE);
     fetchMock.mockImplementation(async () => new Response(JSON.stringify({ error: "at_capacity" }), { status: 503 }));
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -329,6 +350,103 @@ describe("POST /api/cron/dispatch and a budget refusal", () => {
     } finally {
       error.mockRestore();
     }
+  });
+});
+
+describe("POST /api/cron/dispatch outcome reporting (QA32)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("reports a missing origin as configuration, runs no fetch and queues no new job", async () => {
+    vi.stubEnv("APP_ORIGIN", "");
+    claimableJobIds.mockResolvedValue(["job-1"]);
+    jobDispatchState.mockResolvedValue(CLAIMABLE_STATE);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const body = await (await POST(request())).json();
+    expect(body.ok).toBe(false);
+    expect(body.reclaimCandidates).toBe(1);
+    expect(body.deferredSteps).toContain("reclaim_configuration");
+    expect(body.failedSteps).toEqual(["reclaim_abandoned_scans"]);
+    expect(body.reclaim).toEqual({
+      transport: { completed: 0, deferred: 0, unknown: 0, configuration: 1 },
+      persisted: { completed: 0, failed: 0, leased: 0, claimable: 1, exhausted: 0, missing: 0, unknown: 0 },
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(claimableJobIds).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalled();
+  });
+
+  it("reports a 503 as deferred and retries only the same claimable job on the next tick", async () => {
+    claimableJobIds.mockResolvedValue(["job-1"]);
+    jobDispatchState.mockResolvedValue(CLAIMABLE_STATE);
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ error: "at_capacity" }), { status: 503 }));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const first = await (await POST(request())).json();
+    expect(first.deferredSteps).toEqual(["reclaim_dispatch"]);
+    expect(first.deferredSteps).not.toContain("reclaim_unknown");
+    expect(first.ok).toBe(true);
+    expect(first.reclaim).toEqual({
+      transport: { completed: 0, deferred: 1, unknown: 0, configuration: 0 },
+      persisted: { completed: 0, failed: 0, leased: 0, claimable: 1, exhausted: 0, missing: 0, unknown: 0 },
+    });
+    expect(error).not.toHaveBeenCalled();
+    await POST(request());
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const call of fetchMock.mock.calls) {
+      expect(call[1]).toMatchObject({ method: "POST", body: JSON.stringify({ jobId: "job-1" }) });
+    }
+  });
+
+  it("reports a transport timeout as unknown and never repeats a job held by an active lease", async () => {
+    claimableJobIds.mockResolvedValue(["job-1"]);
+    jobDispatchState.mockResolvedValue(LEASED_STATE);
+    fetchMock.mockRejectedValueOnce(new Error("timeout"));
+    const body = await (await POST(request())).json();
+    expect(body.deferredSteps).toContain("reclaim_unknown");
+    expect(body.deferredSteps).not.toContain("reclaim_dispatch");
+    expect(body.reclaim.transport.unknown).toBe(1);
+    expect(body.reclaim.persisted.leased).toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(claimableJobIds).toHaveBeenCalledTimes(1);
+    claimableJobIds.mockResolvedValue([]);
+    jobDispatchState.mockResolvedValue(DONE_STATE);
+    const next = await (await POST(request())).json();
+    expect(next.reclaimCandidates).toBe(0);
+    expect(next.deferredSteps).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not treat transport success as persisted completion while the original worker holds the lease", async () => {
+    claimableJobIds.mockResolvedValue(["job-1"]);
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ status: "already_claimed" })));
+    jobDispatchState.mockResolvedValue(LEASED_STATE);
+    const body = await (await POST(request())).json();
+    expect(body.ok).toBe(true);
+    expect(body.deferredSteps).toBeUndefined();
+    expect(body.reclaim.transport.completed).toBe(1);
+    expect(body.reclaim.persisted.leased).toBe(1);
+  });
+
+  it("reports a lost response as transport unknown but completed when persistence proves the original worker finished", async () => {
+    claimableJobIds.mockResolvedValue(["job-1"]);
+    fetchMock.mockRejectedValueOnce(new Error("timeout"));
+    jobDispatchState.mockResolvedValue(DONE_STATE);
+    const body = await (await POST(request())).json();
+    expect(body.deferredSteps).toBeUndefined();
+    expect(body.reclaim.transport.unknown).toBe(1);
+    expect(body.reclaim.persisted.completed).toBe(1);
+  });
+
+  it("keeps an unavailable state read unknown and sanitizes the response summary", async () => {
+    claimableJobIds.mockResolvedValue(["job-1"]);
+    jobDispatchState.mockRejectedValue(new Error("private SQL detail"));
+    notifyDueSchedules.mockResolvedValue({ due: -3, notified: Number.NaN, skipped: "private", failed: 2, duplicate: -1, deferred: false });
+    const response = await POST(request());
+    const text = await response.text();
+    const body = JSON.parse(text);
+    expect(body.notified).toEqual({ due: 0, notified: 0, skipped: 0, failed: 2, duplicate: 0, deferred: false });
+    expect(body.deferredSteps).toEqual(["reclaim_unknown"]);
+    expect(body.reclaim.persisted.unknown).toBe(1);
+    expect(text).not.toMatch(/private SQL|private/);
   });
 });
 
@@ -357,7 +475,7 @@ describe("dispatch shared 55-second work deadline (T-11)", () => {
     vi.spyOn(performance, "now").mockImplementation(() => elapsed);
     notifyDueSchedules.mockImplementation(async () => { elapsed = 55_000; return { due: 2, notified: 2 }; });
     const body = await (await POST(request())).json();
-    expect(body.notified).toEqual({ due: 2, notified: 2 });
+    expect(body.notified).toEqual({ due: 2, notified: 2, skipped: 0, failed: 0, duplicate: 0, deferred: false });
     expect(body.deferredSteps).toEqual(["reclaim_abandoned_scans", "close_exhausted_scans", "reconcile_stuck_completions", "verify_website_actions", "deliver_mail"]);
     for (const fn of [claimableJobIds, closeExhausted, reconcileWorkspaceScans, runWebsiteVerification, deliverMail, fetchMock]) expect(fn).not.toHaveBeenCalled();
   });

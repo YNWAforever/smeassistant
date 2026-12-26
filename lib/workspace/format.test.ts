@@ -69,10 +69,10 @@ describe("basisLabel", () => {
     expect(basisLabel(null, "zh-TW")).toBe("未記錄依據");
   });
 
-  it("renders 'exported' as exported or published in every locale (a GBP reply published to Google earns it too)", () => {
-    expect(basisLabel("exported", "en")).toBe("exported or published");
-    expect(basisLabel("exported", "zh-HK")).toBe("已匯出或發佈");
-    expect(basisLabel("exported", "zh-TW")).toBe("已匯出或發布");
+  it("labels the old combined delivery basis as legacy without assuming publication", () => {
+    expect(basisLabel("exported", "en")).toBe("legacy: exported or published");
+    expect(basisLabel("exported", "zh-HK")).toBe("舊記錄：已匯出或發佈");
+    expect(basisLabel("exported", "zh-TW")).toBe("舊紀錄：已匯出或發布");
   });
 
   it("renders 'owner_asserted' with the register Task 8 set for the applied banner (你/您)", () => {
@@ -81,10 +81,19 @@ describe("basisLabel", () => {
     expect(basisLabel("owner_asserted", "zh-TW")).toBe("您回報已套用");
   });
 
-  it("renders 'verified' with the verb Task 8 set for the applied banner (核實/查證)", () => {
-    expect(basisLabel("verified", "en")).toBe("verified on site");
-    expect(basisLabel("verified", "zh-HK")).toBe("已在網站核實");
-    expect(basisLabel("verified", "zh-TW")).toBe("已在網站查證");
+  it("does not call a verified publication a website check", () => {
+    expect(basisLabel("verified", "en")).toBe("application verified");
+    expect(basisLabel("verified", "zh-HK")).toBe("已核實套用");
+    expect(basisLabel("verified", "zh-TW")).toBe("已查證套用");
+  });
+
+  it("distinguishes historical site checks and self-reports from the application-window rule", () => {
+    expect(basisLabel("legacy_verified", "en")).toBe("legacy: verified on site");
+    expect(basisLabel("legacy_verified", "zh-HK")).toBe("舊記錄：已在網站核實");
+    expect(basisLabel("legacy_verified", "zh-TW")).toBe("舊紀錄：已在網站查證");
+    expect(basisLabel("legacy_owner_asserted", "en")).toBe("legacy: you reported applying this");
+    expect(basisLabel("legacy_owner_asserted", "zh-HK")).toBe("舊記錄：你回報已套用");
+    expect(basisLabel("legacy_owner_asserted", "zh-TW")).toBe("舊紀錄：您回報已套用");
   });
 });
 

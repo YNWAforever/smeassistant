@@ -4,7 +4,7 @@ import Link from "next/link"
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react"
 
 import type { PrototypeLocale } from "@/lib/copy"
-import type { MutationActor } from "@/lib/workspace/client"
+import { clearExportIntents, type MutationActor } from "@/lib/workspace/client"
 import { EXPECTED_ACTOR } from "@/lib/workspace/expected-actor"
 import { studioText } from "@/lib/studio/copy"
 import type { CampaignCommand, StudioCitationRef } from "@/lib/studio/types"
@@ -147,8 +147,14 @@ export function StudioDraftProvider({ locale, workspaceSlug, userId, workspaceId
   const [revoked, setRevoked] = useState(false)
   const revoke = useCallback(() => {
     session.clear()
+    clearExportIntents()
     setRevoked(true)
   }, [session])
+  useEffect(() => {
+    const clear = () => { if (userId) clearExportIntents() }
+    window.addEventListener("pagehide", clear)
+    return () => { window.removeEventListener("pagehide", clear); clear() }
+  }, [userId])
   useEffect(() => {
     if (!workspaceId || !userId || revoked) return
     const headers = { [EXPECTED_ACTOR]: userId }

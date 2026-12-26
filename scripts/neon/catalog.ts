@@ -19,6 +19,8 @@ export const additionalFunctions: string[] = ["prevent_owner_removal","offer_is_
 // They stay in retainedFunctions, so neon:readiness still requires them.
 export const changedFunctions: string[] = ["create_output_version","approve_output_version","export_output_version"];
 export const additionalTriggers: string[] = ["workspace_members_prevent_owner_removal","brand_revision_immutable","brand_profile_revision_capture","conversation_document_version_insert","conversation_document_version_immutable","conversation_document_asset_provenance","conversation_research_ledger_guard","conversation_research_account_guard","conversation_search_brief_guard"];
+additionalFunctions.push("guard_managed_review_approval", "guard_managed_review_delivery");
+additionalTriggers.push("managed_review_approval_guard", "managed_review_delivery_guard");
 // Exact PostgreSQL definitions added by 0015; the independently retained legacy catalog stays unchanged.
 export const additionalIndexes = [
   { tablename: "action_runs", indexname: "action_runs_latest_metadata_idx", indexdef: "CREATE INDEX action_runs_latest_metadata_idx ON public.action_runs USING btree (workspace_id, action_id, created_at DESC, id DESC) INCLUDE (state)" },
@@ -42,7 +44,9 @@ export const additionalTables = ["studio_conversations", "studio_messages", "stu
 // (0024 instagram_insights, 0025 workspace_billing_checkouts, 0028 the four mcp_*
 // tables). They are excluded from the legacy deepEqual, their RLS presence is
 // asserted, and the policy count is offset by one per table.
-export const postStudioTables = ["instagram_insights", "workspace_billing_checkouts", "mcp_clients", "mcp_connections", "mcp_auth_codes", "mcp_tokens"] as const;
+export const postStudioTables = ["instagram_insights", "workspace_billing_checkouts", "mcp_clients", "mcp_connections", "mcp_auth_codes", "mcp_tokens",
+  "location_scan_inputs", "rescan_reminders", "reminder_occurrences", "reminder_recipient_results",
+  "review_reply_bindings"] as const;
 export type ExpectedColumn = { table_name: string; column_name: string; data_type: string; udt_name: string; is_nullable: string; column_default: string | null };
 export type ExpectedConstraint = { table_name: string; name: string; type: string; definition: string };
 export type ExpectedIndex = { tablename: string; indexname: string; indexdef: string };

@@ -6,6 +6,9 @@ import { AccessRequestForm } from "@/components/workspace/access-request-form";
 import { AccessRequestStatus } from "@/components/workspace/access-request-status";
 import { requireUser } from "@/lib/auth";
 import { parseReportSlug } from "@/lib/report-access/slug";
+import { claimViaOAuthEnabled } from "@/lib/oauth/claim-flow-flag";
+import { googleOAuthClaimConfigured } from "@/lib/oauth/google-connection";
+import { claimDestination } from "@/lib/workspace/claim-destination";
 import { copy, normaliseLocale } from "@/lib/copy";
 import { brandRepository } from "@/lib/repositories/brand";
 import { membershipRepository } from "@/lib/repositories/membership";
@@ -46,7 +49,7 @@ function text(...values: unknown[]): string | null {
  * already shows on `/r/[slug]`, nothing owner-only. Read with the service role
  * after `requireUser`; a bad or unknown slug simply yields no evidence.
  */
-async function loadClaimEvidence(slug: string): Promise<ClaimEvidence | null | "failed"> {
+async function loadClaimEvidence(slug: string, userId: string, oauthEnabled: boolean): Promise<ClaimEvidence | null | "failed"> {
   let data:ClaimJob|null;
   try { data = await claimsRepository.jobBySlug(slug); }
   catch {
@@ -55,7 +58,16 @@ async function loadClaimEvidence(slug: string): Promise<ClaimEvidence | null | "
   }
   if (!data) return null;
   const snapshot = data.input_snapshot ?? {};
+  let target = null;
+  if (oauthEnabled && !data.workspace_id && data.place_id) {
+    try {
+      target = claimDestination(data, userId, await claimsRepository.claimMemberships(userId));
+    } catch {
+      console.error("[onboarding] verification destination unavailable");
+    }
+  }
   return {
+    destination: target ? { key: target.selection.destination, name: target.name } : null,
     shareSlug: data.share_slug,
     businessName: data.business_name,
     district: data.district,
@@ -74,7 +86,10 @@ async function loadClaimEvidence(slug: string): Promise<ClaimEvidence | null | "
  * can say so instead of asking a verified owner to verify again.
  */
 async function ownsWorkspace(userId: string, workspaceId: string): Promise<boolean | "failed"> {
-  try { return (await membershipRepository.accepted(userId,workspaceId))?.role === "owner"; }
+  try {
+    const member = await membershipRepository.accepted(userId,workspaceId);
+    return member?.role === "owner" && member.location_scope === null;
+  }
   catch {
     console.error("[onboarding] ownership lookup failed",{category:"workspace_query_failed"});
     return "failed";
@@ -139,10 +154,11 @@ export default async function OwnerOnboarding({
   const returnTo = `/${locale}/owner/onboarding${search.size ? `?${search.toString()}` : ""}`;
   const user = await requireUser(locale, returnTo);
 
-  const evidenceRead = claim ? await loadClaimEvidence(claim) : null;
+  const oauthEnabled = user.verified && claimViaOAuthEnabled() && googleOAuthClaimConfigured();
+  const evidenceRead = claim ? await loadClaimEvidence(claim, user.id, oauthEnabled) : null;
   const evidence = evidenceRead === "failed" ? null : evidenceRead;
   const ownedRead = evidence?.workspaceId ? await ownsWorkspace(user.id, evidence.workspaceId) : false;
-  const owned = ownedRead === true;
+  const owned = user.verified && ownedRead === true;
   const lookupFailed = evidenceRead === "failed" || ownedRead === "failed";
   const [gbpConnected, saved] = owned && evidence?.workspaceId
     ? await Promise.all([hasActiveGbpConnection(evidence.workspaceId), loadSavedSetup(evidence.workspaceId)])
@@ -192,7 +208,7 @@ export default async function OwnerOnboarding({
 
   return (
     <OnboardingPage
-      scopeKey={`${user.id}:${evidence?.workspaceId ?? "unassigned"}:${claim ?? ""}`}
+      scopeKey={`${user.id}:${owned ? evidence?.workspaceId : "unassigned"}:${claim ?? ""}`}
       accessRequest={accessRequest}
       locale={locale}
       claim={claim}
@@ -200,9 +216,10 @@ export default async function OwnerOnboarding({
       resumeStep={resumeStep}
       saved={saved}
       savedUnavailable={owned && saved === null}
-      oauthEnabled={process.env.WORKSPACE_CLAIM_VIA_OAUTH_ENABLED === "true"}
+      oauthEnabled={oauthEnabled}
+      verificationFailed={!owned && Boolean(firstParam(query.verification))}
       contacts={contacts}
-      evidence={evidence}
+      evidence={evidence && !owned ? { ...evidence, workspaceId: null } : evidence}
       ownsWorkspace={owned}
       gbpConnected={gbpConnected}
       lookupFailed={lookupFailed}

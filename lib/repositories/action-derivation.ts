@@ -3,6 +3,7 @@ import type { Pool } from 'pg';
 import { getPool } from '../db/client';
 import { withTransaction } from '../db/transaction';
 import { snapshotRepository } from './snapshots';
+import { branchDiff, INSTAGRAM_PAIR_SQL, type BranchDiff } from './location-scan-input';
 import { loadSnapshotById, loadSnapshotForJob, type ScanDiffRow } from '../workspace/snapshots';
 import { deriveActions, type FindingRow } from '../workspace/actions';
 import { resolveEvidenceInputs } from '../workspace/evidence-inputs';
@@ -40,14 +41,14 @@ export function actionDerivationRepository(db:Pick<Pool,'query'>):ActionDerivati
   // for the same head may be valid yet establish a different measured outcome.
   let diff:ScanDiffRow|null=null;
   if(snapshot.diffId) {
-   diff=(await db.query<ScanDiffRow>(`SELECT d.*,d.created_at::text AS created_at FROM scan_diffs d
+   diff=branchDiff((await db.query<BranchDiff>(`SELECT d.*,d.created_at::text AS created_at,${INSTAGRAM_PAIR_SQL} FROM scan_diffs d
     JOIN audit_jobs h ON h.id=d.head_job_id JOIN audit_jobs b ON b.id=d.base_job_id
     WHERE d.id=$1 AND d.head_job_id=$2 AND h.workspace_id=$3 AND b.workspace_id=$3
     AND h.location_id IS NOT DISTINCT FROM $4::uuid AND b.location_id IS NOT DISTINCT FROM $4::uuid
     AND ($5::uuid IS NULL OR (d.comparable AND EXISTS(
      SELECT 1 FROM scan_snapshots s WHERE s.id=$5 AND s.job_id=d.base_job_id
      AND s.workspace_id=$3 AND s.location_id IS NOT DISTINCT FROM $4::uuid)))`,
-   [snapshot.diffId,snapshot.jobId,ws,loc,snapshot.comparableTo])).rows[0]??null;
+   [snapshot.diffId,snapshot.jobId,ws,loc,snapshot.comparableTo])).rows[0]);
    if(!diff)throw new Error('derivation_scope_mismatch');
    // Snapshot building can retain a diff before a base snapshot is available.
    // Keep that identity, but do not infer measured or regressed evidence from it.

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  accepted: vi.fn(),
   owned: vi.fn(),
   create: vi.fn(),
   attach: vi.fn(),
@@ -12,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: mocks.cookie }) }) }));
 vi.mock("@/lib/identity/composition", () => ({ identityProvider: async () => ({ getIdentity: vi.fn(), signOut: vi.fn() }) }));
-vi.mock("@/lib/repositories/membership", () => ({ membershipRepository: { ownedWorkspace: mocks.owned } }));
+vi.mock("@/lib/repositories/membership", () => ({ membershipRepository: { ownedWorkspace: mocks.owned, accepted: mocks.accepted } }));
 vi.mock("@/lib/repositories/reports", () => ({ reportsRepository: () => ({ findViewerGrant: mocks.grant }) }));
 vi.mock("@/lib/repositories/claims", () => ({ claimsRepository: {
   jobBySlug: mocks.job, recordAccessRequest: mocks.record, firstLeadEmail: mocks.leadEmail,
@@ -29,6 +30,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("OWNER_SELF_SERVICE_CLAIM", "true");
   mocks.owned.mockResolvedValue(null);
+  mocks.accepted.mockResolvedValue(null);
   mocks.job.mockResolvedValue({ id: "job", workspace_id: null });
   mocks.record.mockResolvedValue(undefined);
   mocks.leadEmail.mockResolvedValue(user.email);
@@ -52,11 +54,23 @@ it("keeps a signed-in report recipient in verification even when the forbidden r
 });
 
 it("resumes existing verified ownership without creating or reattaching a workspace", async () => {
+  mocks.accepted.mockResolvedValue({ role: "owner", location_scope: null });
   mocks.owned.mockResolvedValue({ workspaceId: "owned-workspace" });
   mocks.job.mockResolvedValue({ id: "job", workspace_id: "owned-workspace" });
   const ports = await createCompletionPorts(new Request("https://app.test/api/owner/sign-in/complete"));
   expect(await ports.finishClaim(user, flow)).toBe("/en/owner/onboarding?claim=shared-report&claimed=claimed");
   expect(mocks.create).not.toHaveBeenCalled();
+  expect(mocks.attach).not.toHaveBeenCalled();
+});
+
+it("QA13 resumes the actual second shop instead of the first owner membership", async () => {
+  mocks.owned.mockResolvedValue({ workspaceId: "first" });
+  mocks.accepted.mockResolvedValue({ role: "owner", location_scope: null });
+  mocks.job.mockResolvedValue({ id: "job", workspace_id: "second" });
+  const ports = await createCompletionPorts(new Request("https://app.test/api/owner/sign-in/complete"));
+  expect(await ports.finishClaim(user, flow)).toBe("/en/owner/onboarding?claim=shared-report&claimed=claimed");
+  expect(mocks.accepted).toHaveBeenCalledWith(user.id, "second");
+  expect(mocks.record).not.toHaveBeenCalled();
   expect(mocks.attach).not.toHaveBeenCalled();
 });
 

@@ -60,7 +60,7 @@ function ProblemControl({ problem, locale, workspaceSlug, workspaceId, tier, rol
   if (role === "viewer" || problem.ownerAction === "ask_owner") return <Button disabled>{copy[locale].shell.access.askOwnerAction}</Button>
   switch (problem.ownerAction) {
     case "rescan":
-      return <RescanButton locale={locale} market={market} workspaceId={workspaceId} workspaceSlug={workspaceSlug} locationId={problem.locationId} tier={tier} role={role} consentPolicyVersion={consentPolicyVersion} label={rescanOwnerCopy[locale].retry} />
+      return <RescanButton locale={locale} market={market} workspaceId={workspaceId} workspaceSlug={workspaceSlug} locationId={problem.locationId} branchName={problem.businessName} tier={tier} role={role} consentPolicyVersion={consentPolicyVersion} label={rescanOwnerCopy[locale].retry} />
     case "open_action":
       return problem.actionId ? (
         <Button asChild variant="outline"><Link href={`/${locale}/owner/${workspaceSlug}/actions/${problem.actionId}`}>{t(locale, "problems.button.open_action")}</Link></Button>

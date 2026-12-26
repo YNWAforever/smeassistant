@@ -85,6 +85,35 @@ describe("runPublish", () => {
     expect(repo.finish).not.toHaveBeenCalled();
   });
 
+  it("an identical reply already on Google is already present, with no write or count", async () => {
+    const g = google([review(BODY)]);
+    expect(await runPublish(input, { repository: repo, fetchImpl: g.fetchImpl, withToken })).toEqual({
+      state: "failed",
+      counted: false,
+      reason: "already_present",
+    });
+    expect(g.calls.map((call) => call.method)).toEqual(["GET"]);
+    expect(repo.finish).toHaveBeenCalledWith(expect.objectContaining({ outcome: "failed", reason: "already_present" }));
+  });
+
+  it("a different reply already on Google is a conflict and is never overwritten", async () => {
+    const g = google([review("Someone else replied.")]);
+    expect(await runPublish(input, { repository: repo, fetchImpl: g.fetchImpl, withToken })).toMatchObject({
+      state: "failed",
+      reason: "already_replied",
+    });
+    expect(g.calls.map((call) => call.method)).toEqual(["GET"]);
+  });
+
+  it("a lost PUT response stays publishing and does not finish", async () => {
+    const g = google([review(null)], [() => { throw new Error("lost"); }]);
+    expect(await runPublish(input, { repository: repo, fetchImpl: g.fetchImpl, withToken })).toEqual({
+      state: "publishing",
+      counted: false,
+    });
+    expect(repo.finish).not.toHaveBeenCalled();
+  });
+
   it("a finish that fails reports the delivery's stored state, or publishing when it cannot be read", async () => {
     repo.finish.mockRejectedValueOnce(new Error("db down"));
     const g = google([review(BODY)]);

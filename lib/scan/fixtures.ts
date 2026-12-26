@@ -21,7 +21,7 @@ import unavailableIg from "@/scripts/fixtures/unavailable-ig.json";
  * differs, so a fixture scan writes the same audit_jobs / audit_findings rows
  * a live scan would, through the same scorer.
  */
-export const SCAN_FIXTURE_NAMES = ["kam-man-house", "tw-cafe", "unavailable-ig"] as const;
+export const SCAN_FIXTURE_NAMES = ["kam-man-house", "tw-cafe", "unavailable-ig", "incomplete-ig"] as const;
 export type ScanFixtureName = (typeof SCAN_FIXTURE_NAMES)[number];
 
 export function isScanFixtureName(value: unknown): value is ScanFixtureName {
@@ -54,6 +54,11 @@ const SOURCES: Record<ScanFixtureName, unknown> = {
   "kam-man-house": kamManHouse,
   "tw-cafe": twCafe,
   "unavailable-ig": unavailableIg,
+  "incomplete-ig": {
+    ...kamManHouse, name: "incomplete-ig",
+    ig: { ...kamManHouse.ig, data: { ...kamManHouse.ig.data, highlights_count: 0, highlight_titles: [] } },
+    raw: { ...kamManHouse.raw, ig: { ...kamManHouse.raw.ig, highlights: [] } },
+  },
 };
 
 const CONFIDENCES: readonly ProviderConfidence[] = ["high", "medium", "low"];

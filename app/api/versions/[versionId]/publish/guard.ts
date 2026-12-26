@@ -2,9 +2,10 @@ import { json, UUID_RE } from "@/app/api/actions/_shared/mutation";
 import { authorizeWorkspaceRequest, type SessionUser } from "@/lib/auth";
 import { GBP_SCOPE_REQUIRED } from "@/lib/oauth/google-connection";
 import { publishEligibility } from "@/lib/publishing/eligibility";
-import { gbpReplyPublishEnabled } from "@/lib/publishing/flag";
 import { googleFailureResponse as googleFailure, unavailableResponse } from "@/lib/publishing/route-support";
 import { publishingRepository, type PublishingRepository, type PublishSubject } from "@/lib/repositories/publishing";
+import { boundReview, type BoundReview } from "@/lib/repositories/review-bindings";
+import { replyPilotAvailable, replyPilotFetch } from "@/lib/publishing/reply-pilot-transport";
 
 /**
  * The shared front half of the two publish routes (P4.6 spec §3, §3.1, §3.2):
@@ -13,12 +14,14 @@ import { publishingRepository, type PublishingRepository, type PublishSubject } 
  * `publishEligibility` (409 with the reason).
  */
 export type PublishGuard =
-  | { ok: true; repository: PublishingRepository; subject: PublishSubject & { placeId: string }; user: SessionUser }
+  | { ok: true; repository: PublishingRepository; subject: PublishSubject & { placeId: string }; user: SessionUser;
+    binding: BoundReview | null; connectionId: string; transport: typeof fetch }
   | { ok: false; response: Response };
 
-export async function guardPublishRequest(versionId: string, logRoute: string): Promise<PublishGuard> {
+export async function guardPublishRequest(versionId: string, logRoute: string, requireBinding = true): Promise<PublishGuard> {
   if (!UUID_RE.test(versionId)) return { ok: false, response: json({ error: "versionId is invalid" }, 400) };
-  if (!gbpReplyPublishEnabled()) return { ok: false, response: json({ error: "not_enabled" }, 404) };
+  const transport = replyPilotFetch();
+  if (!replyPilotAvailable() || !transport) return { ok: false, response: json({ error: "not_enabled" }, 404) };
 
   const repository = publishingRepository();
   let subject: PublishSubject | null;
@@ -35,25 +38,35 @@ export async function guardPublishRequest(versionId: string, logRoute: string): 
   );
   if (!auth.ok) return { ok: false, response: json({ error: auth.code }, auth.status) };
 
-  let connectionActive: boolean;
+  let connectionId: string | null;
   try {
     const connection = await repository.activeGbpConnection(subject.workspaceId);
-    connectionActive = connection !== null && connection.scopes.includes(GBP_SCOPE_REQUIRED);
+    connectionId = connection?.scopes.includes(GBP_SCOPE_REQUIRED) ? connection.id : null;
   } catch {
     return { ok: false, response: unavailable(logRoute, versionId) };
   }
-  const eligibility = publishEligibility({
-    enabled: true,
-    templateKey: subject.templateKey,
-    approvalState: subject.approvalState,
-    placeId: subject.placeId,
-    connectionActive,
-    body: subject.body,
-  });
-  if (!eligibility.ok || subject.placeId === null) {
-    return { ok: false, response: json({ error: eligibility.ok ? "no_location_listing" : eligibility.reason }, 409) };
+  const checks = {
+    enabled: true, templateKey: subject.templateKey, approvalState: subject.approvalState,
+    placeId: subject.placeId, connectionActive: connectionId !== null, body: subject.body,
+  };
+  const baseEligibility = publishEligibility({ ...checks, reviewName: "listing", boundReviewName: "listing" });
+  if (!baseEligibility.ok || !subject.placeId || !connectionId) {
+    return { ok: false, response: json({ error: baseEligibility.ok ? "no_location_listing" : baseEligibility.reason }, 409) };
   }
-  return { ok: true, repository, subject: { ...subject, placeId: subject.placeId }, user: auth.user };
+  let binding: BoundReview | null = null;
+  if (requireBinding) {
+    try {
+      binding = await boundReview(versionId);
+    } catch {
+      return { ok: false, response: unavailable(logRoute, versionId) };
+    }
+    if (!binding) return { ok: false, response: json({ error: "unbound_target" }, 409) };
+    if (binding.workspace_id !== subject.workspaceId || binding.location_id !== subject.locationId ||
+        binding.connection_id !== connectionId || binding.place_id !== subject.placeId || binding.expires_at.getTime() <= Date.now()) {
+      return { ok: false, response: json({ error: "review_binding_changed" }, 409) };
+    }
+  }
+  return { ok: true, repository, subject: { ...subject, placeId: subject.placeId }, user: auth.user, binding, transport, connectionId };
 }
 
 /** The version routes' spelling of the shared helpers: they log the version id. */

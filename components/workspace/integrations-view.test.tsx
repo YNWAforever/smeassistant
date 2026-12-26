@@ -1,18 +1,74 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import { cleanup, fireEvent, render as mount, screen, waitFor } from "@testing-library/react";
+import { branchInstagramCopy } from "@/lib/copy-branch-instagram";
+import { InstagramHandleForm, type InstagramBranch } from "./integrations-client";
 
+const actions = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn(), confirm: vi.fn() }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
-  usePathname: () => "/en/owner/kam-man-house/settings/integrations",
+  useRouter: () => ({ push: actions.push, refresh: actions.refresh }),
+  usePathname: () => "/en/owner/shop/business/integrations",
   useSearchParams: () => new URLSearchParams(),
 }));
+vi.mock("@/lib/workspace/client", () => ({ confirmInstagramHandle: actions.confirm }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 import { IntegrationsView } from "@/components/workspace/integrations-view";
 import type { IntegrationsModel } from "@/lib/workspace/queries-pages";
 
 type GoogleStatus = IntegrationsModel["google"]["status"];
 type InstagramConnection = IntegrationsModel["instagram"]["connection"];
+const branch = { businessName: "Fixture", locations: [{ slug: "main", name: "Main" }], selected: null };
+
+describe("QA28 branch-specific handle controls", () => {
+  const selected: InstagramBranch = {
+    businessName: "Fixture", locations: [...branch.locations, { slug: "east", name: "East" }],
+    selected: { id: "loc-2", slug: "east", instagram: { state: "confirmed", handle: "east.branch", revision: 1 } },
+  };
+
+  it("requires a specific location and changes the URL without writing", () => {
+    mount(<InstagramHandleForm locale="en" workspaceId="ws" branch={{ ...selected, selected: null }} />);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "east" } });
+    expect(actions.push).toHaveBeenCalledWith("/en/owner/shop/business/integrations?location=east", { scroll: false });
+    expect(actions.confirm).not.toHaveBeenCalled();
+  });
+
+  it.each(["en", "zh-HK", "zh-TW"] as const)("saves the scoped edit and clears the new revision in %s", async locale => {
+    const text = branchInstagramCopy[locale];
+    actions.confirm.mockResolvedValueOnce({ ok: true, data: { handle: "edited", revision: 2 } })
+      .mockResolvedValueOnce({ ok: true, data: { handle: null, revision: 3 } });
+    mount(<InstagramHandleForm locale={locale} workspaceId="ws" branch={selected} />);
+    expect(Object.keys(text).sort()).toEqual(Object.keys(branchInstagramCopy.en).sort());
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "@Edited" } });
+    fireEvent.click(screen.getByRole("button", { name: text.update }));
+    await waitFor(() => expect(actions.refresh).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("edited"));
+    expect(actions.confirm).toHaveBeenCalledWith("ws", { locationId: "loc-2", handle: "@Edited", expectedRevision: 1, locale });
+    const clear = screen.getByRole("button", { name: text.clear });
+    await waitFor(() => expect(clear).toBeEnabled());
+    fireEvent.click(clear);
+    await waitFor(() => expect(actions.refresh).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole("button", { name: text.clear })).toBeNull());
+    expect(actions.confirm).toHaveBeenLastCalledWith("ws", { locationId: "loc-2", handle: null, expectedRevision: 2, locale });
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("");
+  });
+
+  it("does not prefill a conflict and never retries a clear against a newer revision", async () => {
+    actions.confirm.mockResolvedValueOnce({ ok: false, status: 409, error: "scan_input_conflict" });
+    mount(<InstagramHandleForm locale="en" workspaceId="ws" branch={{ ...selected, selected: {
+      id: "loc-2", slug: "east", instagram: { state: "conflict", handle: null, revision: 2 },
+    } }} />);
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("");
+    expect(screen.getByRole("alert").textContent).toBe(branchInstagramCopy.en.sync);
+    fireEvent.click(screen.getByRole("button", { name: "Clear handle" }));
+    await waitFor(() => expect(actions.refresh).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(document.activeElement?.textContent).toBe(branchInstagramCopy.en.stale));
+    expect(actions.confirm).toHaveBeenCalledTimes(1);
+  });
+});
 
 function model(status: GoogleStatus, instagram: Partial<InstagramConnection> = {}): IntegrationsModel {
   return {
@@ -34,6 +90,7 @@ function render(status: GoogleStatus, extra: { instagram?: Partial<InstagramConn
       locale="en"
       workspaceSlug="kam-man-house"
       workspaceId="ws-1"
+      branch={branch}
       timezone="Asia/Hong_Kong"
       model={model(status, extra.instagram)}
       instagramConfigured={extra.configured ?? true}
@@ -80,7 +137,7 @@ describe("IntegrationsView when Google OAuth is not configured", () => {
   function renderUnconfigured(status: GoogleStatus) {
     const root = document.createElement("div");
     root.innerHTML = renderToStaticMarkup(
-      <IntegrationsView locale="en" workspaceSlug="kam-man-house" workspaceId="ws-1" timezone="Asia/Hong_Kong" model={model(status)} googleConfigured={false} instagramConfigured />,
+      <IntegrationsView locale="en" workspaceSlug="kam-man-house" workspaceId="ws-1" timezone="Asia/Hong_Kong" branch={branch} model={model(status)} googleConfigured={false} instagramConfigured />,
     );
     return root;
   }
@@ -100,6 +157,21 @@ describe("IntegrationsView when Google OAuth is not configured", () => {
 });
 
 describe("IntegrationsView Instagram connection (P20.1)", () => {
+  it("QA28 shows only the selected branch's editable handle and clear action", () => {
+    const root = document.createElement("div");
+    root.innerHTML = renderToStaticMarkup(
+      <IntegrationsView locale="en" workspaceSlug="shop" workspaceId="ws" timezone="Asia/Taipei" model={model("active")}
+        branch={{
+          businessName: "Fixture", locations: [{ slug: "main", name: "Main" }, { slug: "east", name: "East" }],
+          selected: { id: "loc-2", slug: "east", instagram: { state: "confirmed", handle: "east.fixture", revision: 2 } },
+        }} />,
+    );
+    expect(root.querySelector("select")?.value).toBe("east");
+    expect(root.querySelector<HTMLInputElement>("#instagram-handle")?.value === "east.fixture").toBe(true);
+    expect(root.textContent).toContain("Clear handle");
+    expect(root.innerHTML.includes("kammanhouse")).toBe(false);
+  });
+
   it("offers the connect link only when the OAuth client is configured", () => {
     // Configuring the Meta app is an owner/host action; until it is done the
     // start route answers 404/503 JSON, so the card must not link to it.

@@ -1,21 +1,23 @@
 "use client"
 
-import { Check, CircleAlert, Link2, MapPin, Search, ShieldCheck, TriangleAlert } from "lucide-react"
+import { Check, CircleAlert, MapPin, Search, ShieldCheck, TriangleAlert } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import type { PrototypeLocale } from "@/lib/copy"
-import { shouldSearchMerchantQuery } from "@/lib/funnel/business-search"
+import { googleMapsUrl, shouldSearchMerchantQuery } from "@/lib/funnel/business-search"
 import { t } from "@/lib/i18n"
 import { interpolate } from "@/lib/share"
+import { scanEntryCopy } from "@/lib/copy-scan-entry"
 
 import { type ScanWizard } from "./use-scan-wizard"
 
 /** Step 1: find the business on Google, or enter it manually. */
 export function StepBusiness({ w, locale }: { w: ScanWizard; locale: PrototypeLocale }) {
-  const { hydrated, c, draft, update, setError, marketChanged, search, runSearch, searchMarket, confidenceLabel } = w
+  const { hydrated, c, draft, update, setError, marketChanged, search, runSearch, searchMarket, confidenceLabel, chooseManual, wrongBusiness } = w
+  const entry = scanEntryCopy[locale]
   return (
     <div className="step-content">
       <div className="field-stack">
@@ -26,35 +28,21 @@ export function StepBusiness({ w, locale }: { w: ScanWizard; locale: PrototypeLo
             id="scan-business"
             value={draft.businessName}
             onChange={(event) => {
-              update({ businessName: event.target.value, candidate: null, manualEntry: false })
+              const value = event.target.value
+              const link = googleMapsUrl(value)
+              if (draft.manualEntry && !link) update({ businessName: value, candidate: null })
+              else update({ businessName: value, candidate: null, manualEntry: false, mapsUrl: "" })
               setError("")
             }}
           />
         </div>
         <small>{c.businessHint}</small>
       </div>
-      <div className="field-stack">
-        <Label htmlFor="scan-maps-url">
-          {t(locale, "scanner.manualMapsUrlLabel")} <span>{c.optional}</span>
-        </Label>
-        <div className="input-with-icon">
-          <Link2 />
-          <Input disabled={!hydrated}
-            id="scan-maps-url"
-            inputMode="url"
-            value={draft.mapsUrl}
-            onChange={(event) => {
-              update({ mapsUrl: event.target.value, candidate: null, manualEntry: false })
-              setError("")
-            }}
-          />
-        </div>
-      </div>
       <Button
         type="button"
         variant="outline"
-        disabled={!hydrated || search.status === "searching" || !shouldSearchMerchantQuery(draft.mapsUrl.trim() || draft.businessName)}
-        onClick={() => void runSearch(draft.mapsUrl.trim() || draft.businessName, searchMarket)}
+        disabled={!hydrated || search.status === "searching" || !shouldSearchMerchantQuery(draft.businessName)}
+        onClick={() => void runSearch(draft.businessName, searchMarket)}
       >
         {search.status === "searching" ? c.searching : c.searchButton}
       </Button>
@@ -94,7 +82,11 @@ export function StepBusiness({ w, locale }: { w: ScanWizard; locale: PrototypeLo
               type="button"
               variant="outline"
               onClick={() => {
-                update({ candidate, manualEntry: false, businessName: candidate.name })
+                const link = googleMapsUrl(draft.businessName)
+                update({
+                  candidate, manualEntry: false, businessName: candidate.name,
+                  mapsUrl: link ?? "",
+                })
                 setError("")
               }}
             >
@@ -118,14 +110,17 @@ export function StepBusiness({ w, locale }: { w: ScanWizard; locale: PrototypeLo
         </div>
       )}
 
+      {(search.candidates.length > 0 || Boolean(draft.candidate)) && (
+        <button className="text-action" disabled={!hydrated} type="button" onClick={wrongBusiness}>
+          {entry.wrongBusiness}
+        </button>
+      )}
+
       <button
         className="text-action"
         disabled={!hydrated}
         type="button"
-        onClick={() => {
-          update({ candidate: null, manualEntry: true })
-          setError("")
-        }}
+        onClick={chooseManual}
       >
         {c.manualEntry}
       </button>

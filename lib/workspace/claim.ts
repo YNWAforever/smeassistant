@@ -1,4 +1,4 @@
-import type { ClaimCompletionStore } from "@/lib/repositories/claims";
+import type { ClaimCompletionStore, ClaimCompletionWriter } from "@/lib/repositories/claims";
 import { deliveryAllowanceForTier } from "@/lib/workspace/entitlement";
 import { slugify } from "@/lib/workspace/slug";
 
@@ -116,6 +116,22 @@ export async function completeWorkspaceClaim(
   const buildSnapshot = hooks.buildSnapshot ?? noopHook;
   const deriveActions = hooks.deriveActions ?? noopHook;
   const now = hooks.now ?? (() => new Date());
+  const stored = await db.transaction(writer => persistClaim(writer, input, now));
+  if (stored.kind !== "completed") return stored;
+  const { jobId, ...result } = stored;
+  await buildSnapshot(jobId, result.workspaceId, result.locationId);
+  await deriveActions(jobId, result.workspaceId, result.locationId);
+  return result;
+}
+
+type StoredClaim = Exclude<CompleteWorkspaceClaimResult, { kind: "completed" }> |
+  (Extract<CompleteWorkspaceClaimResult, { kind: "completed" }> & { jobId: string });
+
+async function persistClaim(
+  db: ClaimCompletionWriter,
+  input: CompleteWorkspaceClaimInput,
+  now: () => Date,
+): Promise<StoredClaim> {
 
   // --- Read-only checks. Nothing below this block runs unless all pass. ---
 
@@ -128,7 +144,7 @@ export async function completeWorkspaceClaim(
   const membership = await db.membership(input.userId, job.workspace_id);
   // Owner only (§3.9: settings/claim are owner capabilities). A manager or
   // viewer on the same workspace is forbidden, exactly like a stranger.
-  if (!membership || membership.role !== "owner") return { kind: "forbidden" };
+  if (!membership || membership.role !== "owner" || membership.location_scope !== null) return { kind: "forbidden" };
 
   const workspace = await db.workspace(job.workspace_id);
   if (!workspace) return { kind: "not_found" };
@@ -140,8 +156,22 @@ export async function completeWorkspaceClaim(
   // time to flip a live HK workspace to TW and check out at the cheaper price.
   // The onboarding UI already renders this field read-only from the same
   // evidence, so a disagreeing value is never a legitimate client.
-  const market = job.region === "tw" ? "tw" : "hk";
+  const market = job.region;
+  if ((market !== "tw" && market !== "hk") || (workspace.market !== null && workspace.market !== market)) {
+    return { kind: "forbidden" };
+  }
   if (input.market !== market) return { kind: "market_mismatch", expected: market };
+
+  const snapshot = job.input_snapshot;
+  const placeId = optionalString(job.place_id) ?? snapshotString(snapshot, [["placeId"], ["place_id"]]);
+  const attached = job.location_id ? await db.location(workspace.id, job.location_id) : null;
+  if (job.location_id && (!attached || attached.place_id !== placeId)) return { kind: "forbidden" };
+  const primary = await db.primaryLocation(workspace.id);
+  const sameListing = Boolean(primary && primary.place_id && placeId && primary.place_id === placeId);
+  const target = attached ?? (sameListing && primary ? { id: primary.id, is_primary: true } : null);
+  if (workspace.tier === "paid" && await db.hasOtherLocation(workspace.id, target?.id ?? null)) {
+    return { kind: "forbidden" };
+  }
 
   // --- Idempotent writes. ---
 
@@ -164,9 +194,6 @@ export async function completeWorkspaceClaim(
     business_name: workspaceName, timezone, market,
     ...(workspace.slug ? {} : { slug: workspaceSlug }),
   });
-
-  const snapshot = job.input_snapshot;
-  const placeId = optionalString(job.place_id) ?? snapshotString(snapshot, [["placeId"], ["place_id"]]);
 
   // Which location does this job describe? Getting it wrong is not a display
   // bug. The previous code took whatever primary location existed and rewrote
@@ -191,10 +218,6 @@ export async function completeWorkspaceClaim(
   // nothing proves they are the same shop. Treating null as equal to null is
   // precisely the bug being removed here, and a duplicate location is visible
   // and fixable where a silently re-pointed one is neither.
-  const attached = job.location_id ? await db.location(workspace.id, job.location_id) : null;
-  const primary = await db.primaryLocation(workspace.id);
-  const sameListing = Boolean(primary && primary.place_id && placeId && primary.place_id === placeId);
-  const target = attached ?? (sameListing && primary ? { id: primary.id, is_primary: true } : null);
   const targetIsPrimary = target ? target.is_primary : primary === null;
 
   // `input.primaryLocation` is the owner's answer about the PRIMARY location,
@@ -227,12 +250,9 @@ export async function completeWorkspaceClaim(
   await db.ensureBrand(workspace.id, { voice: input.brandVoice ?? null, approvedClaims: input.approvedClaims ?? null });
   await db.ensureUsage({ workspace_id: workspace.id, period: claimPeriod(timezone, now()), allowance: deliveryAllowanceForTier(workspace.tier) });
 
-  await buildSnapshot(job.id, workspace.id, locationId);
-  await deriveActions(job.id, workspace.id, locationId);
-
   // One `workspace.claimed` event per job (§3.11). The OAuth callback may
   // already have written it; a staff-assigned claim gets it here.
-  if (!await db.hasClaimEvent(job.id)) {
+  if (!await db.hasClaimEvent(job.id, workspace.id)) {
     await db.auditEvent({
       workspace_id: workspace.id, location_id: locationId, actor_type: "user",
       actor_id: input.userId, event: "workspace.claimed", entity_type: "audit_job",
@@ -240,5 +260,5 @@ export async function completeWorkspaceClaim(
     });
   }
 
-  return { kind: "completed", workspaceId: workspace.id, workspaceSlug, locationId };
+  return { kind: "completed", jobId: job.id, workspaceId: workspace.id, workspaceSlug, locationId };
 }

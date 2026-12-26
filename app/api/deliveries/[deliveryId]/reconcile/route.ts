@@ -6,6 +6,9 @@ import { limitRefusal, readPublishUsage, unavailableResponse } from "@/lib/publi
 import { RECONCILE_AFTER_MS } from "@/lib/publishing/timing";
 import { publishingRepository, type PublishDelivery } from "@/lib/repositories/publishing";
 import { sendDeliveryNotices } from "@/lib/workspace/delivery-notices";
+import { boundReview, pilotSettlementRepository } from "@/lib/repositories/review-bindings";
+import { replyPilotFetch } from "@/lib/publishing/reply-pilot-transport";
+import { withPilotAccess } from "@/lib/publishing/review-pilot";
 
 /**
  * POST /api/deliveries/[deliveryId]/reconcile (P4.6 spec §3.3)
@@ -63,13 +66,30 @@ export async function POST(_req: Request, { params }: { params: Promise<{ delive
 
   let result: ReconcileResult;
   try {
-    result = await reconcileDelivery(delivery, auth.user.id, { repository });
+    if (delivery.managedReviewReply) {
+      if (typeof delivery.payload?.pilot_write_started_at !== "string") {
+        return json({ deliveryId, state: "publishing", counted: false, reason: "review_binding_changed" });
+      }
+      const transport = replyPilotFetch();
+      const binding = await boundReview(delivery.versionId);
+      const connectionId = binding?.connection_id;
+      if (!transport || !binding || !connectionId || binding.workspace_id !== delivery.workspaceId ||
+        binding.location_id !== delivery.locationId || delivery.targetRef !== binding.review_name) {
+        return json({ deliveryId, state: "publishing", counted: false, reason: "connection_expired" });
+      }
+      result = await reconcileDelivery(delivery, auth.user.id, {
+        repository: pilotSettlementRepository(), fetchImpl: transport, reviewRevision: binding.review_revision,
+        withToken: (workspace, read) => withPilotAccess(workspace, connectionId, read),
+      });
+    } else {
+      result = await reconcileDelivery(delivery, auth.user.id, { repository });
+    }
   } catch {
     // An unreadable token or another fault: nothing was read, nothing changed.
     return unavailableResponse(LOG, { deliveryId });
   }
 
-  if (result.settledNow && result.counted) {
+  if (!delivery.managedReviewReply && result.settledNow && result.counted) {
     const usage = await readPublishUsage(LOG, delivery.workspaceId);
     if (usage) {
       await sendDeliveryNotices({ workspaceId: delivery.workspaceId, actionId: delivery.actionId, kind: "publish", usage });

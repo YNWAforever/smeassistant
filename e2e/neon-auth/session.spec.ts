@@ -1,46 +1,53 @@
 import { test, expect, type Page } from "@playwright/test";
+import { signInCopy } from "../../components/auth/sign-in-copy";
 import {
   hostedAuthMailRequest,
   hostedAuthTarget,
+  readSignInCode,
   type HostedAuthScenario,
 } from "../../test/e2e/hosted-auth-target";
 const target = hostedAuthTarget(process.env);
-/** Inbox is a separately authorized mailbox adapter returning {recipient,url,receivedAt}.
+test.use({ trace: "off", screenshot: "off", video: "off" });
+/** The isolated inbox adapter accepts {recipient,purpose:"sign-in",since} and returns a fresh six-digit code with recipient, purpose, receivedAt and expiresAt.
  * No hosted target or recipient has been selected in this migration. This suite is NOT RUN.
  */
-async function deliveredLink(page: Page, scenario: HostedAuthScenario) {
-  const since = new Date().toISOString();
-  const mail = hostedAuthMailRequest(target, scenario, since);
+async function deliveredCode(page: Page, scenario: HostedAuthScenario) {
   await page.goto("/en/owner/sign-in");
+  const mail = hostedAuthMailRequest(target, scenario, new Date().toISOString());
   await page.locator("#sign-in-email").fill(mail.recipient);
-  await page.locator("form button[type=submit]").click();
-  let link = "";
+  mail.inboxParams.since = new Date().toISOString();
+  await page.getByRole("button", { name: signInCopy.en.emailAction, exact: true }).click();
+  await expect(page.locator("#sign-in-code")).toBeVisible();
+  let code: string | null = null;
   await expect(async () => {
-    const response = await page.request.get(mail.inboxUrl, {
+    const response = await fetch(mail.inboxUrl, {
+      method: "POST",
+      redirect: "error",
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
       headers: {
-        authorization: `Bearer ${process.env.NEON_AUTH_TEST_INBOX_TOKEN ?? ""}`,
+        "content-type": "application/json",
+        ...(process.env.NEON_AUTH_TEST_INBOX_TOKEN ? { authorization: `Bearer ${process.env.NEON_AUTH_TEST_INBOX_TOKEN}` } : {}),
       },
-      params: mail.inboxParams,
+      body: JSON.stringify(mail.inboxParams),
     });
-    expect(response.ok()).toBe(true);
-    const body = await response.json();
-    expect(body.recipient).toBe(mail.recipient);
-    expect(Date.parse(body.receivedAt)).toBeGreaterThanOrEqual(
-      Date.parse(since),
-    );
-    link = body.url;
-    expect([target.origin, target.provider]).toContain(new URL(link).origin);
-    expect(new URL(link).username).toBe("");
-    expect(new URL(link).password).toBe("");
+    code = response.ok ? readSignInCode(mail, await response.json().catch(() => null)) : null;
+    expect(code !== null).toBe(true);
   }).toPass({ timeout: 60000 });
-  return link;
+  if (!code) throw new Error("isolated_sign_in_code_unavailable");
+  return String(code);
+}
+
+async function submitCode(page: Page, code: string) {
+  await page.locator("#sign-in-code").fill(code);
+  await page.getByRole("button", { name: signInCopy.en.verifyCode, exact: true }).click();
 }
 test("managed mail delivery/redemption, logout, session invalidation and replay rejection", async ({
   page,
   browser,
 }) => {
-  const link = await deliveredLink(page, "redemption");
-  await page.goto(link);
+  const code = await deliveredCode(page, "redemption");
+  await submitCode(page, code);
   await expect(page).toHaveURL(/\/en\/owner\/(?!sign-in)/);
   const retained = await page.context().storageState();
   const response = await page.request.post("/api/auth/sign-out");
@@ -53,19 +60,21 @@ test("managed mail delivery/redemption, logout, session invalidation and replay 
   } finally {
     await stale.close();
   }
-  await page.goto(link);
-  await expect(page).toHaveURL(/error=|owner\/sign-in/);
+  const replay = await page.request.post("/api/auth/sign-in/email-otp", {
+    data: { email: target.redemptionRecipient, otp: code },
+  });
+  expect([400, 401, 403, 422]).toContain(replay.status());
   await page.goto("/en/owner/select-workspace");
   await expect(page).toHaveURL(/owner\/sign-in/);
 });
-test("managed expiry rejects a delivered link after the configured provider lifetime", async ({
+test("managed expiry rejects a delivered code after the configured provider lifetime", async ({
   page,
 }) => {
-  test.setTimeout(target.linkTtlMs + 120000);
-  const link = await deliveredLink(page, "expiry");
-  await page.waitForTimeout(target.linkTtlMs + 1000);
-  await page.goto(link);
-  await expect(page).toHaveURL(/error=|owner\/sign-in/);
+  test.setTimeout(target.codeTtlMs + 120000);
+  const code = await deliveredCode(page, "expiry");
+  await page.waitForTimeout(target.codeTtlMs + 1000);
+  await submitCode(page, code);
+  await expect(page.locator("#sign-in-code-error")).toHaveText(signInCopy.en.invalidCode);
   await page.goto("/en/owner/select-workspace");
   await expect(page).toHaveURL(/owner\/sign-in/);
 });
@@ -92,7 +101,7 @@ test("Google account selection and actual consent returns a managed session", as
   try {
     const page = await context.newPage();
     await page.goto(`${target.origin}/en/owner/sign-in`);
-    await page.getByRole("button", { name: /Google/ }).click();
+    await page.getByRole("button", { name: signInCopy.en.google, exact: true }).click();
     await expect(page).toHaveURL(/https:\/\/accounts\.google\.com\//);
     await page.getByText(target.googleEmail, { exact: true }).click();
     // Requires the dedicated authorized account to show a real consent screen.

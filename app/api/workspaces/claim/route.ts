@@ -23,7 +23,7 @@ import { parseClaimBody } from "./parse-body";
  */
 export async function POST(req: Request) {
   const user = await getUser();
-  if (!user) return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
+  if (!user?.id || !user.verified) return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
 
   let raw: unknown;
   try {
@@ -59,8 +59,8 @@ export async function POST(req: Request) {
         try {
           const job = await claimCompletionStore.job(parsed.body.claimSlug);
           matchedActionId = await findMatchedIntentAction(result.workspaceId, result.locationId, job?.input_snapshot?.intent);
-        } catch (error) {
-          console.error("[api/workspaces/claim] intent match skipped", error instanceof Error ? error.message : "unknown");
+        } catch {
+          console.error("[api/workspaces/claim] intent match skipped");
         }
         return NextResponse.json({ ok: true, workspaceSlug: result.workspaceSlug, locationId: result.locationId, matchedActionId });
       }
@@ -79,8 +79,8 @@ export async function POST(req: Request) {
         // client is out of date. `expected` lets a legitimate client resend.
         return NextResponse.json({ error: "market_mismatch", expected: result.expected }, { status: 409 });
     }
-  } catch (error) {
-    console.error("[api/workspaces/claim] failed", error instanceof Error ? error.message : "unknown");
+  } catch {
+    console.error("[api/workspaces/claim] failed");
     return NextResponse.json({ error: "unavailable" }, { status: 503 });
   }
 }

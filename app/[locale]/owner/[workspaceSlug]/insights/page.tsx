@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
+import { revalidatePath } from "next/cache";
 
 import { InsightsView } from "@/components/workspace/insights-view";
+import { requireMembership } from "@/lib/auth";
 import { inScopeFor, loadOwnerPage, ownerPageMetadata, type OwnerPageProps } from "@/lib/workspace/page-context";
 import { RescanButton } from "@/components/workspace/rescan-button";
 import { currentScanConsentPolicyVersion } from "@/lib/scan/consent";
@@ -11,6 +13,7 @@ import { conversationStudioEnabled } from "@/lib/studio/flag";
 import { conversationHomeEnabled } from "@/lib/workspace/conversation-flag";
 import { withLocation } from "@/lib/workspace/format";
 import { resultsNextStep } from "@/lib/workspace/results-next-step";
+import { repairMissingComparison } from "@/lib/workspace/repair-comparison";
 
 export const dynamic = "force-dynamic";
 
@@ -32,5 +35,23 @@ export default async function InsightsRoute(props: OwnerPageProps) {
   const studioHref = conversationStudioEnabled() && conversationHomeEnabled()
     ? withLocation(`/${page.locale}/owner/${page.workspaceSlug}/conversation`, page.locationSlug)
     : undefined;
-  return <InsightsView locale={page.locale} workspaceSlug={page.workspaceSlug} workspaceId={page.ctx.workspace.id} timezone={page.ctx.workspace.timezone} locations={page.locations} model={model} instagramInsightsPanel={instagramInsightsPanel} instagramInsightsCanPull={instagramInsightsCanPull} rescanAllowed={allowed} nextStep={nextStep} rescan={allowed && <div className="owner-results-tools">{!nextStep && <p>{rescanOwnerCopy[page.locale].prompt}</p>}<RescanButton locale={page.locale} market={page.ctx.workspace.market} workspaceId={page.ctx.workspace.id} workspaceSlug={page.workspaceSlug} locationId={locationId} tier={page.ctx.workspace.tier} role={page.membership.role} consentPolicyVersion={currentScanConsentPolicyVersion()} /></div>} studioHref={studioHref} />;
+  const branchName = [...new Set([page.ctx.workspace.name, model.location?.name].filter(Boolean))].join(" · ");
+  const { locale, workspaceSlug } = page;
+  const comparisonJobId = model.comparisonHeadJobId;
+  const canRepair = locationId && comparisonJobId && model.comparisonState?.kind === "pending_diff"
+    && page.membership.role !== "viewer" && inScopeFor(page.membership, locationId);
+  async function repairAction() {
+    "use server";
+    if (!locationId || !comparisonJobId) return;
+    const member = await requireMembership(workspaceSlug, locale, { minRole: "manager", locationId });
+    try {
+      await repairMissingComparison(comparisonJobId, {
+        scope: { workspaceId: member.workspaceId, locationId, actorId: member.userId },
+      });
+    } catch {
+      console.warn("[workspace] comparison repair failed", { category: "comparison_repair_failed" });
+    }
+    revalidatePath(`/${locale}/owner/${workspaceSlug}/insights`);
+  }
+  return <InsightsView locale={page.locale} workspaceSlug={page.workspaceSlug} workspaceId={page.ctx.workspace.id} reminderActorId={page.membership.userId} timezone={page.ctx.workspace.timezone} locations={page.locations} model={model} instagramInsightsPanel={instagramInsightsPanel} instagramInsightsCanPull={instagramInsightsCanPull} rescanAllowed={allowed} nextStep={nextStep} rescan={allowed && <div className="owner-results-tools">{!nextStep && <p>{rescanOwnerCopy[page.locale].prompt}</p>}<RescanButton locale={page.locale} market={page.ctx.workspace.market} workspaceId={page.ctx.workspace.id} workspaceSlug={page.workspaceSlug} locationId={locationId} branchName={branchName} tier={page.ctx.workspace.tier} role={page.membership.role} consentPolicyVersion={currentScanConsentPolicyVersion()} /></div>} studioHref={studioHref} repairAction={canRepair ? repairAction : undefined} />;
 }

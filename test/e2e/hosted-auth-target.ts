@@ -14,7 +14,7 @@ export function hostedAuthTarget(env: Record<string, string | undefined>) {
     "NEON_AUTH_TEST_INBOX_URL",
     "NEON_AUTH_TEST_GOOGLE_EMAIL",
     "NEON_AUTH_TEST_GOOGLE_STATE",
-    "NEON_AUTH_TEST_LINK_TTL_MS",
+    "NEON_AUTH_TEST_CODE_TTL_MS",
   ] as const;
   if (
     required.some((key) => !env[key]) ||
@@ -52,9 +52,9 @@ export function hostedAuthTarget(env: Record<string, string | undefined>) {
   ) {
     throw new Error("hosted_auth_provider_not_isolated");
   }
-  const linkTtlMs = Number(env.NEON_AUTH_TEST_LINK_TTL_MS);
-  if (!Number.isInteger(linkTtlMs) || linkTtlMs < 1000 || linkTtlMs > 3600000)
-    throw new Error("hosted_auth_link_ttl_invalid");
+  const codeTtlMs = Number(env.NEON_AUTH_TEST_CODE_TTL_MS);
+  if (!Number.isInteger(codeTtlMs) || codeTtlMs < 1000 || codeTtlMs > 3600000)
+    throw new Error("hosted_auth_code_ttl_invalid");
   const inbox = new URL(env.NEON_AUTH_TEST_INBOX_URL!);
   if (inbox.protocol !== "https:" || inbox.username || inbox.password)
     throw new Error("hosted_auth_inbox_invalid");
@@ -78,7 +78,7 @@ export function hostedAuthTarget(env: Record<string, string | undefined>) {
     expiryRecipient,
     googleEmail: env.NEON_AUTH_TEST_GOOGLE_EMAIL!,
     googleState: env.NEON_AUTH_TEST_GOOGLE_STATE!,
-    linkTtlMs,
+    codeTtlMs,
   };
 }
 
@@ -94,6 +94,24 @@ export function hostedAuthMailRequest(
   return {
     recipient,
     inboxUrl: target.inbox,
-    inboxParams: { recipient, since },
+    inboxParams: { recipient, purpose: "sign-in", since },
+    codeTtlMs: target.codeTtlMs,
   };
+}
+
+export function readSignInCode(
+  mail: ReturnType<typeof hostedAuthMailRequest>,
+  body: unknown,
+  now = Date.now(),
+): string | null {
+  if (!body || typeof body !== "object") return null;
+  const message = body as Record<string, unknown>;
+  if (message.recipient !== mail.recipient || message.purpose !== "sign-in" ||
+      typeof message.code !== "string" || !/^\d{6}$/.test(message.code) ||
+      typeof message.receivedAt !== "string" || typeof message.expiresAt !== "string") return null;
+  const requested = Date.parse(mail.inboxParams.since);
+  const received = Date.parse(message.receivedAt);
+  const expires = Date.parse(message.expiresAt);
+  return requested <= received && received <= now && now < expires &&
+    expires <= received + mail.codeTtlMs ? message.code : null;
 }

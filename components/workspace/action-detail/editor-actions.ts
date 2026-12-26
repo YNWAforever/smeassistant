@@ -1,5 +1,4 @@
 import { recordCopyFollowUp } from "@/lib/workspace/client"
-import { copyFollowUpCopy } from "@/lib/workspace/copy-follow-up"
 import { toast } from "sonner"
 
 import type { DemoAssistantRunResponse } from "@/lib/pocket-assistant/contracts"
@@ -13,6 +12,7 @@ import { isOfferStaleCode } from "@/lib/workspace/offer-format"
 import { buildExportText } from "@/lib/workspace/format"
 import { ownerInputPatch } from "@/components/workspace/action-detail/helpers"
 import { campaignReviewCopy } from "./campaign-copy"
+import { deliveryMessage, type DeliveryFeedback } from "./delivery-feedback"
 import type { EditorState } from "@/components/workspace/action-detail/use-action-editor"
 
 /**
@@ -366,7 +366,6 @@ export function createEditorActions(state: EditorState) {
     if (!canDeliver || !selectedVersion) { toast.error(ac.toasts.onlyApproved); return }
     mutationPending.current = true
     setBusy(mode)
-    if (campaignReview) state.setCampaignReceipt(null)
     try {
       await deliverVersion(mode, selectedVersion)
     } finally {
@@ -376,99 +375,81 @@ export function createEditorActions(state: EditorState) {
   }
 
   async function deliverVersion(mode: "export" | "copy", selectedVersion: NonNullable<EditorState["selectedVersion"]>) {
-    const receiptRequest = exportVersion(selectedVersion.id, mode, ...actor).catch(() =>
-      ({ ok: false, error: "invalid_receipt", status: 0 } as const))
-    const active = () => !campaignReview || state.reviewActive.current
-    // Start on the click stack. Never hand the clipboard a stale or refused draft.
-    const pendingCopy = mode === "copy" ? beginClipboardWrite(
-      receiptRequest.then(receipt => receipt.ok && active() ? selectedVersion.body : null)
-    ) : undefined
-    const result = await receiptRequest
-    const copyApproved = async () => {
-      if (pendingCopy && await pendingCopy) return true
-      return result.ok && active() && copyToClipboard(selectedVersion.body)
-    }
-    // Access or the selected review may have changed during the server read.
-    if (campaignReview && !state.reviewActive.current) return
-    if (!result.ok && (result.error === "invalid_receipt" || result.error === "network")) {
-      const message = campaignReviewCopy[locale].receiptUnknown
-      if (campaignReview) state.setCampaignReceipt(message)
-      else toast.error(message)
-      return
-    }
-    // Full tasks retain their Markdown export. Studio sheets download plain text.
-    const download = () => {
-      const name = `${action.templateKey}-v${selectedVersion.version_no}`
-      if (campaignReview) return downloadText(`${name}.txt`, selectedVersion.body)
-      // Preserve implementation instructions and acceptance criteria for legacy tasks.
-      const text = buildExportText({
-        body: selectedVersion.body, altText: selectedVersion.alt_text, templateKey: action.templateKey,
-        acceptanceCriteria: selectedVersion.acceptanceCriteria, locale,
-      })
-      downloadText(`${name}.md`, text, "text/markdown;charset=utf-8")
-    }
-    if (result.ok && (campaignReview || selectedVersion.campaign === "pilot")) {
-      // The server receipt is authoritative even if the device refuses access.
-      // Keep both controls locked through the device operation and reminder.
-      const t = campaignReviewCopy[locale]
-      const { counted, usage } = result.data
-      const total = usage.allowance === null ? usage.approved_deliveries : `${usage.approved_deliveries} / ${usage.allowance}`
-      const receipt = `${counted ? t.counted : t.repeat} ${t.usage} ${total}`
-      let initiated = false
-      try {
-        if (mode === "copy") initiated = await copyApproved()
-        else {
-          download()
-          initiated = true
+    const active = () => state.activeDelivery.current === selectedVersion.id && (!campaignReview || state.reviewActive.current)
+    if (!active()) return
+    const previous = state.feedback
+    const local = previous && previous.mode === mode && (previous.outcome === "failed" || previous.outcome === "retry") ? previous : null
+    let receipt = local ? local.receipt : null
+    let pendingCopy: Promise<boolean> | undefined
+    if (!receipt) {
+      const member = actor[0]
+      const request = (member
+        ? exportVersion(selectedVersion.id, mode, { ...member, workspaceId })
+        : exportVersion(selectedVersion.id, mode)).catch(() => ({ ok: false, error: "invalid_receipt", status: 0 } as const))
+      if (mode === "copy") pendingCopy = beginClipboardWrite(
+        request.then(result => result.ok && !result.data.needsGesture && active() ? selectedVersion.body : null)
+      )
+      const result = await request
+      if (!active()) return
+      if (!result.ok) {
+        if (result.status >= 500 || result.error === "invalid_receipt" || result.error === "network") {
+          state.setFeedback({ mode, outcome: "unknown" })
+        } else if (result.error === "allowance_exceeded") {
+          setAllowanceBlocked({ approvedDeliveries: null, allowance: null })
+        } else if (result.error === "not_approved") {
+          state.setFeedback(null)
+          toast.error(ac.toasts.notApproved)
+          if (campaignReview) setConflict(true)
+          router.refresh()
+        } else {
+          if ([401, 403, 404].includes(result.status)) state.setFeedback(null)
+          failureToast(result)
         }
-      } catch {
-        // A browser can reject the blob or the synthetic download click.
+        return
       }
-      if (campaignReview && !state.reviewActive.current) return
-      const outcome = initiated ? (mode === "copy" ? t.copied : t.started) : (mode === "copy" ? t.copyFailed : t.downloadFailed)
-      const message = `${outcome} ${receipt}`
-      if (campaignReview) state.setCampaignReceipt(message)
-      else if (initiated) toast.success(message)
-      else toast.error(message)
-      if (initiated) {
-        const reminder = await recordCopyFollowUp(action.id, { versionId: selectedVersion.id, decision: "pending", mode, locale }, ...actor)
-        if (campaignReview && !state.reviewActive.current) return
-        // A prior posting report permanently retires this version's automatic reminder, even after withdrawal.
-        const retired = !reminder.ok && reminder.status === 409 && reminder.error === "follow_up_changed"
-        if (!reminder.ok && !retired) {
-          if (!campaignReview) toast.message(t.reminderFailed)
-          else if ([401, 403, 404].includes(reminder.status)) reviewActions?.onRevoked?.()
-          else state.setCampaignReceipt(`${message} · ${t.reminderFailed}`)
-        }
+      receipt = result.data
+      if (receipt.needsGesture) {
+        state.setFeedback({ mode, receipt, outcome: "retry" })
+        router.refresh()
+        return
       }
-      setAllowanceBlocked(null)
-      router.refresh()
-      return
-    }
-    if (!result.ok) {
-      if (result.error === "allowance_exceeded") { setAllowanceBlocked({ approvedDeliveries: null, allowance: null }); return }
-      if (result.error === "not_approved") {
-        toast.error(ac.toasts.notApproved)
-        if (campaignReview) { setConflict(true); router.refresh() }
-      }
-      else failureToast(result)
-      return
     }
     setAllowanceBlocked(null)
-    if (mode === "export") {
-      download()
-    } else {
-      const copied = await copyApproved()
-      if (!copied) {
-        toast.error(ac.toasts.clipboard)
-        // The delivery is recorded either way. A first copy still says usage went
-        // up; a repeat must not then claim "Approved text copied" over the error.
-        router.refresh(); return
+    let initiated = false
+    try {
+      if (mode === "copy") {
+        initiated = Boolean(pendingCopy && await pendingCopy) || (active() && await copyToClipboard(selectedVersion.body))
+      } else {
+        const name = `${action.templateKey}-v${selectedVersion.version_no}`
+        if (campaignReview) downloadText(`${name}.txt`, selectedVersion.body)
+        else downloadText(`${name}.md`, buildExportText({
+          body: selectedVersion.body, altText: selectedVersion.alt_text, templateKey: action.templateKey,
+          acceptanceCriteria: selectedVersion.acceptanceCriteria, locale,
+        }), "text/markdown;charset=utf-8")
+        initiated = true
       }
-      const followUp = await recordCopyFollowUp(action.id, { versionId: selectedVersion.id, decision: "pending", locale }, ...actor)
-      if (!followUp.ok) toast.message(copyFollowUpCopy[locale].unavailable)
+    } catch {
+      initiated = false
     }
-    toast.success(result.data.counted ? ac.toasts.counted : (mode === "copy" ? ac.toasts.copiedAgain : ac.toasts.exportedAgain))
+    if (!active()) return
+    const feedback: DeliveryFeedback = { mode, receipt, outcome: initiated ? "success" : "failed" }
+    const campaign = campaignReview || selectedVersion.campaign === "pilot"
+    state.setFeedback(feedback)
+    if (!campaignReview) {
+      const message = deliveryMessage(feedback, locale)
+      if (!initiated) toast.error(!campaign && mode === "copy" ? ac.toasts.clipboard : message)
+      else toast.success(!campaign && mode === "copy" && !receipt.counted ? ac.toasts.copiedAgain : message)
+    }
+    if (initiated && (campaign || mode === "copy")) {
+      const reminder = await recordCopyFollowUp(action.id, {
+        versionId: selectedVersion.id, decision: "pending", ...(campaign && { mode }), locale,
+      }, ...actor)
+      if (!active()) return
+      if (!reminder.ok && !(reminder.status === 409 && reminder.error === "follow_up_changed")) {
+        if (campaignReview && [401, 403, 404].includes(reminder.status)) reviewActions?.onRevoked?.()
+        else state.setFeedback({ ...feedback, reminderFailed: true })
+      }
+    }
     router.refresh()
   }
 

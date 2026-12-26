@@ -10,6 +10,10 @@ export function assertLocalOrigin(value: string): string {
 export function isolatedEnv(input: { app: string; api: string; llm: string; databaseUrl: string; identitySecret: string }): NodeJS.ProcessEnv {
   for (const url of [input.app, input.api, input.llm]) assertLocalOrigin(url);
   const env: NodeJS.ProcessEnv = { NODE_ENV: "development" };
+  for (const key of [
+    "NEXT_PUBLIC_HK_WHATSAPP_NUMBER", "NEXT_PUBLIC_HK_PHONE_NUMBER", "NEXT_PUBLIC_HK_CONTACT_EMAIL",
+    "NEXT_PUBLIC_TW_LINE_URL", "NEXT_PUBLIC_TW_PHONE_NUMBER", "NEXT_PUBLIC_TW_CONTACT_EMAIL",
+  ]) if (process.env[key]?.trim()) env[key] = process.env[key]!.trim();
   if (process.env.CONVERSATION_STUDIO_ENABLED === "true") {
     env.STUDIO_CAMPAIGN_ENABLED = "true";
     env.STUDIO_CAMPAIGN_WORKSPACE_IDS = campaignFixtureIds;

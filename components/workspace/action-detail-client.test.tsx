@@ -31,7 +31,17 @@ async function confirmSavedVersion(name: string) {
   await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name })); });
 }
 
-const clientMocks = vi.hoisted(() => ({ markApplied: vi.fn(), retractApplied: vi.fn(), runAction: vi.fn(), approveVersion: vi.fn(), exportVersion: vi.fn(), recordCopyFollowUp: vi.fn(), saveBrandFacts: vi.fn(), saveAssistantVersion: vi.fn() }));
+const clientMocks = vi.hoisted(() => ({
+  markApplied: vi.fn(), retractApplied: vi.fn(), runAction: vi.fn(), approveVersion: vi.fn(), exportVersion: vi.fn(),
+  checkExportReceipt: vi.fn(async (_versionId: string, _mode: string) => ({
+    ok: true as const,
+    data: null as null | {
+      deliveryId: string; counted: boolean; receiptCounted?: boolean;
+      usage: { period: string; approved_deliveries: number; allowance: number | null } | null;
+    },
+  })),
+  recordCopyFollowUp: vi.fn(), saveBrandFacts: vi.fn(), saveAssistantVersion: vi.fn(),
+}));
 const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn(), replace: vi.fn() }));
 const toastMocks = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), message: vi.fn() }));
 
@@ -42,12 +52,13 @@ vi.mock("@/lib/workspace/client", async (importOriginal) => ({
   runAction: clientMocks.runAction,
   approveVersion: clientMocks.approveVersion,
   exportVersion: clientMocks.exportVersion,
+  checkExportReceipt: clientMocks.checkExportReceipt,
   recordCopyFollowUp: clientMocks.recordCopyFollowUp,
   saveBrandFacts: clientMocks.saveBrandFacts,
   saveAssistantVersion: clientMocks.saveAssistantVersion,
 }));
 vi.mock("sonner", () => ({ toast: toastMocks }));
-const downloadMocks = vi.hoisted(() => ({ beginClipboardWrite: vi.fn(), copyToClipboard: vi.fn(async () => true), downloadText: vi.fn() }));
+const downloadMocks = vi.hoisted(() => ({ beginClipboardWrite: vi.fn(), copyToClipboard: vi.fn(async (_text: string): Promise<boolean> => true), downloadText: vi.fn() }));
 vi.mock("@/lib/download", () => downloadMocks);
 
 vi.mock("next/navigation", () => ({
@@ -415,6 +426,7 @@ describe("Studio campaign review", () => {
     clientMocks.approveVersion.mockReset();
     clientMocks.exportVersion.mockReset();
     clientMocks.recordCopyFollowUp.mockResolvedValue({ ok: true, data: { id: "record" } });
+    clientMocks.checkExportReceipt.mockReset().mockResolvedValue({ ok: true, data: null });
     downloadMocks.copyToClipboard.mockResolvedValue(true);
   });
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -602,7 +614,7 @@ describe("Studio campaign review", () => {
     await act(async () => { fireEvent.click(copyButton); });
     expect(copyButton).toBeEnabled();
     expect(screen.getByRole("button", { name: "Download text" })).toBeEnabled();
-    expect(screen.getByRole("status")).toHaveTextContent(/try again/i);
+    expect(screen.getByRole("status")).toHaveTextContent("Checking whether the export was recorded…");
     expect(downloadMocks.copyToClipboard).not.toHaveBeenCalled();
     expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
     await act(async () => { fireEvent.click(copyButton); });
@@ -635,6 +647,27 @@ describe("Studio campaign review", () => {
     expect(text).toBe(edit.body);
     expect(downloadMocks.copyToClipboard).not.toHaveBeenCalled();
     expect(clientMocks.recordCopyFollowUp).toHaveBeenCalledOnce();
+  });
+
+  it("restores a counted Studio receipt for one explicit local retry without another export", async () => {
+    clientMocks.checkExportReceipt.mockImplementation(async (_id: string, mode: string) => mode === "copy"
+      ? { ok: true, data: { deliveryId: "d-restored", counted: false, receiptCounted: true, usage: { period: "2026-12", approved_deliveries: 3, allowance: 3 } } }
+      : { ok: true, data: null });
+    const approved = versionRow({ ...original, approval_state: "approved", delivery_state: "exported",
+      first_exported_at: "2026-12-20T00:00:00Z" });
+    renderLive(<StudioDraftProvider locale="en" workspaceSlug="shop" workspaceId="ws" userId="owner">
+      <CampaignReview locale="en" workspaceSlug="shop" workspaceId="ws" userId="owner" locationSlug="central" conversationId="chat"
+        requestId="request" review={campaign(approved)} />
+    </StudioDraftProvider>);
+    expect(await screen.findByRole("button", { name: /^Copy again$/ })).toBeEnabled();
+    expect(screen.getByRole("status")).toHaveTextContent("Export counted. Copy again at no extra cost. Monthly usage 3 / 3");
+    expect(screen.getByRole("textbox", { name: "Text to copy" })).toHaveValue(approved.body);
+    expect(screen.queryByRole("button", { name: /^Copy$/ })).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^Copy again$/ })); });
+    expect(clientMocks.exportVersion).not.toHaveBeenCalled();
+    expect(downloadMocks.copyToClipboard).toHaveBeenCalledWith(approved.body);
+    expect(clientMocks.recordCopyFollowUp).toHaveBeenCalledOnce();
+    expect(screen.getByRole("status")).toHaveTextContent("Text copied. One delivery counted. Monthly usage 3 / 3");
   });
 
   it("cancels the deferred clipboard payload if the review closes during authorization", async () => {
@@ -678,6 +711,31 @@ describe("Studio campaign review", () => {
     expect(screen.getByText("HK$80")).toBeVisible();
   });
 
+  it.each([
+    ["en", "Copy text", "Download text file"],
+    ["zh-HK", "複製", "下載文字檔"],
+    ["zh-TW", "複製", "下載文字檔"],
+  ] as const)("QA24 keeps the approved delivery branch localized in %s", (locale, copyText, download) => {
+    const value = detail("visibility-content");
+    value.versions = [versionRow({ id: "ver-1", version_no: 1, approval_state: "approved", delivery_state: "export_ready" })];
+    renderLive(<ActionDetailClient locale={locale} workspaceSlug="shop" workspaceId="ws-1" timezone="Asia/Hong_Kong" role="owner" inScope location="yik-yam"
+      detail={value} auditRows={[]} locations={[{ slug: "yik-yam", name: "Yik Yam" }]} approvedAssets={[]} />);
+    expect(screen.getAllByRole("button", { name: copyText })[0]).toBeEnabled();
+    expect(screen.getAllByRole("button", { name: download })[0]).toBeEnabled();
+  });
+
+  it.each([
+    ["en", "Record requested changes"],
+    ["zh-HK", "記低呢版要改"],
+    ["zh-TW", "記錄修改要求"],
+  ] as const)("QA24 localizes the changes-requested branch in %s", (locale, label) => {
+    const value = detail("visibility-content");
+    value.versions = [versionRow({ id: "ver-1", version_no: 1, approval_state: "draft" })];
+    renderLive(<ActionDetailClient locale={locale} workspaceSlug="shop" workspaceId="ws-1" timezone="Asia/Hong_Kong" role="owner" inScope location="yik-yam"
+      detail={value} auditRows={[]} locations={[{ slug: "yik-yam", name: "Yik Yam" }]} approvedAssets={[]} />);
+    expect(screen.getByText(label, { selector: "button" })).toBeInTheDocument();
+  });
+
   it.each(["Copy", "Download text"])("keeps the receipt and skips the reminder after a failed %s", async name => {
     renderLive(<ActionDetailClient {...campaign({ ...edit, approval_state: "approved" })} />);
     clientMocks.exportVersion.mockResolvedValueOnce({ ok: true, data: { counted: true, usage: { approved_deliveries: 4, allowance: 12 } } });
@@ -685,12 +743,20 @@ describe("Studio campaign review", () => {
     else downloadMocks.downloadText.mockImplementationOnce(() => { throw new Error("unavailable"); });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
     expect(screen.getByRole("status")).toHaveTextContent(/4.*12/);
-    expect(screen.getByRole("status")).toHaveTextContent(/try again/i);
-    expect(screen.getByRole("status")).toHaveTextContent("One delivery counted.");
-    expect(screen.getByRole("button", { name })).toBeEnabled();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      name === "Copy" ? "Export counted. Copy again at no extra cost." : "The download could not start. Try again or copy the text. One delivery counted.",
+    );
+    const retry = screen.getByRole("button", { name: name === "Copy" ? "Copy again" : "Start download again" });
+    expect(retry).toBeEnabled();
     expect(screen.queryByText("Did you post this version?")).toBeNull();
     expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
     expect(clientMocks.markApplied).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(retry); });
+    expect(clientMocks.exportVersion).toHaveBeenCalledOnce();
+    expect(screen.getByRole("status")).toHaveTextContent(name === "Copy" ? "Text copied." : "Download started.");
+    if (name === "Copy") expect(downloadMocks.copyToClipboard).toHaveBeenLastCalledWith(edit.body);
+    else expect(downloadMocks.downloadText).toHaveBeenLastCalledWith("offer-instagram-post-v3.txt", edit.body);
+    expect(clientMocks.recordCopyFollowUp).toHaveBeenCalledOnce();
   });
 
   it.each([["Copy", "Text copied."], ["Download text", "Download started."]] as const)(
@@ -836,7 +902,7 @@ describe("owner step controls", () => {
     expect(clientMocks.exportVersion).not.toHaveBeenCalled();
   });
 
-  it("retains the published receipt under Why when a historical superseded version is selected", () => {
+  it("retains the published receipt under Why when a historical superseded version is selected", async () => {
     const value = detail("review-response");
     value.versions = [
       versionRow({ id: "current-draft", version_no: 3, approval_state: "draft", body: "New draft" }),
@@ -849,7 +915,7 @@ describe("owner step controls", () => {
         mayAct: false, canPublish: false, canDelete: false,
         deliveries: [{ id: "published-receipt", versionId: "published-old-version", state: "published", reason: null,
           verifiedAt: "2026-10-18T10:00:00Z", createdAt: "2026-10-18T09:59:00Z" }] }} />);
-    const receipt = screen.getByText(copy.en.workspace.publish.state.published);
+    const receipt = await screen.findByText(copy.en.workspace.publish.state.published);
     const why = receipt.closest("details.owner-workflow-disclosure");
     expect(why).not.toBeNull();
     expect(why?.hasAttribute("open")).toBe(false);
@@ -1685,10 +1751,16 @@ describe("the Before and after measurement card", () => {
     expect(document.body.textContent ?? "").not.toMatch(/·\s*exported\b/);
   });
 
-  it("renders the recorded basis for a non-null attribution_basis", () => {
-    mountOnEvidenceTab([{ ...baseMeasurement, fact_type: "Attributed", attribution_basis: "verified" }]);
+  it("preserves the historical on-site basis for a legacy measurement", () => {
+    mountOnEvidenceTab([{ ...baseMeasurement, fact_type: "Attributed", attribution_basis: "legacy_verified" }]);
     expect(screen.getByText(/verified on site/)).toBeInTheDocument();
     expect(screen.queryByText(/basis not recorded/)).toBeNull();
+  });
+
+  it("renders verified application without claiming an on-site check", () => {
+    mountOnEvidenceTab([{ ...baseMeasurement, fact_type: "Attributed", attribution_basis: "verified" }]);
+    expect(screen.getByText(/application verified/)).toBeInTheDocument();
+    expect(screen.queryByText(/verified on site/)).toBeNull();
   });
 });
 
@@ -2076,7 +2148,7 @@ describe("offer promotion actions (P4.1)", () => {
       await act(async () => { fireEvent.click(pageButton(/^Download text file/)); });
       expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
       expect(toastMocks.error).toHaveBeenCalledWith(expect.stringMatching(/could not start.*One delivery counted.*2 \/ 10/i));
-      expect(pageButton(/^Download text file/)).toBeEnabled();
+      expect(pageButton(/^Start download again/)).toBeEnabled();
     });
 
     it.each([undefined, "inactive"] as const)("keeps ordinary task downloads outside the pilot (%s)", async campaign => {
@@ -2307,6 +2379,24 @@ describe("copying an approved version", () => {
     );
   }
 
+  it("QA21 retries a denied copy locally without losing the counted receipt", async () => {
+    downloadMocks.copyToClipboard.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    clientMocks.exportVersion.mockResolvedValue({
+      ok: true, data: { deliveryId: "d1", counted: true, usage: { period: "2026-12", approved_deliveries: 3, allowance: 3 } },
+    });
+    mountApproved();
+    await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: /^Copy text/ })[0]); });
+    expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
+    expect(screen.getByText(/Export counted.*3 \/ 3/)).toBeVisible();
+    const text = downloadMocks.copyToClipboard.mock.calls[0]?.[0] ?? "";
+    expect(screen.getByRole("textbox", { name: "Text to copy" })).toHaveValue(text);
+    await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: "Copy again" })[0]); });
+    expect(clientMocks.exportVersion).toHaveBeenCalledOnce();
+    expect(downloadMocks.copyToClipboard).toHaveBeenLastCalledWith(text);
+    expect(clientMocks.recordCopyFollowUp).toHaveBeenCalledOnce();
+    expect(screen.getByText(/Text copied.*3 \/ 3/)).toBeVisible();
+  });
+
   it("does not claim the text was copied when the clipboard refused it", async () => {
     downloadMocks.copyToClipboard.mockResolvedValue(false);
     clientMocks.exportVersion.mockResolvedValue({ ok: true, data: { counted: false } });
@@ -2315,6 +2405,26 @@ describe("copying an approved version", () => {
     expect(toastMocks.error).toHaveBeenCalledWith("Clipboard unavailable; copy the text manually.");
     expect(JSON.stringify(toastMocks.success.mock.calls)).not.toContain("Approved text copied");
     expect(clientMocks.recordCopyFollowUp).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["zh-HK", "今次匯出已計咗一次。再複製唔會扣多次。", "再複製"],
+    ["zh-TW", "這次匯出已計入用量。再次複製不會重複計次。", "再次複製"],
+  ] as const)("QA21 localises a denied copy and retries locally in %s", async (locale, message, retry) => {
+    downloadMocks.copyToClipboard.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    clientMocks.exportVersion.mockResolvedValue({
+      ok: true, data: { deliveryId: "d1", counted: true, usage: { period: "2026-12", approved_deliveries: 3, allowance: 3 } },
+    });
+    const value = detail(DRAFTED_KEY);
+    value.versions = [versionRow({ id: "ver-1", version_no: 1, approval_state: "approved", delivery_state: "exported" })];
+    renderLive(<ActionDetailClient locale={locale} workspaceSlug="kam-man-house" workspaceId="ws-1" timezone="Asia/Hong_Kong" role="owner" inScope location="yik-yam"
+      detail={value} auditRows={[]} locations={[{ slug: "yik-yam", name: "Yik Yam" }]} approvedAssets={[]} />);
+    await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: /^(Copy text|複製)$/ })[0]); });
+    expect(screen.getByRole("status")).toHaveTextContent(message);
+    expect(screen.getByRole("textbox", { name: /^(Text to copy|可複製嘅文字|可複製的文字)$/ })).toHaveValue("draft body");
+    await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: retry })[0]); });
+    expect(clientMocks.exportVersion).toHaveBeenCalledOnce();
+    expect(downloadMocks.copyToClipboard).toHaveBeenCalledTimes(2);
   });
 
   it("still confirms a successful repeat copy", async () => {

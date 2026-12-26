@@ -43,6 +43,8 @@ export type RunPublishDeps = {
   repository?: RunPublishRepository;
   fetchImpl?: typeof fetch;
   withToken?: typeof withGbpAccessToken;
+  requireCurrentConnection?: () => Promise<void>;
+  beforeWrite?: () => Promise<boolean>;
 };
 
 /** A Google refusal that proves nothing was written, as its reason code; null when the code is not one. */
@@ -62,7 +64,7 @@ function definiteFailure(code: GbpError["code"]): PublishFailureReason | null {
 const isUnauthorized = (error: unknown): boolean => error instanceof GbpError && error.code === "unauthorized";
 
 export async function runPublish(
-  input: { workspaceId: string; deliveryId: string; actorId: string; reviewName: string; body: string },
+  input: { workspaceId: string; deliveryId: string; actorId: string; reviewName: string; body: string; reviewRevision?: string },
   deps: RunPublishDeps = {},
 ): Promise<RunPublishResult> {
   const repository = deps.repository ?? publishingRepository();
@@ -80,12 +82,21 @@ export async function runPublish(
       if (isUnauthorized(error) || !(error instanceof GbpError)) throw error;
       return { kind: "failed", reason: definiteFailure(error.code) ?? "provider_unavailable" };
     }
+    if (input.reviewRevision && current.revision !== input.reviewRevision) return { kind: "failed", reason: "review_binding_changed" };
     if (current.replyComment) {
       return sameReply(current.replyComment, input.body)
-        ? { kind: "published", receipt: { review_name: current.name, reply_update_time: current.replyUpdateTime } }
+        ? { kind: "failed", reason: "already_present" }
         : { kind: "failed", reason: "already_replied" };
     }
 
+    await deps.requireCurrentConnection?.();
+    if (deps.beforeWrite) {
+      try {
+        if (!await deps.beforeWrite()) return { kind: "uncertain" };
+      } catch {
+        return { kind: "uncertain" };
+      }
+    }
     // (b) The one write. Only a refusal Google states proves it did not land.
     mayHaveWritten = true;
     try {
@@ -93,14 +104,18 @@ export async function runPublish(
     } catch (error) {
       const definite = error instanceof GbpError ? definiteFailure(error.code) : null;
       if (isUnauthorized(error) || definite) mayHaveWritten = false;
-      if (isUnauthorized(error)) throw error;
+      if (isUnauthorized(error)) {
+        if (input.reviewRevision) return { kind: "failed", reason: "connection_expired" };
+        throw error;
+      }
       return definite ? { kind: "failed", reason: definite } : { kind: "uncertain" };
     }
 
     // (c) Verify. Anything short of reading our own body back is uncertain.
     try {
       const after = await getReview(token, input.reviewName, fetchImpl);
-      if (after.replyComment && sameReply(after.replyComment, input.body)) {
+      if (after.replyComment && sameReply(after.replyComment, input.body) &&
+        (!input.reviewRevision || input.reviewRevision === after.revision)) {
         return { kind: "published", receipt: { review_name: after.name, reply_update_time: after.replyUpdateTime } };
       }
     } catch {

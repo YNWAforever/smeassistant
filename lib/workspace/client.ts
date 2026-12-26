@@ -17,14 +17,21 @@ import { LOCALE_HEADER } from "@/lib/funnel/locale-redirect";
  * per (version, mode) and remembers it in sessionStorage, so a retry after a
  * dropped response can never count a second delivery (guardrail 7).
  */
-export type MutationActor = { userId: string; revoke: () => void };
+export type MutationActor = { userId: string; workspaceId?: string; revoke: () => void };
 export type ClientResult<T> = { ok: true; data: T } | { ok: false; status: number; error: string };
 
 export type RunActionResult = { runId: string; state: "succeeded" | "failed"; versionId?: string; versionNo?: number; factsNeeded?: string[]; error?: string; usagePending?: boolean };
 export type SaveVersionResult = { versionId: string; versionNo: number };
 export type ApproveVersionResult = { state: "approved"; delivery_state: "export_ready"; idempotent: boolean };
 export type DecideVersionResult = { state: "changes_requested" | "rejected" };
-export type ExportVersionResult = { deliveryId: string; counted: boolean; usage: { period: string; approved_deliveries: number; allowance: number | null } };
+export type ExportVersionResult = {
+  deliveryId: string;
+  counted: boolean;
+  receiptCounted?: boolean;
+  usage: { period: string; approved_deliveries: number; allowance: number | null } | null;
+  usagePending?: boolean;
+  needsGesture?: boolean;
+};
 export type UpdateActionResult = { action: ActionOverview };
 /**
  * POST /api/actions with run:true already reports the run's real outcome --
@@ -239,12 +246,26 @@ export function mintIdempotencyKey(): string {
   return toBase64Url(bytes);
 }
 
-/** The key for (versionId, mode): minted once, then re-used for every retry in this tab. */
-export function idempotencyKeyFor(versionId: string, mode: ExportMode): string {
-  const name = `${KEY_PREFIX}${versionId}.${mode}`;
+function intentName(versionId: string, mode: ExportMode, actor?: MutationActor) {
+  const scope = actor ? `${actor.userId}.${actor.workspaceId ?? ""}.` : "";
+  return `${KEY_PREFIX}${scope}${versionId}.${mode}`;
+}
+
+function rememberedKey(name: string) {
+  try {
+    const existing = storage()?.getItem(name);
+    if (existing && /^[A-Za-z0-9_-]{16,64}$/.test(existing)) return existing;
+  } catch {
+    return memoryKeys.get(name);
+  }
+  return memoryKeys.get(name);
+}
+
+export function idempotencyKeyFor(versionId: string, mode: ExportMode, actor?: MutationActor): string {
+  const name = intentName(versionId, mode, actor);
+  const existing = rememberedKey(name);
+  if (existing) return existing;
   const store = storage();
-  const existing = store ? store.getItem(name) : memoryKeys.get(name) ?? null;
-  if (existing && /^[A-Za-z0-9_-]{16,64}$/.test(existing)) return existing;
   const key = mintIdempotencyKey();
   if (store) {
     try {
@@ -259,28 +280,71 @@ export function idempotencyKeyFor(versionId: string, mode: ExportMode): string {
 }
 
 /** Test/reset hook: drop the remembered key for a version + mode. */
-export function forgetIdempotencyKey(versionId: string, mode: ExportMode): void {
-  const name = `${KEY_PREFIX}${versionId}.${mode}`;
+export function forgetIdempotencyKey(versionId: string, mode: ExportMode, actor?: MutationActor): void {
+  const name = intentName(versionId, mode, actor);
   memoryKeys.delete(name);
-  const store = storage();
-  if (store) store.removeItem(name);
+  try { storage()?.removeItem(name); } catch { return; }
+}
+
+export function clearExportIntents(): void {
+  memoryKeys.clear();
+  try {
+    const store = storage();
+    if (store) for (const name of Object.keys(store)) if (name.startsWith(KEY_PREFIX)) store.removeItem(name);
+  } catch { return; }
+}
+
+function validReceipt(receipt: ExportVersionResult | null, scoped: boolean): receipt is ExportVersionResult {
+  if (typeof receipt?.deliveryId !== "string" || !receipt.deliveryId.trim() || typeof receipt.counted !== "boolean") return false;
+  if (scoped && (typeof receipt.receiptCounted !== "boolean" || (receipt.counted && !receipt.receiptCounted))) return false;
+  const usage = receipt.usage;
+  if (usage === null) return scoped && receipt.usagePending === true;
+  return !receipt.usagePending && typeof usage?.period === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(usage.period) &&
+    Number.isSafeInteger(usage.approved_deliveries) && usage.approved_deliveries >= 0 &&
+    (usage.allowance === null || (Number.isSafeInteger(usage.allowance) && usage.allowance >= 0));
+}
+
+const invalidReceipt = { ok: false, status: 200, error: "invalid_receipt" } as const;
+
+function exportRequest(actor?: MutationActor, key?: string) {
+  const headers = new Headers(JSON_HEADERS);
+  if (actor?.workspaceId) headers.set("x-sme-expected-workspace", actor.workspaceId);
+  if (key) headers.set("x-sme-export-key", key);
+  return { headers, signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(15000) : undefined };
+}
+
+export async function checkExportReceipt(versionId: string, mode: ExportMode, actor: MutationActor, key?: string): Promise<ClientResult<ExportVersionResult | null>> {
+  const result = await request<{ versionId: string; mode: ExportMode; receipt: ExportVersionResult | null }>(
+    `/api/versions/${encodeURIComponent(versionId)}/export?mode=${mode}`,
+    { method: "GET", cache: "no-store", ...exportRequest(actor, key) }, actor,
+  );
+  if (!result.ok) return result;
+  if (result.data?.versionId !== versionId || result.data.mode !== mode) return invalidReceipt;
+  const receipt = result.data.receipt;
+  if (receipt !== null && (!validReceipt(receipt, true) || receipt.counted)) return invalidReceipt;
+  return { ok: true, data: receipt };
 }
 
 export async function exportVersion(versionId: string, mode: ExportMode, actor?: MutationActor): Promise<ClientResult<ExportVersionResult>> {
-  const idempotency_key = idempotencyKeyFor(versionId, mode);
-  const result = await post<ExportVersionResult>(`/api/versions/${encodeURIComponent(versionId)}/export`, { mode, idempotency_key }, actor);
-  if (!result.ok) return result;
-  const receipt = result.data;
-  const usage = receipt?.usage;
-  // A truncated 200 may follow a committed charge. Keep the key, but never
-  // authorize a device operation or a reminder with an incomplete receipt.
-  if (typeof receipt?.deliveryId !== "string" || !receipt.deliveryId.trim() || typeof receipt.counted !== "boolean" ||
-      typeof usage?.period !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(usage.period) ||
-      !Number.isSafeInteger(usage.approved_deliveries) || usage.approved_deliveries < 0 ||
-      (usage.allowance !== null && (!Number.isSafeInteger(usage.allowance) || usage.allowance < 0))) {
-    return { ok: false, status: 200, error: "invalid_receipt" };
+  const previous = rememberedKey(intentName(versionId, mode, actor));
+  if (!previous && actor?.workspaceId) {
+    const prior = await checkExportReceipt(versionId, mode, actor);
+    if (!prior.ok) return prior;
+    if (prior.data) return { ok: true, data: { ...prior.data, needsGesture: true } };
   }
-  return result;
+  const key = previous ?? idempotencyKeyFor(versionId, mode, actor);
+  const result = await request<ExportVersionResult & { versionId: string; mode: ExportMode }>(
+    `/api/versions/${encodeURIComponent(versionId)}/export`,
+    { method: "POST", ...exportRequest(actor), body: JSON.stringify({ mode, idempotency_key: key }) }, actor,
+  );
+  if (result.ok && validReceipt(result.data, Boolean(actor?.workspaceId)) &&
+      (!actor?.workspaceId || (result.data.versionId === versionId && result.data.mode === mode))) return result;
+  const failure = result.ok ? invalidReceipt : result;
+  if (actor?.workspaceId && (failure.status >= 500 || failure.error === "network" || failure.error === "invalid_receipt")) {
+    const recovered = await checkExportReceipt(versionId, mode, actor, key);
+    if (recovered.ok && recovered.data) return { ok: true, data: { ...recovered.data, needsGesture: true } };
+  }
+  return failure;
 }
 
 // ---------------------------------------------------------------------------
@@ -294,7 +358,7 @@ export type MyMailPreferences = { rescanComplete?: boolean; regressionAlert?: bo
 export type InviteMemberResult = { memberId: string };
 export type MemberPatch = { role?: "manager" | "viewer"; location_scope?: string[] | null };
 export type BrandInput = { voice: string; approved_claims: string[]; prohibited_terms: string[]; languages: string[]; facts: Record<string, string>;expectedRevisionId?:string|null };
-export type ConfirmInstagramHandleResult = { ok: true; handle: string };
+export type ConfirmInstagramHandleResult = { ok: true; handle: string | null; revision: number };
 
 function patch<T>(url: string, body: unknown): Promise<ClientResult<T>> {
   return request<T>(url, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body ?? {}) });
@@ -348,8 +412,18 @@ export function saveBrandFacts(workspaceId: string, facts: Record<string, string
   return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/brand`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ facts }) });
 }
 
-export function confirmInstagramHandle(workspaceId: string, handle: string, locale?: string): Promise<ClientResult<ConfirmInstagramHandleResult>> {
-  return post(`/api/workspaces/${encodeURIComponent(workspaceId)}/instagram-handle`, locale ? { handle, locale } : { handle });
+export async function confirmInstagramHandle(workspaceId: string, input: {
+  locationId: string; expectedRevision: number; handle: string | null; locale: Locale;
+}): Promise<ClientResult<ConfirmInstagramHandleResult>> {
+  const result = await post<ConfirmInstagramHandleResult>(`/api/workspaces/${encodeURIComponent(workspaceId)}/instagram-handle`, input);
+  if (!result.ok) return result;
+  const saved = result.data;
+  if (saved?.ok !== true || !Number.isSafeInteger(saved.revision) || saved.revision < 1 ||
+      (saved.revision !== input.expectedRevision && saved.revision !== input.expectedRevision + 1) ||
+      (input.handle === null ? saved.handle !== null : typeof saved.handle !== "string" || !saved.handle)) {
+    return { ok: false, status: 200, error: "invalid_response" };
+  }
+  return result;
 }
 
 /**

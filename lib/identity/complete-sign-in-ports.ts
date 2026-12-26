@@ -40,10 +40,10 @@ async function finishClaim(user: SessionUser, flow: AuthFlow): Promise<string | 
     slug: flow.claim,
     sessionUser: { id: user.id, email: user.email ?? null },
     lookupJobBySlug: claimsRepository.jobBySlug,
-    findWorkspaceForUser: async (userId) => {
-      const result = await findOwnedWorkspace(userId);
-      if (result.error) throw new Error("workspace lookup failed");
-      return result.data ? { id: result.data.workspaceId } : null;
+    findWorkspaceForUser: async (userId, workspaceId) => {
+      if (!workspaceId) return null;
+      const membership = await membershipRepository.accepted(userId, workspaceId);
+      return membership?.role === "owner" && membership.location_scope === null ? { id: workspaceId } : null;
     },
   });
   if (outcome.kind === "unavailable") return null;

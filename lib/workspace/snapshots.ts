@@ -1,4 +1,6 @@
-import type { SnapshotRepository } from "@/lib/repositories/snapshots";
+import type { SnapshotComparisonContext, SnapshotRepository } from "@/lib/repositories/snapshots";
+import { WEIGHTS } from "@sme-scanner/scoring";
+import { ambiguousInstagramFinding, limitedInstagramModule, publicInstagram, unavailableInstagram } from "@/lib/scan/instagram-limit";
 import { runWebsiteChecks, type WebsiteChecks } from "@/lib/website/checks";
 import { deriveMetrics, type SnapshotMetrics } from "./metrics";
 import { deriveModuleStates, type ModuleStates } from "./module-states";
@@ -68,8 +70,43 @@ export interface ScanDiffRow {
   created_at: string;
 }
 
+export type ComparisonStateKind =
+  | "first_scan" | "no_place" | "pending_base" | "pending_diff" | "incompatible" | "failed" | "ready";
+export interface ComparisonState {
+  kind: ComparisonStateKind;
+  reason: string | null;
+}
+
+export function classifyComparison(input: {
+  head: SnapshotRecord;
+  diff: ScanDiffRow | null;
+  context: SnapshotComparisonContext | null;
+  lookupFailed?: boolean;
+}): ComparisonState {
+  if (input.lookupFailed) return { kind: "failed", reason: "lookup_failed" };
+  const { head, diff, context } = input;
+  if (!context) return { kind: "failed", reason: "scope_unavailable" };
+  if (context.status !== "done" && context.status !== "partial") return { kind: "failed", reason: "scan_not_complete" };
+  if (!context.placeId) return { kind: "no_place", reason: null };
+  if (!diff) {
+    if (!context.baseJobId) {
+      if (context.pendingBase) return { kind: "pending_base", reason: null };
+      return head.diffId ? { kind: "failed", reason: "scope_mismatch" } : { kind: "first_scan", reason: null };
+    }
+    return context.baseSnapshotId ? { kind: "pending_diff", reason: null } : { kind: "pending_base", reason: null };
+  }
+  if (diff.head_job_id !== head.jobId || !context.baseJobId || context.baseJobId !== diff.base_job_id) {
+    return { kind: "failed", reason: "scope_mismatch" };
+  }
+  if (!diff.comparable) return { kind: "incompatible", reason: diff.incomparable_reason ?? diff.composite_withheld_reason };
+  if (head.diffId === diff.id && head.comparableTo && head.comparableTo === context.baseSnapshotId &&
+    context.linkedBaseJobId === diff.base_job_id) return { kind: "ready", reason: null };
+  return context.baseSnapshotId ? { kind: "pending_diff", reason: null } : { kind: "pending_base", reason: null };
+}
+
 export interface SnapshotJobRow {
   id: string;
+  place_id?: string | null;
   workspace_id: string | null;
   location_id: string | null;
   region: string | null;
@@ -122,6 +159,12 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
+function limitedCoverage(value: number | string | null, gbp: ModuleStates["google_business"], aeo: ModuleStates["search_ai"]): number {
+  const stored = toNumber(value);
+  const independent = (gbp.status === "measured" ? WEIGHTS.gbp : 0) + (aeo.status === "measured" ? WEIGHTS.aeo : 0);
+  return stored !== null && stored >= 0 && stored <= 1 ? Math.min(stored, independent) : 0;
+}
+
 /** The job's website URL, whichever of the three places it was recorded in. */
 export function websiteUrlOf(job: { website_url?: string | null; input_snapshot: unknown; raw_data: unknown }): string | null {
   if (typeof job.website_url === "string" && job.website_url.trim()) return job.website_url.trim();
@@ -142,6 +185,12 @@ export function linkComparable(diff: ScanDiffRow | null, snapshotIdForBaseJob: s
 export function rowToSnapshot(row: ScanSnapshotRow): SnapshotRecord {
   const states = asRecord(row.module_states) ?? {};
   const pick = (key: string) => (asRecord(states[key]) as ModuleStates[keyof ModuleStates] | null) ?? { ...EMPTY_STATE };
+  const metrics = (asRecord(row.metrics) as SnapshotMetrics | null) ?? {};
+  const instagram = pick("instagram");
+  const google = pick("google_business");
+  const search = pick("search_ai");
+  const limited = instagram.status === "measured" && (metrics["ig.highlights_count"] === 0 ||
+    metrics["ig.reels_count"] === 0 || metrics["ig.followers"] === 0);
   return {
     id: row.id,
     jobId: row.job_id,
@@ -150,13 +199,13 @@ export function rowToSnapshot(row: ScanSnapshotRow): SnapshotRecord {
     market: row.market === "tw" ? "tw" : "hk",
     observedAt: row.observed_at,
     scoringVersion: row.scoring_version,
-    overallScore: toNumber(row.overall_score),
-    coverage: toNumber(row.coverage) ?? 0,
-    moduleStates: { google_business: pick("google_business"), instagram: pick("instagram"), search_ai: pick("search_ai"), website: pick("website") },
-    metrics: (asRecord(row.metrics) as SnapshotMetrics | null) ?? {},
+    overallScore: limited ? null : toNumber(row.overall_score),
+    coverage: limited ? limitedCoverage(row.coverage, google, search) : toNumber(row.coverage) ?? 0,
+    moduleStates: { google_business: google, instagram: limited ? unavailableInstagram : instagram, search_ai: search, website: pick("website") },
+    metrics: limited ? Object.fromEntries(Object.entries(metrics).filter(([key]) => !key.startsWith("ig."))) : metrics,
     websiteChecks: (asRecord(row.website_checks) as WebsiteChecks | null) ?? null,
-    comparableTo: row.comparable_to,
-    diffId: row.diff_id,
+    comparableTo: limited ? null : row.comparable_to,
+    diffId: limited ? null : row.diff_id,
     createdAt: row.created_at,
   };
 }
@@ -220,28 +269,36 @@ export async function buildSnapshot(repo: SnapshotRepository, jobId: string, opt
   const websiteChecks = await resolveWebsiteChecks(existing, websiteUrl, opts);
 
   const moduleStates = existing?.moduleStates ?? deriveModuleStates(job, websiteChecks, Boolean(websiteUrl));
+  const limited = limitedInstagramModule(job.module_results) || findings.some(ambiguousInstagramFinding) ||
+    (moduleStates.instagram.status === "measured" && !publicInstagram(asRecord(job.raw_data)?.ig));
+  if (limited) moduleStates.instagram = unavailableInstagram;
   if (!existing && opts.persistedOnly && websiteUrl && !websiteChecks) {
     moduleStates.website = { ...moduleStates.website, limitationCode: "WEBSITE_CHECKS_NOT_RECORDED" };
   }
   const metrics = existing?.metrics ?? deriveMetrics({
-    rawData: job.raw_data,
+    rawData: { ...asRecord(job.raw_data),
+      ...(moduleStates.instagram.status === "measured" ? {} : { ig: null }),
+      ...(moduleStates.search_ai.status === "measured" ? {} : { aeo: null }) },
+    identity: { workspaceId: job.workspace_id, locationId: job.location_id, placeId: job.place_id ?? null,
+      market: job.region, scoringVersion: job.scoring_version },
     findings: findings,
     aeoRows: aeoRows,
     websiteChecks,
     now,
   });
 
-  const link = linkComparable(diff, baseSnapshotId);
+  const link = linkComparable(limited ? null : diff, baseSnapshotId);
 
   const row = {
     job_id: jobId,
     workspace_id: job.workspace_id,
     location_id: job.location_id,
     market: job.region === "tw" ? "tw" : "hk",
-    observed_at: job.completed_at ?? job.created_at,
+    observed_at: existing?.observedAt ?? job.completed_at ?? job.created_at,
     scoring_version: job.scoring_version,
-    overall_score: toNumber(job.overall_score),
-    coverage: toNumber(job.score_coverage) ?? 0,
+    overall_score: limited ? null : toNumber(job.overall_score),
+    coverage: limited ? limitedCoverage(existing?.coverage ?? job.score_coverage, moduleStates.google_business, moduleStates.search_ai)
+      : existing?.coverage ?? toNumber(job.score_coverage) ?? 0,
     module_states: moduleStates,
     metrics,
     website_checks: websiteChecks,

@@ -2,7 +2,9 @@ import "server-only";
 
 import { GBP_SCOPE_REQUIRED } from "@/lib/oauth/google-connection";
 import { publishEligibility, type EligibilityReason } from "@/lib/publishing/eligibility";
-import { gbpReplyPublishEnabled, instagramPublishEnabled } from "@/lib/publishing/flag";
+import { instagramPublishEnabled } from "@/lib/publishing/flag";
+import { replyPilotAvailable } from "@/lib/publishing/reply-pilot-transport";
+import { boundReview } from "@/lib/repositories/review-bindings";
 import { INSTAGRAM_PUBLISH_SCOPES } from "@/lib/publishing/instagram-connection";
 import { INSTAGRAM_PUBLISHABLE_TEMPLATES } from "@/lib/publishing/instagram-eligibility";
 import { publishingRepository, type PublishState } from "@/lib/repositories/publishing";
@@ -27,6 +29,7 @@ export type PublishPanelDelivery = {
   reason: string | null;
   verifiedAt: string | null;
   createdAt: string;
+  simulated?: true;
 };
 
 export type PublishPanel = {
@@ -40,6 +43,7 @@ export type PublishPanel = {
   mayAct: boolean;
   canPublish: boolean;
   canDelete: boolean;
+  singleReview?: { canDraft: boolean; boundVersionId: string | null };
   deliveries: PublishPanelDelivery[];
 };
 
@@ -67,7 +71,7 @@ export async function loadPublishPanel(input: {
   enabled?: boolean;
 }): Promise<PublishPanel | null> {
   if (input.templateKey !== REVIEW_RESPONSE) return null;
-  const enabled = input.enabled ?? gbpReplyPublishEnabled();
+  const enabled = input.enabled ?? replyPilotAvailable();
 
   try {
     const repository = publishingRepository();
@@ -86,16 +90,24 @@ export async function loadPublishPanel(input: {
         reason: delivery.failureReason,
         verifiedAt: delivery.verifiedAt,
         createdAt: delivery.createdAt,
+        ...(delivery.managedReviewReply ? { simulated: true as const } : {}),
       });
     }
 
     let connectionActive = false;
+    let activeConnectionId: string | null = null;
     if (enabled) {
       const connection = await repository.activeGbpConnection(input.workspaceId);
       connectionActive = connection !== null && connection.scopes.includes(GBP_SCOPE_REQUIRED);
+      activeConnectionId = connectionActive ? connection?.id ?? null : null;
     }
 
     const approved = input.versions.find((version) => version.approval_state === "approved") ?? null;
+    const latest = input.versions[0];
+    const bound = enabled && latest ? await boundReview(latest.id) : null;
+    const bindingMatches = bound && bound.workspace_id === input.workspaceId && bound.place_id === input.locationPlaceId &&
+      bound.connection_id === activeConnectionId && bound.expires_at.getTime() > Date.now();
+    const target = bindingMatches && approved?.id === latest.id ? bound.review_name : null;
     const eligibility = publishEligibility({
       enabled,
       templateKey: input.templateKey,
@@ -103,6 +115,8 @@ export async function loadPublishPanel(input: {
       placeId: input.locationPlaceId,
       connectionActive,
       body: approved?.body ?? "",
+      reviewName: target,
+      boundReviewName: target,
     });
     const mayAct = input.role !== "viewer" && (input.role === "owner" || input.inScope);
 
@@ -113,6 +127,8 @@ export async function loadPublishPanel(input: {
       mayAct: enabled && mayAct,
       canPublish: enabled && eligibility.ok && mayAct,
       canDelete: enabled && input.role === "owner",
+      ...(enabled ? { singleReview: { canDraft: connectionActive && Boolean(input.locationPlaceId) && mayAct,
+        boundVersionId: bound?.version_id ?? null } } : {}),
       deliveries,
     };
   } catch {

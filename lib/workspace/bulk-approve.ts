@@ -39,7 +39,7 @@ export function bulkApproveItems(actions: ActionOverview[], membership: Membersh
   return actions.flatMap((action) => {
     if (!isBulkApprovable(action, membership)) return []
     const version = latest.get(action.id)
-    if (!version || version.id !== action.latestVersion?.id || version.approval_state !== "draft" || version.guardrails.length > 0) return []
+    if (!version || version.id !== action.latestVersion?.id || version.approval_state !== "draft" || version.managedReviewReply || version.guardrails.length > 0) return []
     return [{ actionId: action.id, versionId: version.id, versionNo: version.version_no, title: action.title, body: version.body }]
   })
 }

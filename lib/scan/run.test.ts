@@ -176,16 +176,14 @@ describe("resolveScanFixtureName", () => {
 });
 
 describe("resolveScanCollector", () => {
-  it("returns upstream's live collector in live mode and a fixture collector otherwise", () => {
-    expect(
-      resolveScanCollector({
-        SCAN_SOURCES: "live",
-      } as unknown as NodeJS.ProcessEnv),
-    ).toBe(collectScanProviders);
+  it("checks evidence in both live and fixture mode", () => {
+    const live = resolveScanCollector({ NODE_ENV: "test", SCAN_SOURCES: "live" });
+    expect(live).not.toBe(collectScanProviders);
     const fixture = resolveScanCollector({
       SCAN_SOURCES: "fixture",
     } as unknown as NodeJS.ProcessEnv);
     expect(fixture).not.toBe(collectScanProviders);
+    expect(fixture).not.toBe(live);
     expect(typeof fixture).toBe("function");
   });
 });
@@ -205,7 +203,7 @@ describe("runScan", () => {
       "job-1",
       expect.objectContaining({
         store: storeMock,
-        collect: collectScanProviders,
+        collect: resolveScanCollector({ NODE_ENV: "test", SCAN_SOURCES: "live" }),
         persistEvidence: persistMocks.persistEvidenceSnapshots,
         persistDiff: expect.any(Function),
         persistAeoSnapshots: expect.any(Function),

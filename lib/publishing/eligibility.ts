@@ -6,7 +6,9 @@ export type EligibilityReason =
   | "no_location_listing"
   | "connection_missing"
   | "too_long"
-  | "empty_body";
+  | "empty_body"
+  | "unbound_target"
+  | "bundle_export_only";
 
 /** Google's limit on a review reply, measured in UTF-8 bytes, not characters. */
 export const GBP_REPLY_MAX_BYTES = 4096;
@@ -29,6 +31,8 @@ export function publishEligibility(input: {
   placeId: string | null;
   connectionActive: boolean;
   body: string;
+  reviewName?: string | null;
+  boundReviewName?: string | null;
 }): { ok: true } | { ok: false; reason: EligibilityReason } {
   if (!input.enabled) return { ok: false, reason: "flag_off" };
   if (input.templateKey !== REVIEW_RESPONSE_TEMPLATE) return { ok: false, reason: "not_review_response" };
@@ -37,5 +41,11 @@ export function publishEligibility(input: {
   if (!input.connectionActive) return { ok: false, reason: "connection_missing" };
   if (Buffer.byteLength(input.body, "utf8") > GBP_REPLY_MAX_BYTES) return { ok: false, reason: "too_long" };
   if (input.body.trim() === "") return { ok: false, reason: "empty_body" };
+  if (!input.boundReviewName || !input.reviewName || input.reviewName !== input.boundReviewName) {
+    return { ok: false, reason: "unbound_target" };
+  }
+  if (/^\s*\d+[.)]/m.test(input.body) || input.body.includes("\n2.")) {
+    return { ok: false, reason: "bundle_export_only" };
+  }
   return { ok: true };
 }

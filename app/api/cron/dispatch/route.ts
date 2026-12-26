@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getPool } from "@/lib/db/client";
 import { authorizeCronRequest, cronUnauthorizedResponse } from "@/lib/security/cron-auth";
-import { notifyDueSchedules } from "@/lib/scan/notify-due-schedules";
+import { notifyDueSchedules, type NotifyDueSchedulesResult } from "@/lib/scan/notify-due-schedules";
 import { schedulerRepository } from "@/lib/repositories/scheduler";
 import { reconcileWorkspaceScans } from "@/lib/workspace/completion";
 import { applicationRepository } from "@/lib/repositories/applications";
@@ -10,7 +10,11 @@ import { recordApplication } from "@/lib/workspace/applications";
 import { recordNeonEvent } from "@/lib/workspace/audit";
 import { runWebsiteVerification } from "@/lib/verify/website-sweep";
 import { dispatchScanProcessWithinBudget } from "@/lib/scan/dispatch-process";
-import { assertExecutionBudget, createExecutionBudget, withExecutionBudget, type ExecutionBudget } from "@/lib/jobs/execution-budget";
+import { assertExecutionBudget, BudgetExhausted, createExecutionBudget, withExecutionBudget, type ExecutionBudget } from "@/lib/jobs/execution-budget";
+import {
+  emptyReclaimSummary, normalizeMailSummary, normalizeNotifySummary, normalizeReconciled,
+  normalizeVerifiedSummary, recordReclaimAttempt, safeCount, safeSteps, type VerifiedSummary,
+} from "@/lib/scan/dispatch-summary";
 import { deadLetterRepository } from "@/lib/repositories/dead-letter";
 import { pauseState, logPauseRefusal } from "@/lib/budgets/pause";
 import { mailOutboxRepository } from "@/lib/repositories/mail-outbox";
@@ -30,11 +34,17 @@ const AUTO_CLOSE_BATCH_LIMIT = 20;
  */
 const VERIFY_LOCATION_LIMIT = 5;
 
-function logFailure(step: string, cause: unknown) {
+function errorClassOf(cause: unknown): string {
+  if (cause instanceof BudgetExhausted) return "budget_exhausted";
+  if (cause instanceof Error) return cause.name.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 64) || "Error";
+  return "unknown";
+}
+
+function logFailure(step: string, errorClass: string) {
   console.error(`[cron/dispatch] ${step} failed`, {
     category: "cron_dispatch_step_failed",
     step,
-    message: cause instanceof Error ? cause.message : "unknown",
+    errorClass,
   });
 }
 
@@ -63,20 +73,26 @@ export async function POST(request: Request): Promise<Response> {
 
 async function dispatchTick(budget: ExecutionBudget): Promise<Response> {
   const deferredSteps: string[] = [];
+  const failedSteps: string[] = [];
   const failure = (step: string, cause: unknown) => {
     if (budget.remainingMs() <= 0 || budget.signal.aborted) deferredSteps.push(step);
-    else logFailure(step, cause);
+    else {
+      failedSteps.push(step);
+      logFailure(step, errorClassOf(cause));
+    }
   };
 
-  let notified = { due: 0, notified: 0 };
+  let notified: NotifyDueSchedulesResult = { due: 0, notified: 0, skipped: 0, failed: 0, duplicate: 0, deferred: false };
   try {
     assertExecutionBudget(budget);
-    notified = await notifyDueSchedules(new Date().toISOString());
+    notified = normalizeNotifySummary(await notifyDueSchedules(new Date().toISOString()));
+    if (notified.deferred) deferredSteps.push("notify_due_schedules");
   } catch (cause) {
     failure("notify_due_schedules", cause);
   }
 
   let reclaimCandidates = 0;
+  const reclaim = emptyReclaimSummary();
   if (pauseState().scans) {
     // P3.5d: claims would all be refused while paused; do not spend 20
     // function calls finding that out. Auto-close and reconcile still run.
@@ -86,15 +102,29 @@ async function dispatchTick(budget: ExecutionBudget): Promise<Response> {
       assertExecutionBudget(budget);
       const jobIds = await schedulerRepository().claimableJobIds(RECLAIM_BATCH_LIMIT);
       reclaimCandidates = jobIds.length;
-      const origin = process.env.APP_ORIGIN;
-      if (origin) {
-        for (const jobId of jobIds) {
-          assertExecutionBudget(budget);
-          try { await dispatchScanProcessWithinBudget(jobId); }
-          catch (cause) { failure("reclaim_dispatch", cause); assertExecutionBudget(budget); }
+      let configurationLogged = false;
+      for (const jobId of jobIds) {
+        assertExecutionBudget(budget);
+        const attempt = await dispatchScanProcessWithinBudget(jobId);
+        recordReclaimAttempt(reclaim, attempt);
+        if (attempt.transport === "configuration") {
+          if (!configurationLogged) {
+            configurationLogged = true;
+            deferredSteps.push("reclaim_configuration");
+            failedSteps.push("reclaim_abandoned_scans");
+            logFailure("reclaim_abandoned_scans", "configuration");
+          }
+          continue;
         }
-      } else if (jobIds.length > 0) {
-        logFailure("reclaim_abandoned_scans", new Error("APP_ORIGIN not configured -- found eligible jobs but could not dispatch any"));
+        const persistedDone = attempt.persisted === "completed" || attempt.persisted === "failed" || attempt.persisted === "exhausted";
+        if (attempt.transport === "deferred") {
+          if (attempt.persisted === "leased") deferredSteps.push("reclaim_unknown");
+          else if (!persistedDone) deferredSteps.push("reclaim_dispatch");
+        } else if (attempt.transport === "unknown") {
+          if (!persistedDone) deferredSteps.push("reclaim_unknown");
+        } else if (attempt.transport === "completed") {
+          if (!persistedDone && attempt.persisted !== "leased") deferredSteps.push("reclaim_unknown");
+        }
       }
     } catch (cause) {
       failure("reclaim_abandoned_scans", cause);
@@ -108,7 +138,7 @@ async function dispatchTick(budget: ExecutionBudget): Promise<Response> {
   let autoClosed = 0;
   try {
     assertExecutionBudget(budget);
-    autoClosed = (await deadLetterRepository(getPool()).closeExhausted(AUTO_CLOSE_BATCH_LIMIT)).length;
+    autoClosed = safeCount((await deadLetterRepository(getPool()).closeExhausted(AUTO_CLOSE_BATCH_LIMIT)).length);
   } catch (cause) {
     failure("close_exhausted_scans", cause);
   }
@@ -116,16 +146,16 @@ async function dispatchTick(budget: ExecutionBudget): Promise<Response> {
   let reconciled: Record<string, number> = {};
   try {
     assertExecutionBudget(budget);
-    reconciled = summarizeByStatus(await reconcileWorkspaceScans(getPool()));
+    reconciled = normalizeReconciled(summarizeByStatus(await reconcileWorkspaceScans(getPool())));
     if (reconciled.deferred) deferredSteps.push("reconcile_stuck_completions");
   } catch (cause) {
     failure("reconcile_stuck_completions", cause);
   }
 
-  let verified = { locationsChecked: 0, actionsConsidered: 0, actionsVerified: 0, actionsFailed: 0 };
+  let verified: VerifiedSummary = { locationsChecked: 0, actionsConsidered: 0, actionsVerified: 0, actionsFailed: 0 };
   try {
     assertExecutionBudget(budget);
-    verified = await runWebsiteVerification(
+    verified = normalizeVerifiedSummary(await runWebsiteVerification(
       verificationRepository(),
       {
         record: async (row) => {
@@ -148,8 +178,8 @@ async function dispatchTick(budget: ExecutionBudget): Promise<Response> {
         },
       },
       { now: new Date(), limit: VERIFY_LOCATION_LIMIT },
-    );
-    if ("deferred" in verified && verified.deferred) deferredSteps.push("verify_website_actions");
+    ));
+    if (verified.deferred) deferredSteps.push("verify_website_actions");
   } catch (cause) {
     failure("verify_website_actions", cause);
   }
@@ -161,13 +191,26 @@ async function dispatchTick(budget: ExecutionBudget): Promise<Response> {
   let mail: DeliverMailSummary | null = null;
   try {
     assertExecutionBudget(budget);
-    mail = await deliverMail({ repo: mailOutboxRepository(getPool()), transport: createMailTransport(), budget });
-    if (mail.deferred) deferredSteps.push("deliver_mail");
+    mail = normalizeMailSummary(await deliverMail({ repo: mailOutboxRepository(getPool()), transport: createMailTransport(), budget }));
+    if (mail?.deferred) deferredSteps.push("deliver_mail");
   } catch (cause) {
     failure("deliver_mail", cause);
   }
 
-  return NextResponse.json({ notified, reclaimCandidates, autoClosed, reconciled, verified, mail, ...(deferredSteps.length ? { deferredSteps: [...new Set(deferredSteps)] } : {}) }, { status: 200, headers: { "Cache-Control": "no-store" } });
+  const failed = safeSteps(failedSteps);
+  const deferred = safeSteps(deferredSteps);
+  return NextResponse.json({
+    ok: failed.length === 0,
+    notified: normalizeNotifySummary(notified),
+    reclaimCandidates,
+    reclaim,
+    autoClosed,
+    reconciled: normalizeReconciled(reconciled),
+    verified: normalizeVerifiedSummary(verified),
+    mail: normalizeMailSummary(mail),
+    ...(failed.length ? { failedSteps: failed } : {}),
+    ...(deferred.length ? { deferredSteps: deferred } : {}),
+  }, { status: 200, headers: { "Cache-Control": "no-store" } });
 }
 
 /**

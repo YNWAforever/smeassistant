@@ -257,6 +257,7 @@
     "limitationIgProviderFailed": "Instagram 資料來源發生錯誤",
     "limitationIgProviderNotConfigured": "Instagram 資料來源尚未設定",
     "limitationIgNotMeasured": "Instagram 未能量測",
+    "limitationIgEvidenceIncomplete": "無法確認足夠的 Instagram 公開資料，這項不扣分。",
     "limitationGbpProviderFailed": "Google 商家資料來源發生錯誤",
     "limitationGbpNotMeasured": "Google 商家未能量測",
     "limitationGooglePlacesHttpFailed": "Google Places 查詢失敗",

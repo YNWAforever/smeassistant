@@ -1,7 +1,7 @@
 "use client"
 
-import { useRouter } from "next/navigation"
-import { useState } from "react"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
+import { useState, useTransition } from "react"
 import { AtSign, LoaderCircle, Unplug } from "lucide-react"
 import { toast } from "sonner"
 
@@ -10,44 +10,89 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import type { PrototypeLocale } from "@/lib/copy"
+import { branchInstagramCopy } from "@/lib/copy-branch-instagram"
 import { confirmInstagramHandle, disconnectGoogleConnection, disconnectInstagramConnection } from "@/lib/workspace/client"
+import type { LocationInstagram } from "@/lib/workspace/location-instagram"
+import { locationSwitchHref } from "@/lib/workspace/shell"
 
-/**
- * Inline Instagram handle confirmation on the integrations page (Phase 6
- * item 3). Not an OAuth connection: the owner eyeballs the public handle and
- * the copied route stores it on the workspace and primary location. Owner
- * only, enforced by the route; the page renders this only for owners.
- */
-export function InstagramHandleForm({ locale, workspaceId, handle }: { locale: PrototypeLocale; workspaceId: string; handle: string | null }) {
+export interface InstagramBranch {
+  businessName: string
+  locations: Array<{ slug: string; name: string }>
+  selected: { id: string; slug: string; instagram: LocationInstagram } | null
+}
+
+export function InstagramHandleForm({ locale, workspaceId, branch }: { locale: PrototypeLocale; workspaceId: string; branch: InstagramBranch }) {
   const router = useRouter()
-  const t = COPY[locale]
-  const [value, setValue] = useState(handle ?? "")
+  const pathname = usePathname()
+  const params = useSearchParams()
+  const text = branchInstagramCopy[locale]
+  const selected = branch.selected
+  const [current, setCurrent] = useState(selected?.instagram)
+  const [value, setValue] = useState(current?.handle ?? "")
+  const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
-  const unchanged = value.trim().replace(/^@/, "").toLowerCase() === (handle ?? "").toLowerCase()
+  const [pending, startTransition] = useTransition()
+  const disabled = busy || pending
+  const unchanged = value.trim().replace(/^@/, "").toLowerCase() === current?.handle
 
-  async function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (busy || !value.trim()) return
+  async function save(handle: string | null) {
+    if (!selected || !current || disabled || (handle !== null && (!handle || unchanged))) return
     setBusy(true)
-    const result = await confirmInstagramHandle(workspaceId, value.trim(), locale)
+    setError("")
+    const result = await confirmInstagramHandle(workspaceId, {
+      locationId: selected.id, expectedRevision: current.revision, handle, locale,
+    })
     setBusy(false)
     if (!result.ok) {
-      toast.error(result.error === "offline" || result.error === "network" ? t.network : result.status === 400 ? t.invalid : result.status === 403 ? t.forbidden : t.failed)
+      const common = COPY[locale]
+      const message = result.error === "offline" || result.error === "network" ? common.network
+        : result.status === 400 ? text.invalid : result.status === 403 ? common.forbidden
+        : result.status === 409 ? text.stale : text.failed
+      setError(message)
+      if (result.status === 409) {
+        toast.error(message)
+        startTransition(() => router.refresh())
+      }
       return
     }
-    setValue(result.data.handle)
-    toast.success(`${t.saved} @${result.data.handle}`)
-    router.refresh()
+    const saved = result.data
+    setCurrent(saved.handle === null ? { state: "cleared", handle: null, revision: saved.revision }
+      : { state: "confirmed", handle: saved.handle, revision: saved.revision })
+    setValue(saved.handle ?? "")
+    toast.success(saved.handle === null ? text.cleared : text.saved)
+    startTransition(() => router.refresh())
   }
 
+  if (!branch.locations.length) return null
   return (
-    <form className="integration-actions instagram-handle-form" onSubmit={(event) => void submit(event)}>
-      <div className="field-stack">
-        <Label htmlFor="instagram-handle">{t.label}</Label>
-        <Input id="instagram-handle" value={value} onChange={(event) => setValue(event.target.value)} placeholder="@yourshop" autoComplete="off" spellCheck={false} maxLength={64} />
-        <small className="limitation-note">{t.note}</small>
+    <form className="integration-actions instagram-handle-form" aria-busy={disabled} onSubmit={event => { event.preventDefault(); void save(value.trim()) }}>
+      <div className="field-stack w-full">
+        <Label htmlFor="instagram-branch" className="break-words">{branch.businessName} · {text.branch}</Label>
+        <select id="instagram-branch" className="min-h-10 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm"
+          value={selected?.slug ?? ""} disabled={disabled}
+          onChange={event => {
+            const href = locationSwitchHref(pathname, params.toString(), event.target.value)
+            startTransition(() => router.push(href, { scroll: false }))
+          }}>
+          {!selected && <option value="" disabled>{text.choose}</option>}
+          {branch.locations.map(location => <option key={location.slug} value={location.slug}>{location.name}</option>)}
+        </select>
+        {selected && current && <>
+          {current.state === "conflict" && <p className="limitation-note" role="alert">{text.sync}</p>}
+          <Label htmlFor="instagram-handle">{text.label}</Label>
+          <Input id="instagram-handle" value={value} disabled={disabled} onChange={event => { setError(""); setValue(event.target.value) }}
+            autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={128} aria-describedby="instagram-handle-note" />
+          <small id="instagram-handle-note" className="limitation-note">{current.state === "never_supplied" ? text.note : text.comparison}</small>
+          {error && <p role="alert" tabIndex={-1} ref={node => node?.focus()}>{error}</p>}
+          {busy && <p role="status">{text.saving}</p>}
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" variant="outline" disabled={disabled || !value.trim() || unchanged}>
+              {busy ? <LoaderCircle className="animate-spin" /> : <AtSign />} {current.handle ? text.update : text.confirm}
+            </Button>
+            {(current.handle || current.state === "conflict") && <Button type="button" variant="ghost" disabled={disabled} onClick={() => void save(null)}>{text.clear}</Button>}
+          </div>
+        </>}
       </div>
-      <Button type="submit" variant="outline" disabled={busy || !value.trim() || unchanged}>{busy ? <LoaderCircle className="animate-spin" /> : <AtSign />} {handle ? t.update : t.confirm}</Button>
     </form>
   )
 }
@@ -142,7 +187,6 @@ export function InstagramDisconnectButton({ locale, workspaceId }: { locale: Pro
 
 const COPY = {
   en: {
-    label: "Public Instagram handle", note: "We only look at public posts. We never post for you.",
     disconnect: "Disconnect", cancel: "Cancel",
     disconnectTitle: "Disconnect Google Business Profile?",
     // NOT "stops reading Google evidence": the scan engine never touches
@@ -162,12 +206,10 @@ const COPY = {
     instagramDisconnected: "Instagram account disconnected.",
     instagramAlreadyDisconnected: "That Instagram connection was already disconnected.",
     instagramDisconnectFailed: "The Instagram connection could not be disconnected.",
-    confirm: "Confirm handle", update: "Update handle", saved: "Instagram handle confirmed:",
-    invalid: "That does not look like an Instagram handle.", forbidden: "Only the owner can change integrations.",
-    network: "The server could not be reached; try again shortly.", failed: "The handle could not be saved.",
+    forbidden: "Only the owner can change integrations.",
+    network: "The server could not be reached; try again shortly.",
   },
   "zh-HK": {
-    label: "公開 Instagram 帳號", note: "我哋只睇公開帖文，唔會幫你發佈。",
     disconnect: "解除連接", cancel: "取消",
     disconnectTitle: "解除 Google 商家檔案連接？",
     disconnectNote: "已儲存的憑證會被刪除。工作台、擁有權、過往掃描及報告不受影響，掃描亦會繼續以公開來源進行。你可以隨時重新連接。",
@@ -183,12 +225,10 @@ const COPY = {
     instagramDisconnected: "已解除 Instagram 帳號連接。",
     instagramAlreadyDisconnected: "該 Instagram 連接已經解除。",
     instagramDisconnectFailed: "未能解除 Instagram 連接。",
-    confirm: "確認帳號", update: "更新帳號", saved: "已確認 Instagram 帳號：",
-    invalid: "這看來不是有效的 Instagram 帳號。", forbidden: "只有店主可以更改連接設定。",
-    network: "無法連接伺服器，請稍後再試。", failed: "未能儲存帳號。",
+    forbidden: "只有店主可以更改連接設定。",
+    network: "無法連接伺服器，請稍後再試。",
   },
   "zh-TW": {
-    label: "公開 Instagram 帳號", note: "我們只看公開貼文，不會幫你發布。",
     disconnect: "解除連接", cancel: "取消",
     disconnectTitle: "解除 Google 商家檔案連接？",
     disconnectNote: "已儲存的憑證會被刪除。工作台、擁有權、過往掃描與報告不受影響，掃描也會繼續以公開來源進行。你可以隨時重新連接。",
@@ -204,8 +244,7 @@ const COPY = {
     instagramDisconnected: "已解除 Instagram 帳號連接。",
     instagramAlreadyDisconnected: "該 Instagram 連接已經解除。",
     instagramDisconnectFailed: "無法解除 Instagram 連接。",
-    confirm: "確認帳號", update: "更新帳號", saved: "已確認 Instagram 帳號：",
-    invalid: "這看起來不是有效的 Instagram 帳號。", forbidden: "只有店家負責人可以更改連接設定。",
-    network: "無法連線至伺服器，請稍後再試。", failed: "無法儲存帳號。",
+    forbidden: "只有店家負責人可以更改連接設定。",
+    network: "無法連線至伺服器，請稍後再試。",
   },
 } as const satisfies Record<PrototypeLocale, Record<string, string>>

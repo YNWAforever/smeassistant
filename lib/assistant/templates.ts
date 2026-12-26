@@ -66,7 +66,7 @@ export interface TemplateAnswer {
 }
 
 const MODULES: ModuleKey[] = ["google_business", "instagram", "search_ai", "website"];
-const INSIGHT_KEYS: MetricKey[] = ["gbp.response_rate_pct", "gbp.rating", "ig.days_since_last_post", "aeo.ai_citation_count", "website.checks_passed"];
+const INSIGHT_KEYS: MetricKey[] = ["gbp.response_rate_pct", "gbp.rating", "ig.days_since_last_post", "aeo.v2.ai_mentions", "aeo.v2.ai_cited_answers", "website.checks_passed"];
 
 const NO_SNAPSHOT = localized(
   "There is no finished scan for {loc} yet, so there are no numbers to cite. Run a scan first; the assistant only answers from this workspace's snapshots.",

@@ -9,6 +9,11 @@ import {
   createVersion,
   VersionError,
 } from "@/lib/workspace/versions";
+import { replyPilotAvailable } from "@/lib/publishing/reply-pilot-transport";
+import { readReviewSelection } from "@/lib/publishing/review-selection";
+import { singleReviewBody } from "@/lib/publishing/single-review-draft";
+import { currentPilotReview } from "@/lib/publishing/review-pilot";
+import { createBoundReviewDraft, ReviewBindingError, reviewChoiceContext, sameReviewScope } from "@/lib/repositories/review-bindings";
 
 /**
  * POST /api/actions/[actionId]/versions
@@ -34,6 +39,33 @@ export async function POST(
 
   const payload = await readJson(req);
   const body = typeof payload?.body === "string" ? payload.body : "";
+  if (payload && Object.hasOwn(payload, "review_selection")) {
+    if (!replyPilotAvailable()) return json({ error: "not_enabled" }, 404);
+    if (typeof payload.review_selection !== "string" || Object.keys(payload).some(key => key !== "body" && key !== "review_selection")) {
+      return json({ error: "invalid_body" }, 400);
+    }
+    const selected = readReviewSelection(payload.review_selection);
+    if (!selected || selected.actorId !== auth.user.id || selected.actionId !== actionId ||
+      selected.workspaceId !== auth.scope.workspaceId || selected.locationId !== auth.scope.locationId) {
+      return json({ error: "review_binding_changed" }, 409);
+    }
+    const draft = singleReviewBody(body);
+    if (!draft.ok) return json({ error: draft.reason }, 422);
+    try {
+      const current = await reviewChoiceContext(auth.scope, auth.user.id);
+      if (!current || !sameReviewScope(selected, current) || current.baseVersionId !== selected.baseVersionId) {
+        return json({ error: "review_binding_changed" }, 409);
+      }
+      const review = await currentPilotReview(selected);
+      if (!review || review.replyComment) return json({ error: "review_binding_changed" }, 409);
+      return json(await createBoundReviewDraft(selected, draft.body), 201);
+    } catch (error) {
+      if (error instanceof ReviewBindingError || error instanceof VersionError) {
+        return json({ error: error.code }, 409);
+      }
+      return json({ error: "unavailable" }, 503);
+    }
+  }
   const assistantRunId =
     typeof payload?.assistant_run_id === "string"
       ? payload.assistant_run_id

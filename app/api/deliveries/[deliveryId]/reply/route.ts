@@ -51,6 +51,7 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ deli
     { minRole: "owner", locationId: delivery.locationId ?? undefined },
   );
   if (!auth.ok) return json({ error: auth.code }, auth.status);
+  if (delivery.managedReviewReply) return json({ error: "not_enabled" }, 404);
 
   if (delivery.state !== "published") return json({ error: "delivery_not_published" }, 409);
 

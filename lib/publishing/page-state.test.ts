@@ -7,6 +7,7 @@ const repo = vi.hoisted(() => ({
   activeGbpConnection: vi.fn(),
 }));
 vi.mock("@/lib/repositories/publishing", () => ({ publishingRepository: () => repo }));
+vi.mock("@/lib/repositories/review-bindings", () => ({ boundReview: async () => null }));
 
 // Only the connection reader is replaced; the account-ref parser stays real.
 const igRepo = vi.hoisted(() => ({ activeConnection: vi.fn() }));
@@ -109,8 +110,8 @@ describe("loadPublishPanel", () => {
 
   it("canPublish false for viewer and out-of-scope manager; canDelete only for owner", async () => {
     const owner = await loadPublishPanel(input());
-    expect(owner).toMatchObject({ enabled: true, connectionActive: true, eligibility: { ok: true }, mayAct: true, canPublish: true, canDelete: true });
-    expect(await loadPublishPanel(input({ role: "manager", inScope: true }))).toMatchObject({ mayAct: true, canPublish: true, canDelete: false });
+    expect(owner).toMatchObject({ enabled: true, connectionActive: true, eligibility: { ok: false, reason: "unbound_target" }, mayAct: true, canPublish: false, canDelete: true });
+    expect(await loadPublishPanel(input({ role: "manager", inScope: true }))).toMatchObject({ mayAct: true, canPublish: false, canDelete: false });
     expect(await loadPublishPanel(input({ role: "manager", inScope: false }))).toMatchObject({ mayAct: false, canPublish: false, canDelete: false });
     expect(await loadPublishPanel(input({ role: "viewer", inScope: true }))).toMatchObject({ mayAct: false, canPublish: false, canDelete: false });
     // The flag off: nobody may publish or delete.

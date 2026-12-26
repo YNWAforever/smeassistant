@@ -232,6 +232,9 @@ describe.runIf(process.env.NEON_INTEGRATION==='1')('Neon final action runtime',(
   const base=await setup();await deriveActionsForSnapshot(db,base.snapshot);
   const otherBase=await setup(base.ws,base.loc,'2026-09-02');
   const head=await setup(base.ws,base.loc,'2026-09-03');
+  await db.query("UPDATE audit_jobs SET ig_handle='fixture.ig' WHERE id=ANY($1::uuid[])",[[base.job,otherBase.job,head.job]]);
+  await db.query(`UPDATE scan_snapshots SET module_states='{"instagram":{"status":"measured","score":70,"confidence":"high","limitationCode":null}}',
+   metrics='{"ig.highlights_count":2,"ig.reels_count":2,"ig.followers":42}' WHERE id=$1`,[head.snapshot]);
   await db.query("UPDATE audit_findings SET finding_key='ig.content_consistency',module='ig' WHERE job_id=$1",[head.job]);
   const pinned=(await db.query("INSERT INTO scan_diffs(base_job_id,head_job_id,comparable,resolved_findings,regressed_findings,created_at) VALUES($1,$2,true,$3,$4,'2026-09-03') RETURNING id",[base.job,head.job,pinnedResolved?['gbp.owner_response_low']:[],pinnedResolved?['ig.content_consistency']:[]])).rows[0].id;
   await db.query("INSERT INTO scan_diffs(base_job_id,head_job_id,comparable,resolved_findings,regressed_findings,created_at) VALUES($1,$2,true,$3,$4,'2026-09-04')",[otherBase.job,head.job,pinnedResolved?[]:['gbp.owner_response_low'],pinnedResolved?[]:['ig.content_consistency']]);

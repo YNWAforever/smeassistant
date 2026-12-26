@@ -127,6 +127,7 @@ describe("typed artifact wrappers", () => {
       version_id: "v",
       delivery_id: "d",
       counted: false,
+      receipt_counted: true,
       state: "exported",
     }));
     expect(
@@ -141,6 +142,7 @@ describe("typed artifact wrappers", () => {
       versionId: "v",
       deliveryId: "d",
       counted: false,
+      receiptCounted: true,
     });
     expect(exportOutputVersion).toHaveBeenCalledWith("v", "u", "copy", "key");
   });

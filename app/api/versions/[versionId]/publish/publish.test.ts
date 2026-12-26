@@ -10,6 +10,7 @@ import {
 const TOKEN = "ya29.fixed-access-token-PLAINTEXT";
 const DELIVERY_ID = "66666666-6666-4666-8666-666666666666";
 const REVIEW_NAME = "accounts/1/locations/2/reviews/r1";
+const REVIEW_REVISION = "2026-10-04T09:00:00Z";
 const REVIEW_TEXT = "The noodles were cold and the waiter ignored us";
 const REVIEWER = "Chan Tai Man";
 // NFC, with a newline: the read-back tests return a CRLF + NFD variant of it.
@@ -32,6 +33,7 @@ const mocks = vi.hoisted(() => ({
     finish: vi.fn(),
     getDelivery: vi.fn(),
   },
+  boundReview: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", async (original) => ({
@@ -61,6 +63,21 @@ vi.mock("@/lib/repositories/workspace-read", () => ({
 }));
 vi.mock("@/lib/workspace/delivery-notices", () => ({
   sendDeliveryNotices: (...args: unknown[]) => mocks.sendDeliveryNotices(...args),
+}));
+vi.mock("@/lib/repositories/review-bindings", () => ({
+  boundReview: (...args: unknown[]) => mocks.boundReview(...args),
+  beginBoundReview: ({ versionId, actorId, targetRef, idempotencyKey }: Record<string, unknown>) =>
+    mocks.repo.begin({ versionId, actorId, targetRef, idempotencyKey }),
+  pilotSettlementRepository: () => mocks.repo,
+  markPilotWrite: async () => true,
+  ReviewBindingError: class extends Error {},
+}));
+vi.mock("@/lib/publishing/reply-pilot-transport", () => ({
+  replyPilotAvailable: () => process.env.GBP_REPLY_PUBLISH_ENABLED === "true",
+  replyPilotFetch: () => fetch,
+}));
+vi.mock("@/lib/publishing/review-pilot", () => ({
+  withPilotAccess: (workspace: string, _connection: string, run: (token: string) => unknown) => mocks.withToken(workspace, run),
 }));
 
 import { GbpConnectionError } from "@/lib/publishing/connection";
@@ -96,6 +113,7 @@ type Call = { method: string; url: string; body: string | null };
 class FakeGoogle {
   reply: string | null = null;
   replyTime = "2026-10-04T09:00:00Z";
+  reviewRevision = REVIEW_REVISION;
   placeId = "place-1";
   /** How Google echoes a stored reply back (identity by default). */
   storeAs: (comment: string) => string = (comment) => comment;
@@ -128,13 +146,14 @@ class FakeGoogle {
       return this.answer(this.lists.shift(), {
         reviews: [
           { name: "accounts/1/locations/2/reviews/r2", reviewer: { displayName: "Newest" }, starRating: "FIVE", comment: "Lovely dinner", createTime: "2026-10-03T00:00:00Z" },
-          { name: REVIEW_NAME, reviewer: { displayName: REVIEWER }, starRating: "TWO", comment: REVIEW_TEXT, createTime: "2026-10-01T00:00:00Z" },
+          { name: REVIEW_NAME, reviewer: { displayName: REVIEWER }, starRating: "TWO", comment: REVIEW_TEXT, createTime: "2026-10-01T00:00:00Z", updateTime: this.reviewRevision },
         ],
       });
     }
     if (method === "GET" && path === `/v4/${REVIEW_NAME}`) {
       return this.answer(this.reviewGets.shift(), {
         name: REVIEW_NAME,
+        updateTime: this.reviewRevision,
         reviewer: { displayName: REVIEWER },
         comment: REVIEW_TEXT,
         ...(this.reply === null ? {} : { reviewReply: { comment: this.reply, updateTime: this.replyTime } }),
@@ -197,6 +216,12 @@ async function publish(body: unknown = {}, versionId = VERSION_ID) {
 
 const usageJson = { period: "2026-10", approved_deliveries: 1, allowance: 3 };
 
+function binding(reviewName = REVIEW_NAME) {
+  return { version_id: VERSION_ID, workspace_id: WORKSPACE_ID, location_id: LOCATION_ID, place_id: "place-1",
+    review_name: reviewName, review_revision: REVIEW_REVISION, connection_id: "conn-1",
+    expires_at: new Date(Date.now() + 60_000), facts_revision_id: null };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.withToken.mockImplementation(passThrough);
@@ -224,6 +249,7 @@ beforeEach(() => {
     counted: input.outcome === "published",
   }));
   mocks.repo.getDelivery.mockResolvedValue(null);
+  mocks.boundReview.mockReset().mockResolvedValue(binding());
 });
 
 afterEach(() => {
@@ -320,6 +346,17 @@ describe("eligibility", () => {
     expect(await (await targets()).json()).toEqual({ error: "connection_missing" });
     expect(google.calls).toEqual([]);
   });
+
+  it("QA39 refuses a short bundle and forged metadata on an unbound version before provider work", async () => {
+    mocks.repo.publishSubject.mockResolvedValueOnce(subject({ body: "1. Thank you.\n2. Thanks." }));
+    expect(await (await publish()).json()).toEqual({ error: "bundle_export_only" });
+    mocks.boundReview.mockResolvedValueOnce(null);
+    expect(await (await publish({ meta: { review_name: REVIEW_NAME, review_revision: REVIEW_REVISION } })).json())
+      .toEqual({ error: "unbound_target" });
+    expect(mocks.repo.begin).not.toHaveBeenCalled();
+    expect(mocks.consumePublishLimits).not.toHaveBeenCalled();
+    expect(google.calls).toEqual([]);
+  });
 });
 
 describe("GET …/publish/targets", () => {
@@ -331,20 +368,20 @@ describe("GET …/publish/targets", () => {
     expect(google.reviewCalls).toEqual([]);
   });
 
-  it("returns targets and preselected from candidate texts", async () => {
+  it("returns only the persisted approved target and never preselects on text", async () => {
     mocks.repo.candidateReviewTexts.mockResolvedValue(["the noodles were COLD and the waiter ignored us entirely, never again"]);
     const res = await targets();
     expect(res.status).toBe(200);
     const json = (await res.json()) as { targets: Array<{ reviewName: string }>; preselected: string | null };
-    expect(json.targets.map((t) => t.reviewName)).toEqual(["accounts/1/locations/2/reviews/r2", REVIEW_NAME]);
-    expect(json.preselected).toBe(REVIEW_NAME);
+    expect(json.targets.map((t) => t.reviewName)).toEqual([REVIEW_NAME]);
+    expect(json.preselected).toBeNull();
     expect(mocks.consumePublishLimits).toHaveBeenCalledWith("targets", { workspaceId: WORKSPACE_ID });
-    expect(mocks.repo.candidateReviewTexts).toHaveBeenCalledWith(VERSION_ID);
+    expect(mocks.repo.candidateReviewTexts).not.toHaveBeenCalled();
   });
 
-  it("with no matching candidate the newest target is preselected", async () => {
+  it("with no matching candidate nothing is preselected", async () => {
     const json = (await (await targets()).json()) as { preselected: string | null };
-    expect(json.preselected).toBe("accounts/1/locations/2/reviews/r2");
+    expect(json.preselected).toBeNull();
   });
 
   it("limiter refused 429 with Retry-After; unavailable 503; neither calls Google", async () => {
@@ -397,8 +434,19 @@ describe("POST …/publish refusals before begin", () => {
     expect(mocks.repo.begin).not.toHaveBeenCalled();
   });
 
-  it("target_not_in_location 403", async () => {
+  it("unbound_target 409 for a review name that does not match the exact binding", async () => {
     for (const reviewName of ["accounts/1/locations/9/reviews/r1", `${REVIEW_NAME}/reply`, "accounts/1/locations/2/reviews/a%2Fb"]) {
+      const res = await publish({ reviewName });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: "unbound_target" });
+      expect(mocks.repo.begin).not.toHaveBeenCalled();
+      expect(google.reviewCalls).toEqual([]);
+    }
+  });
+
+  it("target_not_in_location 403 when even the bound name is not under the managed location", async () => {
+    for (const reviewName of ["accounts/1/locations/9/reviews/r1", `${REVIEW_NAME}/reply`, "accounts/1/locations/2/reviews/a%2Fb"]) {
+      mocks.boundReview.mockResolvedValueOnce(binding(reviewName));
       const res = await publish({ reviewName });
       expect(res.status).toBe(403);
       expect(await res.json()).toEqual({ error: "target_not_in_location" });
@@ -470,13 +518,7 @@ describe("POST …/publish", () => {
       receipt: { review_name: REVIEW_NAME, reply_update_time: "2026-10-04T09:00:00Z" },
       reason: null,
     });
-    expect(mocks.sendDeliveryNotices).toHaveBeenCalledTimes(1);
-    expect(mocks.sendDeliveryNotices).toHaveBeenCalledWith({
-      workspaceId: WORKSPACE_ID,
-      actionId: ACTION_ID,
-      kind: "publish",
-      usage: { period: "2026-10", approvedDeliveries: 1, allowance: 3, tier: "lite" },
-    });
+    expect(mocks.sendDeliveryNotices).not.toHaveBeenCalled();
     expect(mocks.getUsage).toHaveBeenCalledWith(expect.anything(), WORKSPACE_ID, "Asia/Hong_Kong", "lite");
   });
 
@@ -514,17 +556,19 @@ describe("POST …/publish", () => {
     expect(mocks.sendDeliveryNotices).not.toHaveBeenCalled();
   });
 
-  it("pre-read finds our body → published without a PUT", async () => {
+  it("pre-read finds our body → already present without a PUT or a count", async () => {
     google.reply = BODY.replace(/\n/g, "\r\n");
     const res = await publish();
-    expect(await res.json()).toMatchObject({ state: "published", counted: true });
+    expect(await res.json()).toMatchObject({ state: "failed", counted: false, reason: "already_present" });
     expect(google.putCalls).toEqual([]);
     expect(mocks.repo.finish).toHaveBeenCalledWith(
       expect.objectContaining({
-        outcome: "published",
-        receipt: { review_name: REVIEW_NAME, reply_update_time: "2026-10-04T09:00:00Z" },
+        outcome: "failed",
+        reason: "already_present",
+        receipt: null,
       }),
     );
+    expect(mocks.sendDeliveryNotices).not.toHaveBeenCalled();
   });
 
   it.each(["timeout", "network", 500] as const)(
@@ -626,11 +670,20 @@ describe("POST …/publish", () => {
     expect(google.putCalls).toHaveLength(1);
   });
 
-  it("a 401 on the PUT re-reads before writing again, and publishes once", async () => {
+  it("a 401 on the pilot PUT stops without resending", async () => {
     google.puts.push({ status: 401 });
     const res = await publish();
-    expect(await res.json()).toMatchObject({ state: "published", counted: true });
-    expect(google.reviewCalls.map((c) => c.method)).toEqual(["GET", "PUT", "GET", "PUT", "GET"]);
+    expect(await res.json()).toMatchObject({ state: "failed", counted: false, reason: "connection_expired" });
+    expect(google.reviewCalls.map((c) => c.method)).toEqual(["GET", "PUT"]);
+  });
+
+  it("QA46 refuses a changed source revision or replacement account without sending", async () => {
+    google.reviewRevision = "2026-10-05T09:00:00Z";
+    expect(await (await publish()).json()).toMatchObject({ state: "failed", counted: false, reason: "review_binding_changed" });
+    expect(google.putCalls).toEqual([]);
+    mocks.boundReview.mockResolvedValue({ ...binding(), connection_id: "replaced" });
+    expect(await (await publish()).json()).toEqual({ error: "review_binding_changed" });
+    expect(mocks.repo.begin).toHaveBeenCalledTimes(1);
   });
 
   it("same idempotency key returns the existing delivery and sends nothing to Google", async () => {

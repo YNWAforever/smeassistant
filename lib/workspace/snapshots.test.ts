@@ -28,7 +28,7 @@ function client(): SnapshotRepository {
   async forJob(id){return (state.snapshotsByJob[id] ?? null) as ScanSnapshotRow|null;},
   async byId(id){return (Object.values(state.snapshotsByJob).find(row=>row?.id===id) ?? null) as ScanSnapshotRow|null;},
   async diff(id){return state.diffs.find(row=>row.head_job_id===id) ?? null;},
-  async save(row){const saved={id:`snap-${row.job_id}`,created_at:'2026-09-03T00:00:00Z',...row};state.upserts.push(saved);state.snapshotsByJob[row.job_id]=saved;return saved;},
+  async save(row){const existing=state.snapshotsByJob[row.job_id];const createdAt=typeof existing?.created_at==='string'?existing.created_at:'2026-09-03T00:00:00Z';const saved={id:typeof existing?.id==='string'?existing.id:`snap-${row.job_id}`,created_at:createdAt,...row};state.upserts.push(saved);state.snapshotsByJob[row.job_id]=saved;return saved;},
   async ensureAudit(snapshot){if(state.auditError)throw new Error('snapshot audit lookup failed');if(!state.audits.some(row=>row.entity_id===snapshot.id))state.audits.push({idempotency_key:completionId('snapshot.created',snapshot.id),workspace_id:snapshot.workspaceId,location_id:snapshot.locationId,actor_type:'scanner',actor_id:null,event:'snapshot.created',entity_type:'scan_snapshot',entity_id:snapshot.id,payload:{locale:null,coverage:snapshot.coverage,overall_score:snapshot.overallScore,job_id:snapshot.jobId}});},
  };
 }
@@ -140,6 +140,34 @@ describe("buildSnapshot", () => {
     expect(snapshot.diffId).toBe("diff-1");
   });
 
+  it("repairs only the missing comparison link while preserving prior observation time, metrics, states and checks", async () => {
+    const checks = { evaluated: 15, passed: 9, results: [{ key: "faq_schema" as const, pass: false }] };
+    const original = {
+      id: "snap-existing", job_id: "job-head", workspace_id: "ws-1", location_id: "loc-1", market: "hk",
+      observed_at: "2026-09-01T09:59:59Z", scoring_version: "2026-08-16", overall_score: "62", coverage: "0.78",
+      module_states: { google_business: { status: "measured", confidence: "high", score: 71, limitationCode: null } },
+      metrics: { "gbp.rating": 4.2, "website.checks_passed": 9 }, website_checks: checks,
+      comparable_to: null, diff_id: null, created_at: "2026-09-01T10:00:01Z",
+    };
+    state.snapshotsByJob["job-head"] = original;
+    state.diffs = [diffComparable];
+    state.snapshotsByJob["job-base"] = { id: "snap-base", job_id: "job-base", workspace_id: "ws-1", location_id: "loc-1" };
+    const fetch = vi.fn(fetchWebsite);
+
+    const snapshot = await buildSnapshot(client(), "job-head", { persistedOnly: true, fetchWebsite: fetch });
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(snapshot).toMatchObject({
+      id: "snap-existing", observedAt: "2026-09-01T09:59:59Z", metrics: original.metrics,
+      websiteChecks: checks, diffId: "diff-1", comparableTo: "snap-base",
+    });
+    expect(state.upserts.at(-1)).toMatchObject({
+      observed_at: "2026-09-01T09:59:59Z", metrics: original.metrics,
+      website_checks: checks, diff_id: "diff-1", comparable_to: "snap-base",
+    });
+    expect(original).toMatchObject({ diff_id: null, comparable_to: null });
+  });
+
   it("reuses persisted evidence on retry and records the audit event once", async () => {
     await buildSnapshot(client(), "job-head", { fetchWebsite });
     await buildSnapshot(client(), "job-head", { fetchWebsite });
@@ -152,6 +180,13 @@ describe("buildSnapshot", () => {
     const snapshot = await buildSnapshot(client(), "job-head", { fetchWebsite });
     expect(snapshot.moduleStates.website.status).toBe("unsupported");
     expect(snapshot.websiteChecks).toBeNull();
+  });
+
+  it("caps coverage for a new snapshot of historically ambiguous Instagram evidence", async () => {
+    state.findings = [{ finding_key: "ig.story_highlights_missing", evidence: { highlights_count: 0 } }];
+    const snapshot = await buildSnapshot(client(), "job-head", { persistedOnly: true });
+    expect(snapshot).toMatchObject({ coverage: 0.35, overallScore: null });
+    expect(state.upserts[0]).toMatchObject({ coverage: 0.35 });
   });
 
   // The completion path holds row locks and may not fetch, so checks the caller
@@ -181,6 +216,27 @@ describe("buildSnapshot", () => {
 });
 
 describe("rowToSnapshot / websiteUrlOf", () => {
+  it("omits a historical unverified zero and its composite without changing the stored observation", () => {
+    const metrics = { "ig.highlights_count": 0, "ig.followers": 100, "gbp.rating": 4.5 };
+    const row = {
+      id: "snapshot", job_id: "job", workspace_id: "workspace", location_id: "location", market: "hk",
+      observed_at: job.created_at, scoring_version: job.scoring_version, overall_score: 70, coverage: 1,
+      module_states: {
+        instagram: { status: "measured", score: 70 },
+        google_business: { status: "measured", score: 72 },
+        search_ai: { status: "failed", score: null },
+      }, metrics, website_checks: null,
+      comparable_to: "base", diff_id: "old-diff", created_at: job.created_at,
+    };
+    expect(rowToSnapshot(row)).toMatchObject({
+      moduleStates: { instagram: { status: "unavailable", score: null } },
+      coverage: 0.35, overallScore: null, diffId: null, comparableTo: null,
+    });
+    expect(rowToSnapshot({ ...row, coverage: 0.2 }).coverage).toBe(0.2);
+    expect(row.coverage).toBe(1);
+    expect(rowToSnapshot(row).metrics).toEqual({ "gbp.rating": 4.5 });
+    expect(row.metrics["ig.highlights_count"]).toBe(0);
+  });
   it("parses numeric strings and tolerates missing json columns", () => {
     const record = rowToSnapshot({
       id: "s",

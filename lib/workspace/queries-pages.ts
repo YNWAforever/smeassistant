@@ -30,9 +30,10 @@ import { selectHomeReviewFollowUp, type HomeReviewFollowUp } from "@/lib/workspa
 import { actionListFilters, type DueFilter } from "@/lib/workspace/action-list-filters";
 import { ownerTypedAnswers, type OwnerAnswerField } from "@/lib/workspace/owner-answers";
 import { reapStrandedRuns } from "@/lib/workspace/run-reaper";
-import { rowToSnapshot, type ScanDiffRow, type SnapshotRecord } from "@/lib/workspace/snapshots";
+import { classifyComparison, rowToSnapshot, type ComparisonState, type ScanDiffRow, type SnapshotRecord } from "@/lib/workspace/snapshots";
+import { snapshotComparisonContext, type SnapshotComparisonContext } from "@/lib/repositories/snapshots";
 import { TEMPLATES, type TemplateKey } from "@/lib/workspace/templates";
-import type { MetricKey } from "@/lib/workspace/metrics";
+import { comparableSearchMetric, visibleMetrics, type MetricKey } from "@/lib/workspace/metrics";
 
 /**
  * Page read models for the workspace (CLAUDE.md Phase 3 item 3, §3.5.5).
@@ -157,6 +158,7 @@ export interface VersionRow {
    * it is unconstrained jsonb, and the approver only needs the classification.
    */
   origin: VersionOrigin;
+  managedReviewReply?: true;
   agentKey: string | null;
   checked: boolean;
   guardrails: GuardrailFlag[];
@@ -305,6 +307,7 @@ export interface InsightsSeriesPoint {
 
 export interface MetricCard {
   metricKey: MetricKey;
+  denominator?: number;
   before: number | null;
   after: number | null;
   delta: number | null;
@@ -322,6 +325,7 @@ export interface DeliveredWorkRow {
   action_id: string;
   template_key: TemplateKey;
   title: LocalizedText;
+  version_id: string;
   version_no: number;
   mode: "export" | "copy" | "publish";
   channel: string | null;
@@ -334,6 +338,7 @@ export interface InsightsLocationSummary {
   coverage: number | null;
   comparable: boolean | null;
   observedAt: string | null;
+  comparisonState?: ComparisonState | null;
 }
 
 export interface InsightsModel {
@@ -356,6 +361,9 @@ export interface InsightsModel {
    * for these (§3.5.3).
    */
   headIntersectionModules?: string[];
+  /** Verified comparison state for the latest snapshot; null when there is no scoped location or scan. */
+  comparisonState?: ComparisonState | null;
+  comparisonHeadJobId?: string;
 }
 
 export interface AuditEventRow {
@@ -393,7 +401,7 @@ export interface IntegrationsModel {
 }
 
 export interface CalendarModel {
-  nextScans: Array<{ locationId: string | null; locationName: string | null; locationSlug?:string; placeId: string; anniversaryDay: number | null; cadence: string }>;
+  nextScans: Array<{ locationId: string | null; locationName: string | null; locationSlug?:string; placeId: string; anniversaryDay: number | null; cadence: string; nextDueAt?: string | null }>;
   dueActions: ActionOverview[];
 }
 
@@ -604,7 +612,8 @@ async function buildFaqQuestions(ctx: WorkspaceContext, row: ActionRow, brand: B
 }
 
 const OPEN_STATES: ActionState[] = ["recommended", "needs_input", "ready", "in_progress"];
-const METRIC_CARD_KEYS: MetricKey[] = ["gbp.response_rate_pct", "gbp.rating", "ig.days_since_last_post", "aeo.ai_citation_count", "website.checks_passed"];
+const METRIC_CARD_KEYS: MetricKey[] = ["gbp.response_rate_pct", "gbp.rating", "ig.days_since_last_post",
+  "aeo.v2.ai_mentions", "aeo.v2.ai_cited_answers", "aeo.v2.maps_rank", "aeo.v2.organic_rank", "website.checks_passed"];
 
 function num(value: number | string | null | undefined): number | null {
   if (value === null || value === undefined) return null;
@@ -816,7 +825,7 @@ export async function getHomeBrief(ctx: WorkspaceContext, scope: LocationScope):
   const period = currentPeriod(ctx.workspace.timezone);
   const window = monthWindow(period, ctx.workspace.timezone);
   const allowedLocationIds = ctx.membership.role === "manager" ? ctx.membership.locationScope : null;
-  const [measurements, draftVersions, completed, schedules, reviewCandidates, copyFollowUp] = await read("home", () => Promise.all([
+  const [measurements, completed, schedules, reviewCandidates, copyFollowUp] = await read("home", () => Promise.all([
     // Scoped to the same location as the rest of the brief. These three were
     // workspace-wide while the snapshot, diff, open actions and schedule beside
     // them were location-scoped, so under a location the proof card could show
@@ -824,14 +833,13 @@ export async function getHomeBrief(ctx: WorkspaceContext, scope: LocationScope):
     // Under ?location=all `location` is null and every predicate short-circuits,
     // preserving today's behaviour by construction.
     repository.measurements(workspaceId, undefined, 1, location?.id ?? null),
-    repository.draftVersions(workspaceId, location?.id ?? null),
     repository.completedActions(workspaceId, window, location?.id ?? null),
-    location?.placeId ? repository.schedules(workspaceId, [location.placeId]) : Promise.resolve([]),
+    location?.placeId ? repository.schedules(workspaceId, [location.id], ctx.membership.userId) : Promise.resolve([]),
     repository.homeReviewCandidates(workspaceId, location?.id ?? null, allowedLocationIds),
     repository.homeCopyFollowUp(workspaceId, location?.id ?? null, allowedLocationIds, ctx.membership.userId),
   ]));
   const proofRow = measurements[0] ?? null;
-  const drafts = draftVersions.length;
+  const awaitingApproval = openList.counts.awaiting_approval;
   const priorityPreview = priority?.latestVersion
     ? previewText((await read("home", () => repository.versions(workspaceId, [priority.id])))
       .find((version) => version.id === priority.latestVersion?.id)?.body ?? null)
@@ -841,7 +849,7 @@ export async function getHomeBrief(ctx: WorkspaceContext, scope: LocationScope):
   return {
     locationSlug: location ? location.slug : "all",
     location,
-    snapshot,
+    snapshot: snapshot ? { ...snapshot, metrics: visibleMetrics(snapshot.metrics) } : null,
     changed,
     priority,
     priorityPreview,
@@ -866,17 +874,18 @@ export async function getHomeBrief(ctx: WorkspaceContext, scope: LocationScope):
     month: {
       resolved: diff?.comparable ? diff.resolved_findings.length : null,
       regressed: diff?.comparable ? diff.regressed_findings.length : null,
-      awaitingApproval: drafts,
+      awaitingApproval,
       completed: completed.length,
       measured: completed.filter((row) => row.measurement_state === "measured").length,
     },
     rescanCadenceDay: cadenceDay(schedules[0] ?? null),
-    drafts,
-    agentStrip: { scout: Boolean(snapshot), priority: openActions.length > 0, drafts, awaiting: drafts },
+    drafts: awaitingApproval,
+    agentStrip: { scout: Boolean(snapshot), priority: openActions.length > 0, drafts: openList.counts.drafts, awaiting: awaitingApproval },
     // Change only across a comparable pair (guardrail 3); the UI labels these "latest comparable scan".
     ledger: diff?.comparable ? { resolved: diff.resolved_findings, regressed: diff.regressed_findings, decayed: diff.decayed_findings } : { resolved: [], regressed: [], decayed: [] },
     integrations,
-    evidence,
+    evidence: snapshot?.moduleStates.instagram.limitationCode === "IG_EVIDENCE_INCOMPLETE"
+      ? evidence.filter(item => item.provider !== "instagram") : evidence,
   };
 }
 
@@ -1018,14 +1027,22 @@ export async function getAction(ctx: WorkspaceContext, actionId: string): Promis
 // Insights
 // ---------------------------------------------------------------------------
 
-function metricCards(head: SnapshotRecord | null, base: SnapshotRecord | null, comparable: boolean): MetricCard[] {
+function metricCards(head: SnapshotRecord | null, base: SnapshotRecord | null, diff: ScanDiffRow | null): MetricCard[] {
   if (!head) return [];
-  return METRIC_CARD_KEYS.map((metricKey) => {
+  return METRIC_CARD_KEYS.filter(key => !key.startsWith("aeo.") || head.metrics[key] !== undefined ||
+    (key === "aeo.v2.ai_cited_answers" && head.metrics["aeo.v2.ai_answers"] !== undefined)).map((metricKey) => {
     const after = head.metrics[metricKey] ?? null;
+    const comparable = diff?.comparable && base && head.scoringVersion && head.scoringVersion === base.scoringVersion &&
+      base.workspaceId === head.workspaceId && base.locationId === head.locationId && base.market === head.market &&
+      diff.base_job_id === base.jobId && diff.head_job_id === head.jobId &&
+      (metricKey.startsWith("website.") || diff.intersection_modules.includes(metricKey.split(".")[0])) &&
+      comparableSearchMetric(metricKey, base.metrics, head.metrics);
     const before = comparable && base ? base.metrics[metricKey] ?? null : null;
     const known = comparable && before !== null && after !== null;
     return {
       metricKey,
+      denominator: metricKey === "aeo.v2.ai_mentions" ? head.metrics["aeo.v2.ai_answers"]
+        : metricKey === "aeo.v2.ai_cited_answers" ? head.metrics["aeo.v2.citation_answers"] : undefined,
       before,
       after,
       delta: known ? Math.round((after - before) * 10) / 10 : null,
@@ -1039,13 +1056,27 @@ async function locationSummaries(ctx: WorkspaceContext): Promise<InsightsLocatio
   const out: InsightsLocationSummary[] = [];
   for (const location of ctx.locations) {
     const [latest] = await loadSnapshotsForLocation(ctx.workspace.id, location.id, 1);
-    const diff = await loadDiffById(latest?.diffId ?? null, ctx.workspace.id, latest?.jobId ?? null);
+    let diff: ScanDiffRow | null = null;
+    let failed = false;
+    try { diff = await loadDiffById(latest?.diffId ?? null, ctx.workspace.id, latest?.jobId ?? null); }
+    catch { failed = true; /* Summary comparison is unknown, not an empty first scan. */ }
+    let context: SnapshotComparisonContext | null = null;
+    if (latest && !failed && latest.workspaceId === ctx.workspace.id && latest.locationId === location.id) {
+      try {
+        context = await snapshotComparisonContext(getPool(), {
+          workspaceId: ctx.workspace.id, locationId: location.id, jobId: latest.jobId,
+          baseJobId: diff?.base_job_id ?? null,
+        });
+      } catch { /* Keep the summary unknown. */ }
+    }
+    const state = latest ? classifyComparison({ head: latest, diff, context, lookupFailed: failed }) : null;
     out.push({
       location,
       score: latest?.overallScore ?? null,
       coverage: latest ? latest.coverage : null,
-      comparable: diff ? diff.comparable : null,
+      comparable: state ? state.kind === "ready" ? true : state.kind === "incompatible" ? false : null : null,
       observedAt: latest?.observedAt ?? null,
+      comparisonState: state,
     });
   }
   return out;
@@ -1066,31 +1097,54 @@ export async function getInsights(ctx: WorkspaceContext, scope: LocationScope): 
       ledger: { resolved: [], regressed: [], decayed: [] },
       perLocation,
       deliveries: [],
+      comparisonState: null,
     };
   }
 
   const snapshots = await loadSnapshotsForLocation(ctx.workspace.id, location.id, 12);
   const diffs = new Map<string, ScanDiffRow | null>();
-  for (const snapshot of snapshots) diffs.set(snapshot.id, await loadDiffById(snapshot.diffId, ctx.workspace.id, snapshot.jobId));
-  const series: InsightsSeriesPoint[] = [...snapshots].reverse().map((snapshot) => {
-    const diff = diffs.get(snapshot.id) ?? null;
+  const head = snapshots[0] ?? null;
+  let headLookupFailed = false;
+  for (const snapshot of snapshots) {
+    try { diffs.set(snapshot.id, await loadDiffById(snapshot.diffId, ctx.workspace.id, snapshot.jobId)); }
+    catch {
+      diffs.set(snapshot.id, null);
+      if (snapshot.id === head?.id) headLookupFailed = true;
+    }
+  }
+  const headDiff = head ? diffs.get(head.id) ?? null : null;
+  let headContext: SnapshotComparisonContext | null = null;
+  if (head && !headLookupFailed && head.workspaceId === ctx.workspace.id && head.locationId === location.id) {
+    try {
+      headContext = await snapshotComparisonContext(getPool(), {
+        workspaceId: ctx.workspace.id, locationId: location.id, jobId: head.jobId,
+        baseJobId: headDiff?.base_job_id ?? null,
+      });
+    } catch { headLookupFailed = true; }
+  }
+  const comparisonState = head
+    ? classifyComparison({ head, diff: headDiff, context: headContext, lookupFailed: headLookupFailed })
+    : null;
+  const usableHeadDiff = comparisonState?.kind === "ready" || comparisonState?.kind === "incompatible"
+    ? headDiff : null;
+  const series: InsightsSeriesPoint[] = [...snapshots].reverse().map((snapshot, index, chronological) => {
+    const diff = snapshot.id === head?.id ? usableHeadDiff : diffs.get(snapshot.id) ?? null;
+    const previous = chronological[index - 1];
     return {
       snapshotId: snapshot.id,
       observedAt: snapshot.observedAt,
       score: snapshot.overallScore,
       coverage: snapshot.coverage,
-      comparable: Boolean(diff?.comparable),
+      comparable: Boolean(diff?.comparable && previous && snapshot.comparableTo === previous.id && diff.base_job_id === previous.jobId),
       incomparableReason: diff && !diff.comparable ? diff.incomparable_reason : null,
     };
   });
-  const head = snapshots[0] ?? null;
-  const headDiff = head ? diffs.get(head.id) ?? null : null;
   const base = head?.comparableTo ? snapshots.find((s) => s.id === head.comparableTo) ?? null : null;
 
   const repository = workspaceReadRepository();
   const jobIds = snapshots.map((s) => s.jobId);
   const [aeoRows, deliveries] = await Promise.all([
-    read("aeo rows", () => repository.aeoSnapshots(ctx.workspace.id, jobIds)),
+    read("aeo rows", () => repository.aeoSnapshots(ctx.workspace.id, jobIds, location.id)),
     read("deliveries", () => repository.deliveries(ctx.workspace.id, location.id, 20)),
   ]);
 
@@ -1098,15 +1152,22 @@ export async function getInsights(ctx: WorkspaceContext, scope: LocationScope): 
     locationSlug: location.slug,
     location,
     series,
-    trend: buildTrendModel(toStoredDiff(headDiff)),
-    aeoTrend: buildAeoTrendModel(aeoRows),
-    metricCards: metricCards(head, base, Boolean(headDiff?.comparable)),
-    ledgerComparable: Boolean(headDiff?.comparable),
-    ledger: headDiff?.comparable ? { resolved: headDiff.resolved_findings, regressed: headDiff.regressed_findings, decayed: headDiff.decayed_findings } : { resolved: [], regressed: [], decayed: [] },
+    trend: buildTrendModel(toStoredDiff(usableHeadDiff)),
+    aeoTrend: buildAeoTrendModel(aeoRows.filter(row => {
+      const point = snapshots.find(snapshot => snapshot.jobId === row.job_id);
+      const key = row.surface === "organic" ? "aeo.v2.organic_rank" : "aeo.v2.ai_mentions";
+      return head && point && comparableSearchMetric(key, point.metrics, head.metrics) &&
+        (point === head || (point === base && usableHeadDiff?.comparable && usableHeadDiff.intersection_modules.includes("aeo")));
+    })),
+    metricCards: metricCards(head, base, usableHeadDiff),
+    ledgerComparable: Boolean(usableHeadDiff?.comparable),
+    ledger: usableHeadDiff?.comparable ? { resolved: usableHeadDiff.resolved_findings, regressed: usableHeadDiff.regressed_findings, decayed: usableHeadDiff.decayed_findings } : { resolved: [], regressed: [], decayed: [] },
     perLocation,
     deliveries,
     headModuleStates: head?.moduleStates ?? null,
-    headIntersectionModules: headDiff?.comparable ? headDiff.intersection_modules ?? [] : [],
+    headIntersectionModules: usableHeadDiff?.comparable ? usableHeadDiff.intersection_modules ?? [] : [],
+    comparisonState,
+    comparisonHeadJobId: head?.jobId,
   };
 }
 
@@ -1124,21 +1185,22 @@ export async function getCalendar(ctx: WorkspaceContext, scope:LocationScope='al
   const repository = workspaceReadRepository();
   const selected=resolveLocation(ctx,scope);
   const locations=ctx.locations.filter(l=>(!selected || l.id===selected.id) && inLocationScope(ctx.membership,l.id));
-  const placeIds = locations.map((l) => l.placeId).filter((p): p is string => Boolean(p));
+  const locationIds = locations.filter(l => l.placeId).map(l => l.id);
   const [schedules, rows] = await Promise.all([
-    read("schedules", () => repository.schedules(ctx.workspace.id, placeIds)),
+    read("schedules", () => repository.schedules(ctx.workspace.id, locationIds, ctx.membership.userId)),
     loadActionRows(ctx.workspace.id, { states: OPEN_STATES,locationId:selected?.id ?? null }),
   ]);
-  const byPlace = new Map(locations.filter((l) => l.placeId).map((l) => [l.placeId as string, l]));
+  const byLocation = new Map(locations.map(l => [l.id, l]));
   const dueRows = rows.filter((r) => r.due_at && (!selected || !r.location_id || r.location_id===selected.id) && inLocationScope(ctx.membership,r.location_id)).sort((a, b) => String(a.due_at).localeCompare(String(b.due_at)));
   return {
-    nextScans: schedules.filter(s=>byPlace.has(s.place_id)).map((s) => ({
-      locationId: byPlace.get(s.place_id)?.id ?? null,
-      locationName: byPlace.get(s.place_id)?.name ?? null,
-      locationSlug:byPlace.get(s.place_id)?.slug,
+    nextScans: schedules.filter(s=>byLocation.has(s.location_id)).map((s) => ({
+      locationId: s.location_id,
+      locationName: byLocation.get(s.location_id)?.name ?? null,
+      locationSlug:byLocation.get(s.location_id)?.slug,
       placeId: s.place_id,
       anniversaryDay: cadenceDay(s),
       cadence: s.cadence,
+      nextDueAt: s.next_run_at,
     })),
     dueActions: await overviewsFor(ctx, dueRows),
   };

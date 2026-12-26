@@ -63,7 +63,13 @@ export function ScanMetricsPanel({ report }: { report: ReportProps }) {
     {percent !== null ? <><p>{interpolate(c.appearances, { x: format.format(metric.numerator), n: format.format(metric.denominator) })}</p><div className={styles.bar}><meter min={0} max={metric.denominator} value={metric.numerator} aria-label={c[metric.surface]} /><strong>{percent}%</strong></div></> : <p className={styles.unavailable}>{c.unavailable}</p>}
     <p>{count(c.eligible, metric.denominator)}</p><CoverageNotes coverage={metric.coverage} c={c} format={format} />
     <details className={styles.disclosure}><summary>{count(c.evidence, metric.observations.length)}</summary>
-     <ul>{metric.observations.map((row, rowIndex) => <li key={rowIndex}><p>{row.query}</p><p>{c[row.outcome]}</p><p>{c.observed}: <RecordedDate value={row.observedAt} fallback={c.dateUnavailable} /></p></li>)}</ul>
+     <ul>{metric.observations.map((row, rowIndex) => <li key={rowIndex}>
+      <p>{row.query}</p><p>{c[row.outcome]}</p>
+      {row.rank !== undefined && <p>{c.rank}: {format.format(row.rank)}</p>}
+      {metric.surface === "ai" && (row.outcome === "present" || row.outcome === "absent") &&
+        <p>{row.cited === undefined ? c.unknownCitation : row.cited ? c.citation : c.noCitation}</p>}
+      <p>{c.observed}: <RecordedDate value={row.observedAt} fallback={c.dateUnavailable} /></p>
+     </li>)}</ul>
     </details>
    </article>;
   })}

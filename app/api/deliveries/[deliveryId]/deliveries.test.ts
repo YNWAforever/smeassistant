@@ -293,7 +293,7 @@ describe("POST /api/deliveries/[deliveryId]/reconcile", () => {
     expect(await (await reconcile()).json()).toEqual({ deliveryId: DELIVERY_ID, state: "published", counted: true });
   });
 
-  it("equal → published and counted once; null → not_applied; different → already_replied; not_found → review_not_found; timeout → stays publishing with provider_unavailable", async () => {
+  it("equal → published and counted once; empty or 404 stays publishing; different → already_replied; timeout → stays publishing with provider_unavailable", async () => {
     // equal (CRLF + NFD + padding still equal)
     google.reply = `${BODY.replace(/\n/g, "\r\n").normalize("NFD")}  `;
     let res = await reconcile();
@@ -317,10 +317,10 @@ describe("POST /api/deliveries/[deliveryId]/reconcile", () => {
     expect(google.methods).toEqual(["GET"]);
 
     const cases: Array<[() => void, Record<string, unknown>, boolean]> = [
-      [() => { google.reply = null; }, { state: "failed", counted: false, reason: "not_applied" }, true],
-      [() => { google.emptyReply = true; }, { state: "failed", counted: false, reason: "not_applied" }, true],
+      [() => { google.reply = null; }, { state: "publishing", counted: false }, false],
+      [() => { google.emptyReply = true; }, { state: "publishing", counted: false }, false],
       [() => { google.reply = OTHER_REPLY; }, { state: "failed", counted: false, reason: "already_replied" }, true],
-      [() => { google.gets.push({ status: 404 }); }, { state: "failed", counted: false, reason: "review_not_found" }, true],
+      [() => { google.gets.push({ status: 404 }); }, { state: "publishing", counted: false }, false],
       [() => { google.gets.push({ throws: "timeout" }); }, { state: "publishing", counted: false, reason: "provider_unavailable" }, false],
       [() => { google.gets.push({ throws: "network" }); }, { state: "publishing", counted: false, reason: "provider_unavailable" }, false],
       [() => { google.gets.push({ status: 500 }); }, { state: "publishing", counted: false, reason: "provider_unavailable" }, false],
@@ -383,7 +383,7 @@ describe("POST /api/deliveries/[deliveryId]/reconcile", () => {
   });
 
   it("a finish that finds the delivery already failed reports the stored reason, so the card shows failure copy", async () => {
-    google.reply = null;
+    google.reply = OTHER_REPLY;
     mocks.repo.finish.mockResolvedValue({ kind: "existing", state: "failed", counted: false });
     mocks.repo.getDelivery
       .mockResolvedValueOnce(delivery())

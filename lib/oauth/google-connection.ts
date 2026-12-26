@@ -4,6 +4,7 @@
 // the routes stay thin and this stays testable.
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import type { ClaimSelection } from "@/lib/workspace/claim-destination";
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -187,6 +188,7 @@ export function verifyState(raw: string, now: number = Date.now()): OAuthStatePa
 }
 
 export interface ClaimStatePayload {
+  selection: ClaimSelection;
   jobId: string;
   placeId: string;
   /**
@@ -229,7 +231,10 @@ export interface ClaimStatePayload {
 function isClaimStatePayload(value: unknown): value is ClaimStatePayload {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Record<string, unknown>;
+  const selection = v.selection as Partial<ClaimSelection> | null;
   return (
+    (selection?.market === "hk" || selection?.market === "tw") &&
+    typeof selection.destination === "string" && /^(new|existing)\.[\w-]{43}$/.test(selection.destination) &&
     typeof v.jobId === "string" &&
     typeof v.placeId === "string" &&
     typeof v.slug === "string" &&
@@ -288,11 +293,12 @@ export function signClaimState(
   placeId: string,
   slug: string,
   userId: string,
+  selection: ClaimSelection,
   nonce: string = randomBytes(16).toString("base64url"),
   locale?: string,
 ): string {
   const body = Buffer.from(
-    JSON.stringify({ jobId, placeId, slug, userId, nonce, issuedAt: Date.now(), ...(locale ? { locale } : {}) }),
+    JSON.stringify({ jobId, placeId, slug, userId, selection, nonce, issuedAt: Date.now(), ...(locale ? { locale } : {}) }),
     "utf8",
   ).toString("base64url");
   return `${body}.${sign(body, "claim")}`;

@@ -4,12 +4,17 @@ import {
   refreshAccessToken,
   googleOAuthClaimConfigured,
   needsRefresh,
-  signClaimState,
+  signClaimState as signSelectedClaim,
   signForTest,
   signState,
   verifyClaimState,
   verifyState,
 } from "./google-connection";
+
+const selection = { market: "hk" as const, destination: `new.${"a".repeat(43)}` };
+function signClaimState(job: string, place: string, slug: string, user: string, nonce?: string, locale?: string) {
+  return signSelectedClaim(job, place, slug, user, selection, nonce, locale);
+}
 
 /**
  * `state` is the only CSRF defence on the OAuth return leg. If it can be forged,
@@ -233,6 +238,7 @@ describe("signClaimState / verifyClaimState", () => {
       placeId: "ChIJ_test_place_id",
       slug: "slug-1",
       userId: "user-1",
+      selection,
       nonce: "nonce-1",
       issuedAt: expect.any(Number),
     });
@@ -344,7 +350,7 @@ describe("signClaimState / verifyClaimState", () => {
     // because the type guard happens to also reject a real connect-flow state
     // today, for the unrelated reason that it lacks jobId/placeId.
     const body = Buffer.from(
-      JSON.stringify({ jobId: "victim-job", placeId: "place-a", slug: "slug-1", nonce: "n", issuedAt: Date.now() }),
+      JSON.stringify({ jobId: "victim-job", placeId: "place-a", slug: "slug-1", userId: "user-1", selection, nonce: "n", issuedAt: Date.now() }),
       "utf8",
     ).toString("base64url");
     const connectDomainSignature = signForTest(body, "connect");
@@ -359,19 +365,23 @@ describe("signClaimState / verifyClaimState", () => {
       placeId: "place-a",
       slug: "slug-1",
       userId: "user-1",
+      selection,
       nonce: "n",
       issuedAt: expect.any(Number),
       locale: "en",
     });
     const [body] = signClaimState("job-1", "place-a", "slug-1", "user-1", "n").split(".");
     const decoded = JSON.parse(Buffer.from(body!, "base64url").toString("utf8"));
-    expect(Object.keys(decoded).sort()).toEqual(["issuedAt", "jobId", "nonce", "placeId", "slug", "userId"]);
+    expect(Object.keys(decoded).sort()).toEqual(["issuedAt", "jobId", "nonce", "placeId", "selection", "slug", "userId"]);
+    delete decoded.selection;
+    const legacy = Buffer.from(JSON.stringify(decoded)).toString("base64url");
+    expect(verifyClaimState(`${legacy}.${signForTest(legacy, "claim")}`)).toBeNull();
   });
 
   it("rejects a claim payload whose locale is not a string", () => {
     withKey();
     const body = Buffer.from(
-      JSON.stringify({ jobId: "job-1", placeId: "place-a", slug: "slug-1", nonce: "n", issuedAt: Date.now(), locale: 7 }),
+      JSON.stringify({ jobId: "job-1", placeId: "place-a", slug: "slug-1", userId: "user-1", selection, nonce: "n", issuedAt: Date.now(), locale: 7 }),
       "utf8",
     ).toString("base64url");
     expect(verifyClaimState(`${body}.${signForTest(body, "claim")}`)).toBeNull();

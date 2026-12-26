@@ -92,7 +92,7 @@ export function limitationLabel(locale: string, code: string): string {
 }
 
 const KNOWN_LIMITATIONS = [
-  "IG_HANDLE_NOT_PROVIDED", "IG_PROVIDER_FAILED", "IG_PROVIDER_NOT_CONFIGURED", "IG_NOT_MEASURED",
+  "IG_HANDLE_NOT_PROVIDED", "IG_PROVIDER_FAILED", "IG_PROVIDER_NOT_CONFIGURED", "IG_NOT_MEASURED", "IG_EVIDENCE_INCOMPLETE",
   "GBP_PROVIDER_FAILED", "GBP_NOT_MEASURED", "GOOGLE_PLACES_HTTP_FAILED", "GOOGLE_PLACES_NETWORK_FAILED", "GOOGLE_PLACES_REQUEST_DENIED",
   "SERPAPI_GBP_FAILED", "SERPAPI_GBP_INVALID_RESPONSE", "SERPAPI_GBP_NOT_CONFIGURED", "SERPAPI_GOOGLE_EVIDENCE_FAILED", "SERPAPI_GOOGLE_PHOTOS_FAILED", "SERPAPI_GOOGLE_POSTS_FAILED",
   "AEO_PROVIDER_FAILED", "AEO_PROVIDER_NOT_CONFIGURED", "AEO_NOT_MEASURED", "TRUST_NOT_MEASURED",
@@ -125,6 +125,6 @@ export function limitationCopy(locale: string, code: string | null) {
   return {
     reason: code ? limitationLabel(locale, code) : copy.unknown,
     nextStep: code === "IG_HANDLE_NOT_PROVIDED" ? copy.instagram
-      : code === "TRUST_NOT_MEASURED" || code?.startsWith("WEBSITE_") ? copy.website : copy.retry,
+      : code?.startsWith("WEBSITE_") ? copy.website : copy.retry,
   };
 }
