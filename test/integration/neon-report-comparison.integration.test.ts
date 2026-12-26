@@ -64,4 +64,29 @@ describe.runIf(process.env.NEON_INTEGRATION === '1')('Neon report comparison his
     const current = (await runtime.query("INSERT INTO audit_jobs(business_name,status,completed_at) VALUES('Unanchored','done','2026-09-08T12:00:00Z') RETURNING id")).rows[0].id;
     expect(await reportsRepository(runtime).readEarlierReportJobs(current, 0)).toEqual([]);
   });
+
+  it('batch-hydrates a comparison page and omits ids that no longer exist', async () => {
+    const ids = [
+      '10000000-0000-4000-8000-000000000101',
+      '10000000-0000-4000-8000-000000000102',
+    ];
+    for (const [index, id] of ids.entries()) {
+      await runtime.query(
+        `INSERT INTO audit_jobs(id,business_name,status,completed_at,raw_data,summary_zh,summary_en,summary_tw)
+         VALUES($1,'Batch Fixture','done','2026-09-08T12:00:00Z',$2::jsonb,'zh','en','tw')`,
+        [id, JSON.stringify({ page: index + 1 })],
+      );
+    }
+    const repo = reportsRepository(runtime);
+    const found = await repo.readAuthorizedJobDataMany([...ids, '10000000-0000-4000-8000-000000000999']);
+
+    expect([...found.keys()].sort()).toEqual(ids);
+    expect(found.get(ids[1])).toEqual({
+      raw_data: { page: 2 },
+      summary_zh: 'zh',
+      summary_en: 'en',
+      summary_tw: 'tw',
+    });
+    expect(await repo.readAuthorizedJobDataMany([])).toEqual(new Map());
+  });
 });

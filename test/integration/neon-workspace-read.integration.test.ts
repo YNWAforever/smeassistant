@@ -1,8 +1,10 @@
 import { Pool } from "pg";
+import { randomUUID } from "node:crypto";
 import { beforeAll, afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyMigrations } from "../../scripts/neon/migrations";
 import { startNeonDatabaseFixture, type NeonDatabaseFixture } from "./neon-database";
 import { workspaceReadRepository } from "../../lib/repositories/workspace-read";
+import { billingRepository } from "../../lib/repositories/billing";
 import { listActions, loadActionRows } from "../../lib/workspace/queries-pages";
 import { monthWindow } from "../../lib/workspace/month-window";
 import { notificationRepository } from "../../lib/repositories/notifications";
@@ -46,12 +48,33 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon workspace read models
     expect(await repository.locations([id])).toEqual([]);
     expect(await repository.latestReport(id)).toBeNull();
   });
-  it("creates usage concurrently once and preserves existing counts and unlimited allowance", async () => {
+  it("creates usage concurrently once from the live tier and preserves existing counts", async () => {
     const id = await workspace();
-    const rows = await Promise.all(Array.from({ length: 4 }, () => repository.usage(id, "2026-09", null)));
-    expect(rows).toEqual(Array.from({ length: 4 }, () => ({ period: "2026-09", approved_deliveries: 0, allowance: null })));
+    const rows = await Promise.all(Array.from({ length: 4 }, () => repository.usage(id, "2026-09")));
+    expect(rows).toEqual(Array.from({ length: 4 }, () => ({ period: "2026-09", approved_deliveries: 0, allowance: 3 })));
     await runtime.query("UPDATE workspace_usage SET approved_deliveries=7 WHERE workspace_id=$1", [id]);
-    expect(await repository.usage(id, "2026-09", 3)).toEqual({ period: "2026-09", approved_deliveries: 7, allowance: null });
+    expect(await repository.usage(id, "2026-09")).toEqual({ period: "2026-09", approved_deliveries: 7, allowance: 3 });
+  });
+  it("converges the first usage allowance with a concurrent tier change in either direction", async () => {
+    for (const [initial, target, expected] of [["lite", "paid", null], ["paid", "lite", 3]] as const) {
+      for (let round = 0; round < 4; round += 1) {
+        const id = await workspace(`tier-${initial}-${target}-${round}`);
+        await runtime.query("UPDATE workspaces SET tier=$2 WHERE id=$1", [id, initial]);
+        const period = (await runtime.query("SELECT to_char(now() at time zone coalesce(timezone,'Asia/Hong_Kong'),'YYYY-MM') AS p FROM workspaces WHERE id=$1", [id])).rows[0].p as string;
+        await Promise.all([
+          billingRepository(runtime).applyTier(id, target, randomUUID()),
+          repository.usage(id, period),
+        ]);
+        expect((await runtime.query("SELECT tier FROM workspaces WHERE id=$1", [id])).rows[0].tier).toBe(target);
+        expect((await runtime.query("SELECT allowance FROM workspace_usage WHERE workspace_id=$1 AND period=$2", [id, period])).rows[0].allowance).toBe(expected);
+      }
+    }
+    const id = await workspace("tier-heal");
+    const period = (await runtime.query("SELECT to_char(now() at time zone coalesce(timezone,'Asia/Hong_Kong'),'YYYY-MM') AS p FROM workspaces WHERE id=$1", [id])).rows[0].p as string;
+    await runtime.query("INSERT INTO workspace_usage(workspace_id,period,allowance) VALUES($1,$2,3)", [id, period]);
+    await runtime.query("UPDATE workspaces SET tier='paid' WHERE id=$1", [id]);
+    await billingRepository(runtime).applyTier(id, "paid", randomUUID());
+    expect((await runtime.query("SELECT allowance FROM workspace_usage WHERE workspace_id=$1 AND period=$2", [id, period])).rows[0].allowance).toBeNull();
   });
   it("orders locations primary then name and binds snapshot reads to their workspace", async () => {
     const id = await workspace();

@@ -10,6 +10,8 @@ export interface ComparisonPorts {
   list: (jobId: string, offset: number) => Promise<PublicReportJob[]>;
   authorize: (candidate: PublicReportJob) => Promise<boolean>;
   readInput: (candidate: PublicReportJob) => Promise<ComparisonInput>;
+  /** Optional page hydration: one call for all authorized candidates in the page. */
+  readInputs?: (candidates: PublicReportJob[]) => Promise<Map<string, ComparisonInput>>;
 }
 
 const TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(Z|[+-]\d{2}(?::?\d{2})?)$/;
@@ -97,17 +99,25 @@ export async function loadScanComparison(
   try {
     for (let offset = 0; offset < MAX_CANDIDATES; offset += PAGE_SIZE) {
       const candidates = await ports.list(current.id, offset);
+      const eligible: PublicReportJob[] = [];
+      let reachedIncompatibleScan = false;
       for (const candidate of candidates.slice(0, PAGE_SIZE)) {
         if (!validCandidate(candidate, current, currentTime)) continue;
         sawValid = true;
         if (!await ports.authorize(candidate)) continue;
         if (!current.place_id || candidate.place_id !== current.place_id || !current.scoring_version ||
           candidate.scoring_version !== current.scoring_version || !current.region || candidate.region !== current.region) {
-          return { kind: 'unavailable', reason: 'not_comparable' };
+          reachedIncompatibleScan = true;
+          break;
         }
         // Nothing on this side can be compared, so no earlier scan's input needs reading.
         if (!currentUsable) return { kind: 'unavailable', reason: 'insufficient_evidence' };
-        const previous = await ports.readInput(candidate);
+        eligible.push(candidate);
+      }
+      const hydrated = ports.readInputs && eligible.length ? await ports.readInputs(eligible) : null;
+      for (const candidate of eligible) {
+        const previous = hydrated ? hydrated.get(candidate.id) : await ports.readInput(candidate);
+        if (!previous) throw new Error("comparison_input_missing");
         if (!validTimestamp(previous.scannedAt) || !sameInstant(previous.scannedAt, candidate.completed_at!)) continue;
         sawAuthorized = true;
         const sameProfile = current.ig_handle && current.ig_handle.toLowerCase() === candidate.ig_handle?.toLowerCase();
@@ -115,6 +125,7 @@ export async function loadScanComparison(
         if (result.kind === 'changes') return { kind: 'available', changes: result.changes };
         if (result.kind === 'insufficient_evidence') sawInsufficient = true;
       }
+      if (reachedIncompatibleScan) return { kind: 'unavailable', reason: 'not_comparable' };
       if (candidates.length < PAGE_SIZE) return exhausted();
     }
 

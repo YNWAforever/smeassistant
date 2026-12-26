@@ -1,6 +1,7 @@
-import { llmComplete } from "./llm";
+import { createExecutionBudget } from "./jobs/execution-budget";
+import { llmCompleteDetailed, type LLMOutcome } from "./llm";
 
-interface SummaryInput {
+export interface SummaryInput {
   business_name: string;
   industry: string;
   district: string;
@@ -131,25 +132,12 @@ ${findingsText}
 export async function generateExecutiveSummary(
   input: SummaryInput,
   locale: "zh-HK" | "en" | "zh-TW" = "zh-HK"
-): Promise<string | null> {
-  const prompt = buildSummaryPrompt(input, locale);
-  const result = await llmComplete(prompt, { maxTokens: 300, temperature: 0.7, timeoutMs: 12000 });
-  if (!result) return null;
-
-  // This is one of several production LLM callers (see also
-  // lib/agents/generate-fix-pack.ts and lib/notifications/digest-narrative.ts),
-  // so this log line accounts for this call site's own spend, not the
-  // product's total. Token counts alone — no prompt, no completion, no
-  // merchant identifier — so the line is safe to keep and greppable when someone
-  // asks what these calls cost. Structured for the moment agent_runs.cost
-  // exists to receive it.
-  console.info("[llm] completion usage", {
-    category: "llm_usage",
-    caller: "executive_summary",
-    locale,
-    inputTokens: result.usage.inputTokens,
-    outputTokens: result.usage.outputTokens,
-  });
-
-  return result.text;
+): Promise<LLMOutcome> {
+  const timeoutMs = 12_000;
+  const executionBudget = createExecutionBudget({ durationMs: timeoutMs, reserveMs: 0 });
+  try {
+    return await llmCompleteDetailed(buildSummaryPrompt(input, locale), { maxTokens: 300, temperature: 0.7, timeoutMs, executionBudget });
+  } finally {
+    executionBudget.dispose();
+  }
 }

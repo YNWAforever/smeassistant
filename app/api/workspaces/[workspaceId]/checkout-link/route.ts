@@ -10,9 +10,11 @@ import { billingStripeOptions, currentCustomerSubscriptions, currentCustomerChec
 import { loadWorkspaceBillingContext } from "@/lib/owner/billing-authorization";
 import { isWorkspacePaid } from "@/lib/workspace/entitlement";
 import { billingAvailability } from "@/lib/commercial/availability";
+import { canonicalWorkspaceId } from "@/lib/commercial/workspace-id";
 
 const WORKSPACE_ID_RE = /^[0-9a-f-]{36}$/i;
 const LOCALES = new Set(["en", "zh-HK", "zh-TW"]);
+const ACTION_REQUIRED_SUBSCRIPTION_STATUSES = new Set(["incomplete", "unpaid", "paused", "past_due"]);
 
 /**
  * The self-serve twin of app/api/staff/workspaces/[workspaceId]/checkout-link/route.ts.
@@ -31,8 +33,9 @@ export async function POST(
   req: Request,
   { params }: { params: Promise<{ workspaceId: string }> },
 ) {
-  const { workspaceId } = await params;
-  if (!WORKSPACE_ID_RE.test(workspaceId)) {
+ const requestedWorkspaceId = (await params).workspaceId;
+ const workspaceId = canonicalWorkspaceId(requestedWorkspaceId);
+ if (!WORKSPACE_ID_RE.test(requestedWorkspaceId) || !workspaceId) {
     return NextResponse.json(
       { error: "workspaceId is invalid" },
       { status: 400 },
@@ -49,9 +52,10 @@ export async function POST(
     return NextResponse.json({ error: "locale is invalid" }, { status: 400 });
   }
 
-  const { access, workspace } = await loadWorkspaceBillingContext(workspaceId);
+  const { access, workspace, unavailable } = await loadWorkspaceBillingContext(workspaceId);
   if (!access.ok)
     return NextResponse.json({ error: access.code }, { status: access.status });
+  if (unavailable) return NextResponse.json({ error: "unavailable" }, { status: 503 });
   if (!workspace) {
     return NextResponse.json({ error: "Not authorized" }, { status: 403 });
   }
@@ -120,7 +124,7 @@ export async function POST(
         if (!saved || saved.attempt_id !== attempt.attempt_id) throw new BillingBusyError("billing_busy");
         let customerId = current.stripe_customer_id;
         if (!customerId) {
-          customerId = await findWorkspaceStripeCustomer(stripe, workspaceId, deadline);
+          customerId = await findWorkspaceStripeCustomer(stripe, workspaceId, deadline, requestedWorkspaceId);
           if (!customerId) {
             // Search is eventually consistent. An ambiguous historical creation
             // past Stripe's key retention needs operator reconciliation.
@@ -144,12 +148,21 @@ export async function POST(
           return Boolean(id && subscriptions.some((subscription) => subscription.id === id && ["canceled", "incomplete_expired"].includes(subscription.status)));
         };
         const subscriptionExists = subscriptions.some((subscription) => !["canceled", "incomplete_expired"].includes(subscription.status));
+        const activeSubscription = subscriptions.some((subscription) => subscription.status === "active" || subscription.status === "trialing");
+        const actionRequiredSubscription = subscriptions.some((subscription) => ACTION_REQUIRED_SUBSCRIPTION_STATUSES.has(subscription.status));
         // Completion can race the subscription list. A completed session's OWN
         // subscription must be present and terminal before another is minted.
         const unverifiedCompletion = sessions.some((session) => session.status === "complete" && !terminalSubscriptionConfirmed(session.subscription));
         if (subscriptionExists || unverifiedCompletion || isWorkspacePaid(current.tier)) {
           for (const session of open) await stripe.checkout.sessions.expire(session.id, {}, billingStripeOptions(deadline));
-          return NextResponse.json({ error: isWorkspacePaid(current.tier) ? "already_paid" : subscriptionExists ? "subscription_exists" : "billing_busy" }, { status: 409 });
+          const error = isWorkspacePaid(current.tier)
+            ? "already_paid"
+            : activeSubscription
+              ? "subscription_exists"
+              : actionRequiredSubscription
+                ? "subscription_action_required"
+                : "billing_busy";
+          return NextResponse.json({ error }, { status: 409 });
         }
         const canonical = open[0];
         if (canonical) {

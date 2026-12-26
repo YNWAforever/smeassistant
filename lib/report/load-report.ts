@@ -170,6 +170,15 @@ export function createReportLoader(
       ig: modules.ig?.status === "measured",
       aeo: modules.aeo?.status === "measured",
     };
+    const comparisonInputFor = (candidate: PublicReportJob, data: { raw_data: unknown }) => {
+      const candidateModules = moduleResults(candidate);
+      return deriveComparisonInput(data.raw_data, {
+        ig: candidateModules.ig?.status === "measured" && !limitedInstagramModule(candidate.module_results) &&
+          !ambiguousStoredInstagram(data.raw_data),
+        aeo: candidateModules.aeo?.status === "measured",
+      }, candidate.completed_at ?? "");
+    };
+    const batchRead = deps.store.readAuthorizedJobDataMany;
     const raw = authorizedJob.raw_data;
     const safeRaw = !measured.ig && typeof raw === "object" && raw !== null ? { ...raw, ig: null } : raw;
     const scanMetrics = deriveScanMetrics(safeRaw, measured);
@@ -179,15 +188,17 @@ export function createReportLoader(
       {
         list: (id, offset) => deps.store.readEarlierReportJobs(id, offset),
         authorize: async (candidate) => (await authorizeJob(candidate)).kind !== "public",
-        readInput: async (candidate) => {
-          const data = await deps.store.readAuthorizedJobData(candidate.id);
-          const candidateModules = moduleResults(candidate);
-          return deriveComparisonInput(data.raw_data, {
-            ig: candidateModules.ig?.status === "measured" && !limitedInstagramModule(candidate.module_results) &&
-              !ambiguousStoredInstagram(data.raw_data),
-            aeo: candidateModules.aeo?.status === "measured",
-          }, candidate.completed_at ?? "");
-        },
+        readInput: async (candidate) => comparisonInputFor(candidate, await deps.store.readAuthorizedJobData(candidate.id)),
+        ...(batchRead ? {
+          readInputs: async (candidates: PublicReportJob[]) => {
+            const dataById = await batchRead.call(deps.store, candidates.map((candidate) => candidate.id));
+            return new Map(candidates.map((candidate) => {
+              const data = dataById.get(candidate.id);
+              if (!data) throw new Error("authorized_report_missing");
+              return [candidate.id, comparisonInputFor(candidate, data)];
+            }));
+          },
+        } : {}),
       },
       access.kind,
     );

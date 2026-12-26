@@ -1,10 +1,7 @@
 import { MARKETS, type MarketPricing } from "@sme-scanner/region";
 
 import { billingRepository } from "@/lib/repositories/billing";
-import {
-  deliveryAllowanceForTier,
-  type WorkspaceTier,
-} from "@/lib/workspace/entitlement";
+import type { WorkspaceTier } from "@/lib/workspace/entitlement";
 import {
   currentPeriod,
   type UsageSummary,
@@ -49,11 +46,7 @@ export async function readUsage(
   },
 ): Promise<UsageSummary> {
   const period = currentPeriod(args.timezone, args.now);
-  const row = await db.usage(
-    args.workspaceId,
-    period,
-    deliveryAllowanceForTier(args.tier),
-  );
+  const row = await db.usage(args.workspaceId, period);
   return {
     period: row.period,
     approvedDeliveries: row.approved_deliveries ?? 0,

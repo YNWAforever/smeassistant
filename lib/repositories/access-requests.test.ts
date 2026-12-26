@@ -5,7 +5,8 @@ vi.mock("../db/client", () => ({ getPool: () => ({ query: poolQuery }) }));
 vi.mock("../db/transaction", () => ({ withTransaction: vi.fn() }));
 vi.mock("./claims", () => ({ claimsRepository: { createWorkspaceWithOwner: vi.fn(), attachJob: vi.fn() } }));
 
-import { accessRequestRepository } from "./access-requests";
+import { accessRequestRepository, submitAccessRequest } from "./access-requests";
+import { withTransaction } from "../db/transaction";
 
 beforeEach(() => vi.resetAllMocks());
 
@@ -80,6 +81,35 @@ describe("openRequestFor", () => {
   it("returns null when there is none", async () => {
     poolQuery.mockResolvedValue({ rows: [], rowCount: 0 });
     expect(await accessRequestRepository().openRequestFor("job-1", "u-1")).toBeNull();
+  });
+});
+
+describe("submitAccessRequest", () => {
+  it("writes the request and its submitted details on one transaction client", async () => {
+    const client = {
+      query: vi.fn()
+        .mockResolvedValueOnce({ rows: [], rowCount: 0 })
+        .mockResolvedValueOnce({ rows: [{ id: "req-1" }], rowCount: 1 })
+        .mockResolvedValueOnce({ rows: [], rowCount: 1 }),
+    };
+    vi.mocked(withTransaction).mockImplementationOnce(async (run) => run(client as never));
+    const payload = { intent: "I run this shop", contact_identifier: "+85255550000" };
+    await expect(submitAccessRequest({ jobId: "job-1", userId: "u-1", payload })).resolves.toEqual({ id: "req-1" });
+    expect(client.query).toHaveBeenCalledTimes(3);
+    expect(client.query.mock.calls[0][0]).toContain("INSERT INTO workspace_access_requests");
+    expect(client.query.mock.calls[2][0]).toContain("access_request.submitted");
+    expect(client.query.mock.calls[2][1][2]).toBe(JSON.stringify(payload));
+  });
+
+  it("propagates a failed details write so the transaction rolls back instead of returning 201", async () => {
+    const client = {
+      query: vi.fn()
+        .mockResolvedValueOnce({ rows: [], rowCount: 0 })
+        .mockResolvedValueOnce({ rows: [{ id: "req-1" }], rowCount: 1 })
+        .mockRejectedValueOnce(new Error("audit insert failed")),
+    };
+    vi.mocked(withTransaction).mockImplementationOnce(async (run) => run(client as never));
+    await expect(submitAccessRequest({ jobId: "job-1", userId: "u-1", payload: {} })).rejects.toThrow("audit insert failed");
   });
 });
 

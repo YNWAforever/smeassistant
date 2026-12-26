@@ -1,4 +1,4 @@
-import { authorizeWorkspaceRequest } from "@/lib/auth";
+import { authorizeWorkspaceRequest, inLocationScope } from "@/lib/auth";
 import { studioRepository } from "@/lib/repositories/studio";
 import { authorizationOrUnavailable } from "@/lib/security/authorization-boundary";
 import { enforceRateLimit, rateLimitedResponse } from "@/lib/security/rate-limit";
@@ -34,6 +34,7 @@ async function resolve(request: Request, conversationId: string) {
     workspaceId,
     actorId: auth.user.id,
     userEmail: auth.user.email,
+    membership: auth.membership,
     repository: studioRepository(),
   } as const;
 }
@@ -51,7 +52,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ conv
       actorId: context.actorId,
       conversationId,
     });
-    if (!conversation) return studioError("not_found");
+    if (!conversation || !inLocationScope(context.membership, conversation.location_id)) return studioError("not_found");
     const members = await context.repository.listConversationMembers({
       workspaceId: context.workspaceId,
       actorId: context.actorId,
@@ -98,7 +99,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ con
   if (!decision.allowed) return rateLimitedResponse(decision.retryAfterSeconds);
 
   try {
-    const member = await studioRepository().addConversationMember({
+     const repository = studioRepository();
+     const conversation = await repository.getConversation({ workspaceId, actorId: auth.user.id, conversationId });
+     if (!conversation || !inLocationScope(auth.membership, conversation.location_id)) return studioError("not_found");
+     const member = await repository.addConversationMember({
       workspaceId,
       actorId: auth.user.id,
       conversationId,
@@ -143,7 +147,10 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ c
   if (!decision.allowed) return rateLimitedResponse(decision.retryAfterSeconds);
 
   try {
-    const removed = await studioRepository().removeConversationMember({
+     const repository = studioRepository();
+     const conversation = await repository.getConversation({ workspaceId, actorId: auth.user.id, conversationId });
+     if (!conversation || !inLocationScope(auth.membership, conversation.location_id)) return studioError("not_found");
+     const removed = await repository.removeConversationMember({
       workspaceId,
       actorId: auth.user.id,
       conversationId,

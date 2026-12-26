@@ -6,6 +6,7 @@ import { withTransaction } from "../db/transaction";
 import { workspaceReadRepository } from "./workspace-read";
 import type { WorkspaceBillingRow } from "../owner/billing-authorization";
 import { deliveryAllowanceForTier, type WorkspaceTier } from "../workspace/entitlement";
+import { canonicalWorkspaceId } from "../commercial/workspace-id";
 
 export interface BillingCheckout {
   workspace_id: string;
@@ -20,10 +21,16 @@ export class BillingBusyError extends Error {}
  * the caller's deadline; pg_try_advisory_xact_lock never queues competitors. */
 export function billingRepository(pool?: Pool, client?: PoolClient) {
   const db = () => client ?? pool ?? getPool();
+  const workspaceKey = (value: string): string => {
+    const canonical = canonicalWorkspaceId(value);
+    if (!canonical) throw new Error("billing_workspace_invalid");
+    return canonical;
+  };
   const transaction = <T>(run: (connection: PoolClient) => Promise<T>) =>
     client ? run(client) : withTransaction(run, pool ?? getPool());
   const repository = {
     async reserveCheckout(workspaceId: string, params: Stripe.Checkout.SessionCreateParams): Promise<BillingCheckout> {
+      workspaceId = workspaceKey(workspaceId);
       const result = await db().query<BillingCheckout>(
         `INSERT INTO workspace_billing_checkouts(workspace_id,checkout_params) VALUES($1,$2)
          ON CONFLICT(workspace_id) DO UPDATE SET workspace_id=EXCLUDED.workspace_id
@@ -32,11 +39,13 @@ export function billingRepository(pool?: Pool, client?: PoolClient) {
       return result.rows[0];
     },
     async checkout(workspaceId: string): Promise<BillingCheckout | null> {
+      workspaceId = workspaceKey(workspaceId);
       return (await db().query<BillingCheckout>(
         "SELECT workspace_id,attempt_id,checkout_params,stripe_session_id FROM workspace_billing_checkouts WHERE workspace_id=$1", [workspaceId],
       )).rows[0] ?? null;
     },
     async saveCheckout(workspaceId: string, attemptId: string, sessionId: string): Promise<void> {
+      workspaceId = workspaceKey(workspaceId);
       const result = await db().query(
         `UPDATE workspace_billing_checkouts SET stripe_session_id=$3 WHERE workspace_id=$1 AND attempt_id=$2
          AND (stripe_session_id IS NULL OR stripe_session_id=$3) RETURNING workspace_id`, [workspaceId, attemptId, sessionId],
@@ -44,9 +53,11 @@ export function billingRepository(pool?: Pool, client?: PoolClient) {
       if (!result.rows.length) throw new Error("checkout_attempt_conflict");
     },
     async clearReconciledCheckout(workspaceId: string, attemptId: string): Promise<void> {
+      workspaceId = workspaceKey(workspaceId);
       await db().query("DELETE FROM workspace_billing_checkouts WHERE workspace_id=$1 AND attempt_id=$2", [workspaceId, attemptId]);
     },
     async workspace(id: string): Promise<WorkspaceBillingRow | null> {
+      id = workspaceKey(id);
       return (
         (
           await db().query<WorkspaceBillingRow>(
@@ -58,12 +69,14 @@ export function billingRepository(pool?: Pool, client?: PoolClient) {
     },
     async findWorkspace(workspaceId: string | null, customerId: string | null) {
       if (!workspaceId && !customerId) return null;
+      const canonical = workspaceId === null ? null : canonicalWorkspaceId(workspaceId);
+      if (workspaceId !== null && !canonical) return null;
       const rows = (
         await db().query<{ id: string; tier: string | null }>(
-          workspaceId
+          canonical
             ? "SELECT id,tier FROM workspaces WHERE id=$1"
             : "SELECT id,tier FROM workspaces WHERE stripe_customer_id=$1",
-          [workspaceId ?? customerId],
+          [canonical ?? customerId],
         )
       ).rows;
       if (rows.length > 1) throw new Error("ambiguous_stripe_customer");
@@ -75,6 +88,7 @@ export function billingRepository(pool?: Pool, client?: PoolClient) {
       stripeEventId: string,
       subscriptionId?: string | null,
     ): Promise<void> {
+      workspaceId = workspaceKey(workspaceId);
       await transaction(async (client) => {
         const workspace = (
           await client.query(
@@ -86,7 +100,18 @@ export function billingRepository(pool?: Pool, client?: PoolClient) {
         if (subscriptionId !== undefined) {
           await client.query("UPDATE workspaces SET stripe_subscription_id=$2 WHERE id=$1", [workspaceId, subscriptionId]);
         }
-        if (workspace.tier === tier) return;
+        const syncAllowance = () => client.query(
+          `UPDATE workspace_usage u SET allowance = $2
+             FROM workspaces w
+            WHERE w.id = $1 AND u.workspace_id = w.id
+              AND u.period = to_char(now() at time zone coalesce(w.timezone, 'Asia/Hong_Kong'), 'YYYY-MM')`,
+          [workspaceId, deliveryAllowanceForTier(tier)],
+        );
+        if (workspace.tier === tier) {
+          // Same-tier/legacy retries still heal a stale current-period snapshot.
+          await syncAllowance();
+          return;
+        }
         const event = await client.query(
           `INSERT INTO workspace_tier_events(workspace_id,tier,source,stripe_event_id)
       VALUES($1,$2,'stripe_webhook',$3) ON CONFLICT(stripe_event_id) WHERE stripe_event_id IS NOT NULL DO NOTHING RETURNING id`,
@@ -125,16 +150,11 @@ export function billingRepository(pool?: Pool, client?: PoolClient) {
         //
         // The period expression matches export_output_version's exactly. No row
         // yet for this period is fine: it is created later from the live tier.
-        await client.query(
-          `UPDATE workspace_usage u SET allowance = $2
-             FROM workspaces w
-            WHERE w.id = $1 AND u.workspace_id = w.id
-              AND u.period = to_char(now() at time zone coalesce(w.timezone, 'Asia/Hong_Kong'), 'YYYY-MM')`,
-          [workspaceId, deliveryAllowanceForTier(tier)],
-        );
+        await syncAllowance();
       });
     },
     async saveCustomer(workspaceId: string, customerId: string): Promise<void> {
+      workspaceId = workspaceKey(workspaceId);
       const result = await db().query(
         "UPDATE workspaces SET stripe_customer_id=$2 WHERE id=$1 AND (stripe_customer_id IS NULL OR stripe_customer_id=$2) RETURNING id",
         [workspaceId, customerId],
@@ -142,6 +162,7 @@ export function billingRepository(pool?: Pool, client?: PoolClient) {
       if (!result.rows.length) throw new Error("stripe_customer_conflict");
     },
     async tierEvents(workspaceId: string, limit = 10) {
+      workspaceId = workspaceKey(workspaceId);
       if (!Number.isSafeInteger(limit) || limit < 0)
         throw new Error("invalid_page_limit");
       return (
@@ -157,17 +178,14 @@ export function billingRepository(pool?: Pool, client?: PoolClient) {
         )
       ).rows;
     },
-    usage(workspaceId: string, period: string, allowance: number | null) {
-      return workspaceReadRepository(db()).usage(
-        workspaceId,
-        period,
-        allowance,
-      );
+    usage(workspaceId: string, period: string) {
+      return workspaceReadRepository(db()).usage(workspaceKey(workspaceId), period);
     },
   };
   return {
     ...repository,
     async withBillingLock<T>(workspaceId: string, run: (locked: typeof repository) => Promise<T>): Promise<T> {
+      workspaceId = workspaceKey(workspaceId);
       return transaction(async (connection) => {
         await connection.query("SET LOCAL statement_timeout = '5s'; SET LOCAL idle_in_transaction_session_timeout = '30s'");
         const lock = await connection.query<{ locked: boolean }>(

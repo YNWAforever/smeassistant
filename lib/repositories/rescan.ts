@@ -13,6 +13,10 @@ export interface ScanLocationGuard extends LocationActor {
   instagram: CurrentInstagram;
 }
 
+export class LiveRescanConsentConflict extends ScanInputConflict {
+  constructor(readonly jobId: string) { super(); }
+}
+
 interface LiveJob extends LocationInstagramRow {
   id: string | null;
   ig_handle: string | null;
@@ -31,11 +35,14 @@ function reusableJob(row: LiveJob | undefined): string | null {
   if (!row.id) return null;
   const snapshot = row.input_snapshot;
   if (!row.parent_job_id || !row.same_place || !row.same_market ||
-      row.granted !== true || row.policy_version !== currentScanConsentPolicyVersion() ||
       snapshot?.version !== 2 || row.ig_handle !== current.handle ||
       snapshot.instagramHandle !== (current.handle ?? "") ||
       snapshot.instagramInputRevision !== current.revision || snapshot.instagramInputState !== current.state) {
     throw new ScanInputConflict();
+  }
+  if (row.granted !== true) throw new ScanInputConflict();
+  if (row.policy_version !== currentScanConsentPolicyVersion()) {
+    throw new LiveRescanConsentConflict(row.id);
   }
   return row.id;
 }

@@ -2,7 +2,6 @@ import { cache } from "react";
 import { listMemberships, type Membership } from "@/lib/auth";
 import { workspaceReadRepository } from "@/lib/repositories/workspace-read";
 import type { WorkspaceRole } from "@/lib/workspace/authorize-workspace";
-import { deliveryAllowanceForTier } from "@/lib/workspace/entitlement";
 
 /**
  * Read models for the workspace shell and the select-workspace page
@@ -193,8 +192,8 @@ async function loadLocationRows(workspaceIds: string[]): Promise<LocationRow[]> 
   return read("locations", () => workspaceReadRepository().locations(workspaceIds));
 }
 
-async function loadOrCreateUsage(workspaceId: string, tier: WorkspaceSummary["tier"], period: string): Promise<UsageSummary> {
-  const row = await read("usage", () => workspaceReadRepository().usage(workspaceId, period, deliveryAllowanceForTier(tier)));
+async function loadOrCreateUsage(workspaceId: string, period: string): Promise<UsageSummary> {
+  const row = await read("usage", () => workspaceReadRepository().usage(workspaceId, period));
   return { period: row.period, approvedDeliveries: row.approved_deliveries ?? 0, allowance: row.allowance ?? null };
 }
 
@@ -214,7 +213,7 @@ const loadWorkspaceContextCore = cache(async (workspaceId: string, userId: strin
   const workspace = summariseWorkspace(await loadWorkspaceRow(workspaceId));
   const [locationRows, usage, unreadNotifications] = await Promise.all([
     loadLocationRows([workspace.id]),
-    loadOrCreateUsage(workspace.id, workspace.tier, currentPeriod(workspace.timezone)),
+    loadOrCreateUsage(workspace.id, currentPeriod(workspace.timezone)),
     countUnreadNotifications(workspace.id, userId),
   ]);
   return {

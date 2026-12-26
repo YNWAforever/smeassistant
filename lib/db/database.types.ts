@@ -41,6 +41,7 @@ export type DatabaseRows = {
   "reminder_recipient_results": typeof schema.reminderRecipientResults.$inferSelect;
   "report_access_grants": typeof schema.reportAccessGrants.$inferSelect;
   "report_evidence": typeof schema.reportEvidence.$inferSelect;
+  "report_summary_runs": typeof schema.reportSummaryRuns.$inferSelect;
   "rescan_reminders": typeof schema.rescanReminders.$inferSelect;
   "review_reply_bindings": typeof schema.reviewReplyBindings.$inferSelect;
   "scan_attempts": typeof schema.scanAttempts.$inferSelect;
@@ -105,6 +106,7 @@ export type DatabaseInserts = {
   "reminder_recipient_results": typeof schema.reminderRecipientResults.$inferInsert;
   "report_access_grants": typeof schema.reportAccessGrants.$inferInsert;
   "report_evidence": typeof schema.reportEvidence.$inferInsert;
+  "report_summary_runs": typeof schema.reportSummaryRuns.$inferInsert;
   "rescan_reminders": typeof schema.rescanReminders.$inferInsert;
   "review_reply_bindings": typeof schema.reviewReplyBindings.$inferInsert;
   "scan_attempts": typeof schema.scanAttempts.$inferInsert;

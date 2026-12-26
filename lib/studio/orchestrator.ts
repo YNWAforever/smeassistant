@@ -68,6 +68,8 @@ export interface StudioTurnStore {
    */
   renameConversation?(args: { workspaceId: string; actorId: string; conversationId: string; title: string; expectedTitle?: string }): Promise<StudioConversation | null>;
   appendMessage(args: StudioAppendMessageInput): Promise<{ message: StudioMessage; conversation: StudioConversation }>;
+  reserveAssistantTurn?(args: { workspaceId: string; actorId: string; conversationId: string }): Promise<{ message: StudioMessage; conversation: StudioConversation }>;
+  finalizeAssistantTurn?(args: StudioAppendMessageInput & { messageId: string }): Promise<{ message: StudioMessage; conversation: StudioConversation }>;
 }
 
 export interface StudioAppendMessageInput {
@@ -94,6 +96,30 @@ export interface StudioTurnLlm {
 export type StudioTurnLiveAssistant = (input: LiveRunInput) => Promise<DemoAssistantRunResponse>;
 
 export type StudioTurnEmit = (event: StudioStreamEvent) => void | Promise<void>;
+
+/** Per-turn model spend; any attempted call without complete usage remains unknown, never zero. */
+interface TurnUsage {
+  attempted: boolean;
+  inputTokens: number | null;
+  outputTokens: number | null;
+}
+
+const NO_PROVIDER_ATTEMPT = new Set(["ai_paused", "ai_budget_reached", "provider_unconfigured"]);
+
+function observeUsage(turn: TurnUsage, usage: LLMUsage | undefined): void {
+  turn.attempted = true;
+  for (const field of ["inputTokens", "outputTokens"] as const) {
+    const tokens = usage?.[field];
+    const total = turn[field];
+    turn[field] = total !== null && typeof tokens === "number" && Number.isInteger(tokens) && tokens >= 0 && tokens <= 2_147_483_647 - total
+      ? total + tokens : null;
+  }
+}
+
+function recordedUsage(turn: TurnUsage): LLMUsage | null {
+  if (!turn.attempted) return null;
+  return { inputTokens: turn.inputTokens, outputTokens: turn.outputTokens };
+}
 
 export type StudioTurnResult =
   | { ok: true; intent: AssistantIntentId | null; turn: StudioTurnKind; artifact: boolean }
@@ -245,6 +271,7 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
   const copy = studioText(locale);
   const emitter = createEmitter(input.emit);
   const cost = (usage: LLMUsage): number | null => (input.cost ? input.cost(usage) : null);
+  const usage: TurnUsage = { attempted: false, inputTokens: 0, outputTokens: 0 };
 
   let release: StudioTurnRelease | null = null;
   if (input.lock) {
@@ -330,6 +357,17 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
     }
     await emitter.send({ type: "user", message: userMessage });
 
+    let pendingAssistantId: string | null = null;
+    if (db.reserveAssistantTurn) {
+      try {
+        pendingAssistantId = (await db.reserveAssistantTurn({ workspaceId, actorId, conversationId })).message.id;
+      } catch (error) {
+        const code = appendFailureCode(error);
+        if (code) return { ok: false, code, persisted: true };
+        return { ok: false, code: "unavailable", persisted: true };
+      }
+    }
+
     const allowedActionIds = briefing.briefing.openActions.map((action) => action.id);
     const allowedVersionIds = briefing.briefing.waitingVersions.map((version) => version.id);
     const allowedEvidenceIds = briefing.evidenceCatalogue.map((entry) => entry.id);
@@ -365,22 +403,25 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
       try {
         classifierOutcome = await input.llm.classify(classifierMessages);
       } catch {
+        observeUsage(usage, undefined);
         classifierOutcome = null;
       }
+      if (classifierOutcome?.ok) observeUsage(usage, classifierOutcome.result.usage);
+      else if (classifierOutcome && !NO_PROVIDER_ATTEMPT.has(classifierOutcome.code)) observeUsage(usage, classifierOutcome.usage);
       if (classifierOutcome?.ok) break;
       if (classifierOutcome && classifierOutcome.retryable === false) break;
     }
+    const common = { input, emitter, db, conversationId, workspaceId, actorId, locale, evidenceById, cost, usage, copy, pendingAssistantId };
     if (classifierOutcome && !classifierOutcome.ok && (isPilotBlockCode(classifierOutcome.code) || classifierOutcome.usagePending)) {
       const code: StudioErrorCode = llmFailureCode(classifierOutcome.code, classifierOutcome.providerFailure);
       const notice = copy.errors[code];
       const content = `${copy.notices.failed}\n\n${notice}`;
-      return persistAndEmit(
-        { input, emitter, db, conversationId, workspaceId, actorId, cost },
+      return await persistAndEmit(
+        common,
         {
           content,
           parts: [{ kind: "text", text: content }, { kind: "warning", code, text: notice }],
           intent: null,
-          usage: null,
         },
         { ok: false, code, turn: "chat" },
       );
@@ -400,19 +441,14 @@ export async function runStudioTurn(input: StudioTurnInput): Promise<StudioTurnR
       }
     }
 
-    const common = { input, emitter, db, conversationId, workspaceId, actorId, locale, evidenceById, cost, copy };
-    if (stopRequested(input)) return await persistStopped(common, null, studioTurnKind(classification));
+    if (stopRequested(input)) return await persistStopped(common, studioTurnKind(classification));
 
     if (classification.intent === "answer") {
       return await executeAnswer({
-        input, emitter, db, conversationId, workspaceId, actorId, locale, text, history, documents,
-        priorityEvidenceIds, classification, evidenceById, cost, copy,
+        ...common, text, history, documents, priorityEvidenceIds, classification,
       });
     }
-    return await executeLive({
-      input, emitter, db, conversationId, workspaceId, actorId, locale,
-      classification, evidenceById, cost, copy,
-    });
+    return await executeLive({ ...common, classification });
   } finally {
     if (release) await release();
   }
@@ -428,7 +464,9 @@ interface ExecuteCommon {
   locale: PrototypeLocale;
   evidenceById: Map<string, EvidenceReference>;
   cost: (usage: LLMUsage) => number | null;
+  usage: TurnUsage;
   copy: ReturnType<typeof studioText>;
+  pendingAssistantId: string | null;
 }
 
 function evidencePart(classification: Extract<StudioClassification, { evidenceIds: string[] }>, evidenceById: Map<string, EvidenceReference>): StudioMessagePart[] {
@@ -454,8 +492,8 @@ function nextStepPart(classification: StudioClassification): StudioMessagePart[]
 
 /** Persist the assistant message and emit the closing frames; returns the result. */
 async function persistAndEmit(
-  common: Pick<ExecuteCommon, "input" | "emitter" | "db" | "conversationId" | "workspaceId" | "actorId" | "cost">,
-  message: { content: string; parts: StudioMessagePart[]; intent: AssistantIntentId | null; usage: LLMUsage | null },
+  common: ExecuteCommon,
+  message: { content: string; parts: StudioMessagePart[]; intent: AssistantIntentId | null },
   outcome:
     | { ok: true; intent: AssistantIntentId | null; turn: StudioTurnKind; artifact: boolean }
     | { ok: false; code: StudioErrorCode; turn: StudioTurnKind }
@@ -465,24 +503,48 @@ async function persistAndEmit(
   await emitter.flush();
   await emitter.send({ type: "status", stage: "finishing" });
   let stored: { message: StudioMessage; conversation: StudioConversation };
+  const turnUsage = recordedUsage(common.usage);
+  const payload = {
+    workspaceId,
+    actorId,
+    conversationId,
+    role: "assistant" as const,
+    content: message.content,
+    parts: message.parts,
+    intent: message.intent,
+    model: input.model ?? null,
+    promptVersion: STUDIO_PROMPT_VERSION,
+    usage: turnUsage
+      ? { ...turnUsage, costUsd: turnUsage.inputTokens === null || turnUsage.outputTokens === null ? null : common.cost(turnUsage) }
+      : { inputTokens: 0, outputTokens: 0, costUsd: 0 },
+  };
   try {
-    stored = await db.appendMessage({
-      workspaceId,
-      actorId,
-      conversationId,
-      role: "assistant",
-      content: message.content,
-      parts: message.parts,
-      intent: message.intent,
-      model: input.model ?? null,
-      promptVersion: STUDIO_PROMPT_VERSION,
-      usage: message.usage
-        ? { inputTokens: message.usage.inputTokens, outputTokens: message.usage.outputTokens, costUsd: common.cost(message.usage) }
-        : null,
-    });
+    const write = () => common.pendingAssistantId && db.finalizeAssistantTurn
+      ? db.finalizeAssistantTurn({ ...payload, messageId: common.pendingAssistantId })
+      : db.appendMessage(payload);
+    try {
+      stored = await write();
+    } catch (error) {
+      if (!common.pendingAssistantId || !db.finalizeAssistantTurn) throw error;
+      stored = await write();
+    }
   } catch (error) {
-    // The user turn is already stored. The route turns this into an honest
-    // in-stream error; nothing further can be persisted.
+    if (common.pendingAssistantId && db.finalizeAssistantTurn) {
+      const notice = "The answer was interrupted before it could be saved.";
+      try {
+        stored = await db.finalizeAssistantTurn({
+          ...payload,
+          messageId: common.pendingAssistantId,
+          content: notice,
+          parts: [{ kind: "text", text: notice }, { kind: "warning", code: "stream_interrupted", text: notice }],
+        });
+        await emitter.send({ type: "message", message: stored.message, conversation: stored.conversation });
+        await emitter.send({ type: "done" });
+        return { ok: false, code: "unavailable", persisted: true, intent: message.intent, turn: outcome.turn };
+      } catch {
+        void error;
+      }
+    }
     void error;
     if ("stopped" in outcome) return { ok: false, stopped: true, persisted: false, turn: outcome.turn };
     return { ok: false, code: "unavailable", persisted: false };
@@ -501,12 +563,11 @@ async function persistAndEmit(
  * on the notice so cost accounting stays complete; nothing more is spent.
  */
 async function persistStopped(
-  common: Pick<ExecuteCommon, "input" | "emitter" | "db" | "conversationId" | "workspaceId" | "actorId" | "cost" | "copy">,
-  usage: LLMUsage | null,
+  common: ExecuteCommon,
   turn: StudioTurnKind,
 ): Promise<StudioTurnResult> {
   const notice = common.copy.notices.stopped;
-  return persistAndEmit(common, { content: notice, parts: [{ kind: "text", text: notice }], intent: null, usage }, { ok: false, stopped: true, turn });
+  return persistAndEmit(common, { content: notice, parts: [{ kind: "text", text: notice }], intent: null }, { ok: false, stopped: true, turn });
 }
 
 interface AnswerInput extends ExecuteCommon {
@@ -529,17 +590,22 @@ async function executeAnswer(args: AnswerInput): Promise<StudioTurnResult> {
     priorityEvidenceIds: args.priorityEvidenceIds,
   });
   let outcome: LLMStreamOutcome;
-  try {
-    outcome = workExpired(input)
-      ? { ok: false, code: "timeout", retryable: false }
-      : await input.llm.answer(messages, (delta) => emitter.sendDelta(delta));
-  } catch {
-    outcome = { ok: false, code: "network_error", retryable: true };
+  if (workExpired(input)) {
+    outcome = { ok: false, code: "timeout", retryable: false };
+  } else {
+    try {
+      outcome = await input.llm.answer(messages, (delta) => emitter.sendDelta(delta));
+    } catch {
+      observeUsage(args.usage, undefined);
+      outcome = { ok: false, code: "network_error", retryable: true };
+    }
+    if (outcome.ok) observeUsage(args.usage, outcome.result.usage);
+    else if (!NO_PROVIDER_ATTEMPT.has(outcome.code)) observeUsage(args.usage, outcome.usage);
   }
 
   // A stop wins over whatever the aborted stream returned, even a complete
   // answer that raced it: the owner asked for no reply, so none is stored.
-  if (stopRequested(input)) return persistStopped(args, outcome.ok ? outcome.result.usage : outcome.usage ?? null, "chat");
+  if (stopRequested(input)) return persistStopped(args, "chat");
 
   if (outcome.ok) {
     const parts: StudioMessagePart[] = [
@@ -551,7 +617,6 @@ async function executeAnswer(args: AnswerInput): Promise<StudioTurnResult> {
       content: outcome.result.text,
       parts,
       intent: null,
-      usage: outcome.result.usage,
     }, { ok: true, intent: null, turn: "chat", artifact: false });
   }
 
@@ -570,7 +635,6 @@ async function executeAnswer(args: AnswerInput): Promise<StudioTurnResult> {
     content,
     parts,
     intent: null,
-    usage: outcome.usage ?? null,
   }, { ok: false, code, turn: "chat" });
 }
 
@@ -647,16 +711,15 @@ async function executeLive(args: LiveInput): Promise<StudioTurnResult> {
     });
     // The live assistant settles its own run and usage when its budget ends;
     // the thread records the stop instead of the answer it returned.
-    if (stopRequested(input)) return persistStopped(args, null, studioTurnKind(classification));
+    if (stopRequested(input)) return persistStopped(args, studioTurnKind(classification));
     const parts = liveParts(result, classification, input.briefing.briefing);
     return persistAndEmit(args, {
       content: result.answer,
       parts,
       intent: studioClassificationIntentId(classification),
-      usage: null,
     }, { ok: true, intent: studioClassificationIntentId(classification), turn: studioTurnKind(classification), artifact: Boolean(result.output) });
   } catch (error) {
-    if (stopRequested(input)) return persistStopped(args, null, studioTurnKind(classification));
+    if (stopRequested(input)) return persistStopped(args, studioTurnKind(classification));
     // A viewer asking for a draft: runLiveAssistant's manager floor refused it.
     // Show the deterministic answer for the equivalent explain intent plus the
     // role boundary, so the thread stays useful without granting anything.
@@ -697,7 +760,7 @@ async function refusalFallback(args: LiveInput): Promise<StudioTurnResult> {
       { kind: "warning", code: "viewer_draft_refused", text: notice },
     ];
     if (fallback.nextStep) parts.push({ kind: "next_step", step: fallback.nextStep });
-    return persistAndEmit(args, { content, parts, intent: null, usage: null }, {
+    return persistAndEmit(args, { content, parts, intent: null }, {
       ok: false, code: "forbidden", turn: "draft",
     });
   } catch {
@@ -707,14 +770,14 @@ async function refusalFallback(args: LiveInput): Promise<StudioTurnResult> {
 
 /** Persist an assistant warning so a post-persistence failure is visible and retryable. */
 async function storedFailure(args: LiveInput, code: StudioErrorCode, notice: string): Promise<StudioTurnResult> {
-  if (stopRequested(args.input)) return persistStopped(args, null, studioTurnKind(args.classification));
+  if (stopRequested(args.input)) return persistStopped(args, studioTurnKind(args.classification));
   const { copy } = args;
   const content = `${copy.notices.failed}\n\n${notice}`;
   const parts: StudioMessagePart[] = [
     { kind: "text", text: content },
     { kind: "warning", code: code, text: notice },
   ];
-  return persistAndEmit(args, { content, parts, intent: null, usage: null }, {
+  return persistAndEmit(args, { content, parts, intent: null }, {
     ok: false, code, turn: studioTurnKind(args.classification),
   });
 }

@@ -41,8 +41,8 @@ function fakeRepository(row: Row | null) {
   return {
     activeGbpConnection: vi.fn<(workspaceId: string) => Promise<Row | null>>(async () => row),
     storeRefreshedToken: vi.fn<
-      (input: { connectionId: string; workspaceId: string; accessTokenEncrypted: string; expiresAt: string | null }) => Promise<void>
-    >(async () => {}),
+      (input: { connectionId: string; workspaceId: string; accessTokenEncrypted: string; expiresAt: string | null }) => Promise<boolean>
+    >(async () => true),
     markConnectionExpired: vi.fn<(connectionId: string) => Promise<void>>(async () => {}),
   };
 }
@@ -157,6 +157,16 @@ describe("withGbpAccessToken", () => {
     expect(repository.markConnectionExpired).toHaveBeenCalledWith(CONNECTION);
     expect(repository.storeRefreshedToken).not.toHaveBeenCalled();
     expect(fn).not.toHaveBeenCalled();
+  });
+  it("does not call the provider when a reconnect wins before the refreshed token is stored", async () => {
+    const repository = fakeRepository(row({ expiresAt: EXPIRING }));
+    repository.storeRefreshedToken.mockResolvedValueOnce(false);
+    const fn = vi.fn<Fn>(async () => "must not run");
+    const error = await failure(withGbpAccessToken(WORKSPACE, fn, deps(repository).deps));
+    expect(error).toBeInstanceOf(GbpConnectionError);
+    expect((error as GbpConnectionError).code).toBe("connection_expired");
+    expect(fn).not.toHaveBeenCalled();
+    expect(repository.markConnectionExpired).toHaveBeenCalledWith(CONNECTION);
   });
 
   it("an expiring token with no stored refresh token marks the row expired and throws connection_expired", async () => {

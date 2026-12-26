@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { getPool } from "../db/client";
 import { withTransaction } from "../db/transaction";
 import { admitScanJob } from "../budgets/scan";
-import { DEAD_LETTERED_JOB_CONDITION_SQL } from "../scan/claimable";
+import { CLAIMABLE_JOB_CONDITION_SQL, DEAD_LETTERED_JOB_CONDITION_SQL } from "../scan/claimable";
 import { currentScanConsentPolicyVersion, SCAN_CONSENT_TYPE } from "../scan/consent";
 import { ScanInputConflict } from "../workspace/location-instagram";
 import { checkRescanAdmission, type ScanLocationGuard } from "./rescan";
@@ -49,6 +49,7 @@ export const jobsRepository: JobsRepository & {
     readStatus(id: string): Promise<ScanStatus | null>;
     readScanConsent(jobId: string): Promise<{ granted: boolean; policy_version: string } | null>;
     failQueued(jobId: string, category: string, correlationId: string, anonymousSessionId: string): Promise<boolean>;
+    failRefusedScan(jobId: string, category: string, correlationId: string, anonymousSessionId: string): Promise<boolean>;
 } = {
     /**
      * The job and its scan-time consent are atomic: consent_records.job_id is
@@ -145,7 +146,7 @@ export const jobsRepository: JobsRepository & {
     /** Newest row wins. Only `granted = true` rows are written today. */
     async readScanConsent(jobId) {
         const { rows } = await getPool().query<{ granted: boolean; policy_version: string }>(
-            "SELECT granted, policy_version FROM consent_records WHERE job_id=$1 AND consent_type='public_evidence' ORDER BY recorded_at DESC LIMIT 1",
+            "SELECT granted, policy_version FROM consent_records WHERE job_id=$1 AND consent_type='public_evidence' ORDER BY recorded_at DESC, granted ASC, id DESC LIMIT 1",
             [jobId],
         );
         return rows[0] ?? null;
@@ -170,6 +171,30 @@ export const jobsRepository: JobsRepository & {
             const { rows } = await client.query<{ id: string }>(
                 "UPDATE audit_jobs SET status='failed',processing_stage='failed',failure_category=$2,failure_correlation_id=$3,completed_at=now() WHERE id=$1 AND status='queued' RETURNING id",
                 [jobId, category, correlationId],
+            );
+            if (!rows.length) return false;
+            await writeScanEventSafely(client, {
+                jobId,
+                anonymousSessionId,
+                event: completed,
+                dedupeKey: SCAN_TERMINAL_DEDUPE_KEY,
+            });
+            return true;
+        });
+    },
+    /** Terminalize a consent-refused job only while its lease is claimable (queued, or stale/reclaimable). */
+    async failRefusedScan(jobId, category, correlationId, anonymousSessionId) {
+        const completed = scanCompletedEvent("failed", 0);
+        return withTransaction(async (client) => {
+            const { rows } = await client.query<{ id: string }>(
+                `UPDATE audit_jobs SET status='failed',processing_stage='failed',failure_category=$2,failure_correlation_id=$3,completed_at=now()
+                 WHERE id=$1 AND ${CLAIMABLE_JOB_CONDITION_SQL}
+                 AND ($2 <> 'consent_policy_stale' OR COALESCE((
+                   SELECT granted AND policy_version IS DISTINCT FROM $4
+                   FROM consent_records WHERE job_id=$1 AND consent_type='public_evidence'
+                   ORDER BY recorded_at DESC, granted ASC, id DESC LIMIT 1
+                 ), false)) RETURNING id`,
+                [jobId, category, correlationId, currentScanConsentPolicyVersion()],
             );
             if (!rows.length) return false;
             await writeScanEventSafely(client, {

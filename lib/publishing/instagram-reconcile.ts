@@ -1,6 +1,6 @@
 import "server-only";
 
-import { listRecentMedia } from "@/lib/oauth/instagram-graph";
+import { InstagramGraphError, listRecentMediaPage } from "@/lib/oauth/instagram-graph";
 import { withInstagramAccessToken } from "@/lib/publishing/instagram-connection";
 import { storedState, type RunInstagramPublishRepository } from "@/lib/publishing/instagram-run-publish";
 import type {
@@ -34,12 +34,14 @@ export type InstagramReconcileResult = {
 export type InstagramReconcileDeps = {
   repository: RunInstagramPublishRepository;
   withToken?: typeof withInstagramAccessToken;
-  listMedia?: typeof listRecentMedia;
+  listMediaPage?: typeof listRecentMediaPage;
   now?: () => number;
 };
 
 /** Clock skew allowance between our delivery row and Meta's media timestamp. */
 export const RECONCILE_MATCH_SKEW_MS = 10 * 60 * 1000;
+export const RECONCILE_PAGE_LIMIT = 50;
+export const RECONCILE_MAX_PAGES = 5;
 
 export async function reconcileInstagramDelivery(
   delivery: PublishDelivery,
@@ -47,7 +49,7 @@ export async function reconcileInstagramDelivery(
   deps: InstagramReconcileDeps,
 ): Promise<InstagramReconcileResult> {
   const withToken = deps.withToken ?? withInstagramAccessToken;
-  const listMedia = deps.listMedia ?? listRecentMedia;
+  const listMediaPage = deps.listMediaPage ?? listRecentMediaPage;
   const now = deps.now ?? Date.now;
 
   const caption = typeof delivery.payload?.caption === "string" ? delivery.payload.caption : null;
@@ -58,17 +60,42 @@ export async function reconcileInstagramDelivery(
     return { ...(await finishFailed(deps.repository, delivery, actorId, "not_applied")), settledNow: true };
   }
 
-  const media = await withToken(delivery.workspaceId, async (token, account) => listMedia(token, account.id, { limit: 20 }));
-  const matches = media.filter((item) => {
-    if (item.caption !== caption) return false;
-    if (!item.timestamp) return false;
-    const at = Date.parse(item.timestamp);
-    return Number.isFinite(at) && at >= beganAt && at <= now() + RECONCILE_MATCH_SKEW_MS;
+  const observed = await withToken(delivery.workspaceId, async (token, account) => {
+    if (account.id !== delivery.targetRef) return { mismatch: true as const };
+    const matches: Array<{ id: string; permalink: string | null; timestamp: string }> = [];
+    const seen = new Set<string>();
+    const latestMatchAt = now() + RECONCILE_MATCH_SKEW_MS;
+    let lastTimestamp = Infinity;
+    let orderedTimestamps = true;
+    let after: string | undefined;
+    for (let page = 0; page < RECONCILE_MAX_PAGES; page += 1) {
+      const result = await listMediaPage(token, account.id, { limit: RECONCILE_PAGE_LIMIT, ...(after ? { after } : {}) });
+      for (const item of result.items) {
+        const at = Date.parse(item.timestamp ?? "");
+        if (!Number.isFinite(at) || at > lastTimestamp) orderedTimestamps = false;
+        if (Number.isFinite(at)) lastTimestamp = at;
+        if (item.caption === caption && item.timestamp && at >= beganAt && at <= latestMatchAt) {
+          matches.push({ id: item.id, permalink: item.permalink, timestamp: item.timestamp });
+        }
+      }
+      if (matches.length > 1) return { matches, incomplete: false };
+      if (!result.nextCursor) return { matches, incomplete: false };
+      if (result.nextCursor === after || seen.has(result.nextCursor)) throw new InstagramGraphError("provider_unavailable", null);
+      if (orderedTimestamps && lastTimestamp < beganAt) return { matches, incomplete: false };
+      seen.add(result.nextCursor);
+      after = result.nextCursor;
+    }
+    return { matches, incomplete: true };
   });
+  if ("mismatch" in observed) {
+    return { state: "publishing", counted: false, reason: "connection_missing", settledNow: false };
+  }
+  const { matches } = observed;
 
   if (matches.length > 1) {
     return { state: "publishing", counted: false, reason: "ambiguous", settledNow: false };
   }
+  if (observed.incomplete) return { state: "publishing", counted: false, settledNow: false };
   if (matches.length === 1) {
     const receipt: InstagramPublishReceipt = {
       media_id: matches[0].id,

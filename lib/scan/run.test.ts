@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BUDGETED_CLAIM_SQL } from "@/lib/budgets/scan";
 import { createScanExecutionStore } from "./execution-store";
 import { collectScanProviders, processScan } from "@sme-scanner/scan-engine";
 
@@ -287,16 +288,24 @@ describe("runScan host terminal lifetime", () => {
         waitUntil: (promise: Promise<unknown>) => waited.push(promise),
       }),
     });
+    const claimAttempt = 2;
     runtimeMocks.query.mockImplementation(
       async (sql: string, values: unknown[]) => {
-        if (sql.includes("RETURNING *"))
+        if (sql === BUDGETED_CLAIM_SQL)
           return {
-            rows: [{ id: "job", business_name: "fixture", region: "tw" }],
+            rows: [{
+              id: "job", business_name: "fixture", region: "tw",
+              budget_allowed: true, attempt_count: claimAttempt,
+            }],
           };
         // Run the real fixture collector, then fail at the scoring stage so no
         // successful-scan postprocessing can accidentally keep analytics alive.
-        if (values?.[1] === "scoring") throw new Error("fixture stage failure");
-        return { rows: [{ id: "job" }] };
+        if (sql.startsWith("UPDATE audit_jobs SET processing_stage")) {
+          if (values?.[1] === "scoring") throw new Error("fixture stage failure");
+          return { rows: [], rowCount: 1 };
+        }
+        if (sql.includes("SET status='failed'")) return { rows: [{ id: "job" }], rowCount: 1 };
+        return { rows: [] };
       },
     );
     let finishCapture!: () => void;
@@ -309,10 +318,11 @@ describe("runScan host terminal lifetime", () => {
         status: "failed",
         failurePersistence: "persisted",
       });
-      expect(runtimeMocks.query).toHaveBeenCalledWith(expect.any(String), [
+      expect(runtimeMocks.query).toHaveBeenCalledWith(expect.stringContaining("attempt_count=$4"), [
         "job",
         "collecting_aeo",
         "collecting",
+        claimAttempt,
       ]);
       // The durable scan_completed row is written inside fail()'s own
       // transaction, after the guarded UPDATE matched, inside a savepoint;
@@ -332,6 +342,10 @@ describe("runScan host terminal lifetime", () => {
       const commit = statements.indexOf("COMMIT", release);
       expect([begin, failed, savepoint, insert, release, commit].every((i) => i >= 0)).toBe(true);
       expect(begin < failed && failed < savepoint && savepoint < insert && insert < release && release < commit).toBe(true);
+      expect(statements[failed]).toContain("attempt_count=$4");
+      expect(runtimeMocks.query.mock.calls[failed]![1]).toEqual([
+        "job", expect.any(String), expect.any(String), claimAttempt,
+      ]);
       expect(runtimeMocks.query.mock.calls[insert]![1]).toEqual([
         "job",
         "session",

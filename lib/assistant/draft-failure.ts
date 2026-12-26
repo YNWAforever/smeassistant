@@ -23,6 +23,7 @@ const DRAFT_FAILURE_KEYS: Record<string, string> = {
   timeout: "draftFailure.tryLater",
   network_error: "draftFailure.tryLater",
   invalid_provider_response: "draftFailure.tryLater",
+  version_conflict: "draftFailure.newerVersionSaved",
 };
 
 export function runErrorLabel(locale: string, error: string): string {

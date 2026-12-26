@@ -70,7 +70,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Studio usage report", () =
   it("counts only the scoped workspace and computes latency/tokens/cost without content", async () => {
     const first = await seedWorkspace();
     await message(first, 1, "user", "2026-11-09T10:00:00.000Z");
-    await message(first, 2, "assistant", "2026-11-09T10:00:01.000Z", { intent: "answer", model: "model-a", inputTokens: 10, outputTokens: 20, costUsd: 0.001 });
+    await message(first, 2, "assistant", "2026-11-09T10:00:01.000Z", { parts: [{ kind: "text", text: "answer" }, { kind: "warning", code: "assistant_warning", text: "AI estimate" }], intent: "answer", model: "model-a", inputTokens: 10, outputTokens: 20, costUsd: 0.001 });
     await message(first, 3, "user", "2026-11-09T11:00:00.000Z");
     await message(first, 4, "assistant", "2026-11-09T11:00:00.500Z", { parts: [{ kind: "warning", code: "ai_unavailable", text: "nope" }], model: "model-a", inputTokens: 5, outputTokens: 10, costUsd: 0.002 });
 

@@ -74,7 +74,7 @@ describe.runIf(process.env.NEON_INTEGRATION === '1')('Neon artifact persistence 
   await expect(runs.beginProviderAttempt({runId,actorId:actor,workspaceId:b.workspace,attemptId,model:'fixture',startedAt:new Date()})).rejects.toThrow();
   await expect(runs.beginProviderAttempt({runId,actorId:randomUUID(),workspaceId:a.workspace,attemptId,model:'fixture',startedAt:new Date()})).rejects.toThrow();
   await expect(runs.observeProviderAttempt({runId,actorId:actor,workspaceId:a.workspace,attemptId,observation:{state:'reported',usage:{inputTokens:17,outputTokens:9}},finishedAt:new Date()})).rejects.toThrow();
-  expect((await runtime.query('SELECT input FROM action_runs WHERE id=$1',[runId])).rows[0].input).toEqual({});
+  expect((await runtime.query('SELECT input FROM action_runs WHERE id=$1',[runId])).rows[0].input).toEqual({base_version_id:null});
  });
  it('preserves a measured subtotal and refuses an unresolved retry instead of treating the other attempt as zero', async () => {
   const {workspace,action}=await setup(),runs=artifactModule.actionRunRepository(work=>withTransaction(work,runtime));
@@ -249,11 +249,30 @@ describe.runIf(process.env.NEON_INTEGRATION === '1')('Neon artifact persistence 
   await expect(repo.createOutputVersion({...input(action,'Saved assistant revision'),authorType:'agent',actionRunId:runId,baseVersionId:current.version_id})).rejects.toThrow('version_conflict');
   expect((await runtime.query('SELECT id FROM output_versions WHERE action_run_id=$1',[runId])).rows).toEqual([]);
  });
- it('keeps ordinary non-assistant agent appends compatible with a null base',async()=>{
+ it('requires ordinary agent appends to name the head they read',async()=>{
   const {workspace,action}=await setup(),repo=artifactRepository(runtime);
-  await repo.createOutputVersion(input(action));
+  const base=await repo.createOutputVersion(input(action));
   const runId=(await runtime.query<{id:string}>("INSERT INTO action_runs(workspace_id,action_id,agent_key,state,input) VALUES($1,$2,'review_reply','running','{}') RETURNING id",[workspace,action])).rows[0].id;
-  expect(await repo.createOutputVersion({...input(action,'Ordinary agent append'),authorType:'agent',actionRunId:runId})).toMatchObject({version_no:2});
+  await expect(repo.createOutputVersion({...input(action,'Ordinary agent append'),authorType:'agent',actionRunId:runId,baseVersionId:null})).rejects.toThrow('version_conflict');
+  expect(await repo.createOutputVersion({...input(action,'Ordinary agent append'),authorType:'agent',actionRunId:runId,baseVersionId:base.version_id})).toMatchObject({version_no:2});
+ });
+ it('keeps an owner edit when a generated run started against an older head and preserves the generated text',async()=>{
+  const {action}=await setup(),repo=artifactRepository(runtime),runs=artifactModule.actionRunRepository(run=>withTransaction(run,runtime));
+  const first=await repo.createOutputVersion(input(action,'First owner edit'));
+  const runId=await runs.queue({actionId:action,actorId:actor,agentKey:'review_reply',input:{fixture:true},promptVersion:'fixture',model:null,now:new Date()});
+  expect((await runtime.query('SELECT input FROM action_runs WHERE id=$1',[runId])).rows[0].input).toEqual({fixture:true,base_version_id:first.version_id});
+  await runs.start({runId,actorId:actor,locale:'en'});
+  const second=await repo.createOutputVersion({...input(action,'Newer owner edit'),baseVersionId:first.version_id});
+  const output={title:'Generated',body:'Generated while owner saved',warnings:[],facts_used:[],facts_needed:[],acceptance_criteria:[]};
+  expect(await runs.finish({runId,actorId:actor,locale:'en',usage:{inputTokens:12,outputTokens:8},costUsd:0.01,output,finishedAt:new Date()})).toMatchObject({runId,state:'failed',error:'version_conflict'});
+  expect((await runtime.query('SELECT body,approval_state FROM output_versions WHERE action_id=$1 ORDER BY version_no',[action])).rows).toEqual([
+   {body:'First owner edit',approval_state:'superseded'},{body:'Newer owner edit',approval_state:'draft'},
+  ]);
+  expect((await runtime.query('SELECT state,error,output,input_tokens,output_tokens,cost_usd::float8 AS cost FROM action_runs WHERE id=$1',[runId])).rows[0]).toMatchObject({
+   state:'failed',error:'version_conflict',output:{body:'Generated while owner saved'},input_tokens:12,output_tokens:8,cost:0.01,
+  });
+  expect((await runtime.query("SELECT count(*)::int AS n FROM output_versions WHERE action_id=$1 AND action_run_id=$2",[action,runId])).rows[0].n).toBe(0);
+  expect(second.version_no).toBe(2);
  });
  it('serializes a new saved edit with exact-version approval without approving changed content or deadlocking',async()=>{
   const {workspace,action}=await setup(),repo=artifactRepository(runtime);
@@ -331,6 +350,17 @@ describe.runIf(process.env.NEON_INTEGRATION === '1')('Neon artifact persistence 
    expect((await runtime.query('SELECT id FROM output_versions WHERE action_id=$1',[action])).rows).toHaveLength(0);
    expect((await runtime.query('SELECT id FROM audit_events WHERE entity_id=$1',[draft.version_id])).rows).toHaveLength(0);
   } finally { await client.query('ROLLBACK'); client.release(); }
+ });
+ it('refuses either review decision after approval and keeps the approved export authority',async()=>{
+  const {workspace,action}=await setup(),repo=artifactRepository(runtime);
+  const version=await repo.createOutputVersion(input(action));await repo.approveOutputVersion(version.version_id,actor,null);
+  const delivered=await repo.exportOutputVersion(version.version_id,actor,'export','approved-export');
+  for(const decision of ['changes_requested','rejected']) await expect(repo.decideOutputVersion(version.version_id,actor,decision,'stale tab')).rejects.toThrow('version_closed');
+  expect((await runtime.query('SELECT approval_state,approved_by,approved_at,delivery_state FROM output_versions WHERE id=$1',[version.version_id])).rows[0]).toMatchObject({
+   approval_state:'approved',approved_by:actor,delivery_state:'exported',approved_at:expect.any(Date),
+  });
+  expect(await repo.exportOutputVersion(version.version_id,actor,'export','approved-export')).toMatchObject({kind:'existing',delivery_id:delivered.delivery_id,counted:false});
+  expect((await runtime.query("SELECT count(*)::int AS n FROM audit_events WHERE workspace_id=$1 AND event IN ('version.rejected','version.changes_requested')",[workspace])).rows[0].n).toBe(0);
  });
  async function evidence(workspace: string, location: string | null) {
   const job=(await runtime.query("INSERT INTO audit_jobs(workspace_id,location_id,business_name,status) VALUES($1,$2,'Fixture','done') RETURNING id",[workspace,location])).rows[0].id as string;

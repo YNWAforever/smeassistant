@@ -33,6 +33,7 @@ export const studioConversations = pgTable("studio_conversations", {
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().default(sql.raw("now()")),
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull().default(sql.raw("now()")),
   lastMessageAt: timestamp("last_message_at", { withTimezone: true, mode: "string" }).notNull().default(sql.raw("now()")),
+  importedNoteCount: integer("imported_note_count").notNull().default(0),
 }, t => [
   check("studio_conversations_title_check", sql.raw("(char_length(title) <= 140)")),
   check("studio_conversations_status_check", sql.raw("(status = ANY (ARRAY['active'::text, 'archived'::text]))")),
@@ -60,6 +61,7 @@ export const studioMessages = pgTable("studio_messages", {
   outputTokens: integer("output_tokens"),
   costUsd: numeric("cost_usd", { precision: 12, scale: 6 }),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().default(sql.raw("now()")),
+  messageState: text("message_state").notNull().default(sql.raw("'complete'::text")),
 }, t => [
   check("studio_messages_seq_check", sql.raw("(seq > 0)")),
   check("studio_messages_role_check", sql.raw("(role = ANY (ARRAY['user'::text, 'assistant'::text]))")),
@@ -67,6 +69,7 @@ export const studioMessages = pgTable("studio_messages", {
   check("studio_messages_input_tokens_check", sql.raw("((input_tokens IS NULL) OR (input_tokens >= 0))")),
   check("studio_messages_output_tokens_check", sql.raw("((output_tokens IS NULL) OR (output_tokens >= 0))")),
   check("studio_messages_cost_usd_check", sql.raw("((cost_usd IS NULL) OR (cost_usd >= (0)::numeric))")),
+  check("studio_messages_message_state_check", sql.raw("(message_state = ANY (ARRAY['pending'::text, 'complete'::text]))")),
   foreignKey({ name: "studio_messages_conversation_id_fkey", columns: [t.conversationId], foreignColumns: [((): AnyPgColumn => studioConversations.id)()] }).onDelete("cascade"),
   foreignKey({ name: "studio_messages_workspace_id_fkey", columns: [t.workspaceId], foreignColumns: [((): AnyPgColumn => workspaces.id)()] }).onDelete("cascade"),
   foreignKey({ name: "studio_messages_author_id_fkey", columns: [t.authorId], foreignColumns: [((): AnyPgColumn => appUsers.id)()] }).onDelete("set null"),

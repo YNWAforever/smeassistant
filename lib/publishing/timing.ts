@@ -13,3 +13,11 @@
  * Pure: shared by the reconcile route and the client publish card.
  */
 export const RECONCILE_AFTER_MS = 60_000;
+
+/**
+ * Instagram publish polling (including an unauthorized refresh retry) can use
+ * the whole 60 s route ceiling. Wait twice that ceiling before reading back,
+ * so an in-flight publish cannot be settled failed just before its write lands.
+ */
+export const INSTAGRAM_PUBLISH_MAX_DURATION_MS = 60_000;
+export const INSTAGRAM_RECONCILE_AFTER_MS = INSTAGRAM_PUBLISH_MAX_DURATION_MS * 2;

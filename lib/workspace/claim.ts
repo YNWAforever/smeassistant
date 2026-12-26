@@ -1,5 +1,4 @@
 import type { ClaimCompletionStore, ClaimCompletionWriter } from "@/lib/repositories/claims";
-import { deliveryAllowanceForTier } from "@/lib/workspace/entitlement";
 import { slugify } from "@/lib/workspace/slug";
 
 /**
@@ -228,12 +227,14 @@ async function persistClaim(
   const locationFields = {
     name: (targetIsPrimary ? input.primaryLocation.name.trim() : optionalString(job.business_name)) || input.primaryLocation.name.trim(),
     address: (targetIsPrimary ? optionalString(input.primaryLocation.address) : null) ?? snapshotString(snapshot, [["address"]]),
-    district: optionalString(job.district) ?? snapshotString(snapshot, [["district"]]),
+    // A replay must not restore scan metadata over a handle, website or
+    // district the owner has already confirmed or edited.
+    district: attached ? attached.district : optionalString(job.district) ?? snapshotString(snapshot, [["district"]]),
     place_id: placeId,
-    ig_handle: normaliseHandle(
+    ig_handle: attached ? attached.ig_handle : normaliseHandle(
       optionalString(job.ig_handle) ?? snapshotString(snapshot, [["instagramHandle"], ["ig_handle"], ["ig", "handle"]]),
     ),
-    website_url: optionalString(job.website_url) ?? snapshotString(snapshot, [["websiteUrl"], ["website_url"]]),
+    website_url: attached ? attached.website_url : optionalString(job.website_url) ?? snapshotString(snapshot, [["websiteUrl"], ["website_url"]]),
   };
 
   let locationId: string;
@@ -248,7 +249,7 @@ async function persistClaim(
   await db.attachLocation(job.id, locationId);
   // Conflict-ignore preserves previously edited brand and money-bearing usage.
   await db.ensureBrand(workspace.id, { voice: input.brandVoice ?? null, approvedClaims: input.approvedClaims ?? null });
-  await db.ensureUsage({ workspace_id: workspace.id, period: claimPeriod(timezone, now()), allowance: deliveryAllowanceForTier(workspace.tier) });
+  await db.ensureUsage({ workspace_id: workspace.id, period: claimPeriod(timezone, now()) });
 
   // One `workspace.claimed` event per job (§3.11). The OAuth callback may
   // already have written it; a staff-assigned claim gets it here.

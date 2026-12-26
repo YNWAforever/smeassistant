@@ -89,7 +89,7 @@ describe("runInstagramPublish", () => {
 
     await expect(
       runInstagramPublish(
-        { workspaceId: WORKSPACE, deliveryId: DELIVERY, actorId: ACTOR, imageUrl: IMAGE, caption: CAPTION },
+        { workspaceId: WORKSPACE, deliveryId: DELIVERY, actorId: ACTOR, accountId: ACCOUNT.id, imageUrl: IMAGE, caption: CAPTION },
         deps({ repository: repo as unknown as RunInstagramPublishDeps["repository"], graph: g }),
       ),
     ).resolves.toEqual({ state: "published", counted: true });
@@ -114,11 +114,26 @@ describe("runInstagramPublish", () => {
 
     await expect(
       runInstagramPublish(
-        { workspaceId: WORKSPACE, deliveryId: DELIVERY, actorId: ACTOR, imageUrl: IMAGE, caption: CAPTION },
+        { workspaceId: WORKSPACE, deliveryId: DELIVERY, actorId: ACTOR, accountId: ACCOUNT.id, imageUrl: IMAGE, caption: CAPTION },
         deps({ graph: g }),
       ),
     ).resolves.toMatchObject({ state: "published" });
     expect(publish).toHaveBeenCalledTimes(1);
+  });
+  it("refuses before creating a container when the active account changed", async () => {
+    const repo = repository();
+    const g = graph();
+    const create = vi.spyOn(g, "createMediaContainer");
+    const replacement = (async (_workspaceId: string, fn: (token: string, account: typeof ACCOUNT) => Promise<unknown>) =>
+      fn(TOKEN, { id: "17841499999999999", username: "replacement" })) as unknown as typeof withInstagramAccessToken;
+    await expect(
+      runInstagramPublish(
+        { workspaceId: WORKSPACE, deliveryId: DELIVERY, actorId: ACTOR, accountId: ACCOUNT.id, imageUrl: IMAGE, caption: CAPTION },
+        deps({ graph: g, withToken: replacement, repository: repo as unknown as RunInstagramPublishDeps["repository"] }),
+      ),
+    ).resolves.toEqual({ state: "failed", counted: false, reason: "connection_missing" });
+    expect(create).not.toHaveBeenCalled();
+    expect(repo.finish).toHaveBeenCalledWith(expect.objectContaining({ outcome: "failed", reason: "connection_missing" }));
   });
 
   it("fails definitely when the container never becomes ready, without publishing", async () => {
@@ -128,7 +143,7 @@ describe("runInstagramPublish", () => {
 
     await expect(
       runInstagramPublish(
-        { workspaceId: WORKSPACE, deliveryId: DELIVERY, actorId: ACTOR, imageUrl: IMAGE, caption: CAPTION },
+        { workspaceId: WORKSPACE, deliveryId: DELIVERY, actorId: ACTOR, accountId: ACCOUNT.id, imageUrl: IMAGE, caption: CAPTION },
         deps({ graph: g, repository: repo as unknown as RunInstagramPublishDeps["repository"] }),
       ),
     ).resolves.toEqual({ state: "failed", counted: false, reason: "provider_unavailable" });
@@ -150,7 +165,7 @@ describe("runInstagramPublish", () => {
 
     await expect(
       runInstagramPublish(
-        { workspaceId: WORKSPACE, deliveryId: DELIVERY, actorId: ACTOR, imageUrl: IMAGE, caption: CAPTION },
+        { workspaceId: WORKSPACE, deliveryId: DELIVERY, actorId: ACTOR, accountId: ACCOUNT.id, imageUrl: IMAGE, caption: CAPTION },
         deps({ graph: g, repository: repo as unknown as RunInstagramPublishDeps["repository"] }),
       ),
     ).resolves.toEqual({ state: "failed", counted: false, reason });
@@ -168,7 +183,7 @@ describe("runInstagramPublish", () => {
 
     await expect(
       runInstagramPublish(
-        { workspaceId: WORKSPACE, deliveryId: DELIVERY, actorId: ACTOR, imageUrl: IMAGE, caption: CAPTION },
+        { workspaceId: WORKSPACE, deliveryId: DELIVERY, actorId: ACTOR, accountId: ACCOUNT.id, imageUrl: IMAGE, caption: CAPTION },
         deps({ graph: g, repository: repo as unknown as RunInstagramPublishDeps["repository"] }),
       ),
     ).resolves.toEqual({ state: "publishing", counted: false });
@@ -186,7 +201,7 @@ describe("runInstagramPublish", () => {
 
     await expect(
       runInstagramPublish(
-        { workspaceId: WORKSPACE, deliveryId: DELIVERY, actorId: ACTOR, imageUrl: IMAGE, caption: CAPTION },
+        { workspaceId: WORKSPACE, deliveryId: DELIVERY, actorId: ACTOR, accountId: ACCOUNT.id, imageUrl: IMAGE, caption: CAPTION },
         deps({ graph: g, repository: repo as unknown as RunInstagramPublishDeps["repository"] }),
       ),
     ).resolves.toEqual({ state: "publishing", counted: false });
@@ -204,7 +219,7 @@ describe("runInstagramPublish", () => {
 
     await expect(
       runInstagramPublish(
-        { workspaceId: WORKSPACE, deliveryId: DELIVERY, actorId: ACTOR, imageUrl: IMAGE, caption: CAPTION },
+        { workspaceId: WORKSPACE, deliveryId: DELIVERY, actorId: ACTOR, accountId: ACCOUNT.id, imageUrl: IMAGE, caption: CAPTION },
         deps({ graph: g, repository: repo as unknown as RunInstagramPublishDeps["repository"] }),
       ),
     ).resolves.toEqual({ state: "publishing", counted: false });
@@ -220,7 +235,7 @@ describe("runInstagramPublish", () => {
 
     await expect(
       runInstagramPublish(
-        { workspaceId: WORKSPACE, deliveryId: DELIVERY, actorId: ACTOR, imageUrl: IMAGE, caption: CAPTION },
+        { workspaceId: WORKSPACE, deliveryId: DELIVERY, actorId: ACTOR, accountId: ACCOUNT.id, imageUrl: IMAGE, caption: CAPTION },
         deps({ withToken: failing, repository: repo as unknown as RunInstagramPublishDeps["repository"] }),
       ),
     ).resolves.toEqual({ state: "failed", counted: false, reason: "connection_expired" });

@@ -4,9 +4,7 @@ const mocks = vi.hoisted(() => ({
   getUser: vi.fn(),
   jobBySlug: vi.fn(),
   isLeadRecipient: vi.fn(),
-  recordAccessRequest: vi.fn(),
-  openRequestFor: vi.fn(),
-  recordNeonEvent: vi.fn(),
+  submitAccessRequest: vi.fn(),
   enforceRateLimit: vi.fn(),
 }));
 
@@ -15,21 +13,19 @@ vi.mock("@/lib/repositories/claims", () => ({
   claimsRepository: {
     jobBySlug: mocks.jobBySlug,
     isLeadRecipient: mocks.isLeadRecipient,
-    recordAccessRequest: mocks.recordAccessRequest,
   },
 }));
 vi.mock("@/lib/repositories/access-requests", () => ({
-  accessRequestRepository: () => ({ openRequestFor: mocks.openRequestFor }),
+  submitAccessRequest: (...a: unknown[]) => mocks.submitAccessRequest(...a),
 }));
 vi.mock("@/lib/workspace/audit", () => ({
-  recordNeonEvent: (...a: unknown[]) => mocks.recordNeonEvent(...a),
   ipHashFor: () => "hash",
 }));
 vi.mock("@/lib/security/rate-limit", () => ({
   enforceRateLimit: (...a: unknown[]) => mocks.enforceRateLimit(...a),
 }));
 
-const { getUser, jobBySlug, isLeadRecipient, recordAccessRequest, openRequestFor, recordNeonEvent, enforceRateLimit } = mocks;
+const { getUser, jobBySlug, isLeadRecipient, submitAccessRequest, enforceRateLimit } = mocks;
 
 afterEach(() => vi.resetAllMocks());
 
@@ -52,7 +48,7 @@ function ready({ eligible = true } = {}) {
   enforceRateLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
   jobBySlug.mockResolvedValue({ id: "job-1", share_slug: "abc123", workspace_id: null });
   isLeadRecipient.mockResolvedValue(eligible);
-  openRequestFor.mockResolvedValue({ id: "req-1" });
+  submitAccessRequest.mockResolvedValue({ id: "req-1" });
 }
 
 describe("POST /api/access-requests", () => {
@@ -69,28 +65,40 @@ describe("POST /api/access-requests", () => {
     const response = await post();
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({ ok: true, requestId: "req-1" });
-    expect(recordAccessRequest).toHaveBeenCalledWith("job-1", "u-1");
-    expect(recordNeonEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceId: null,
-        event: "access_request.submitted",
-        entityType: "workspace_access_request",
-        entityId: "req-1",
-        payload: expect.objectContaining({
-          intent: "I run this shop",
-          contact_identifier: "+85255550000",
-          evidence_ref: "BR12345678",
-        }),
-      }),
-    );
+    expect(submitAccessRequest).toHaveBeenCalledWith({
+      jobId: "job-1",
+      userId: "u-1",
+      payload: {
+        locale: null,
+        ip_hash: "hash",
+        intent: "I run this shop",
+        preferred_contact_channel: "whatsapp",
+        contact_identifier: "+85255550000",
+        evidence_ref: "BR12345678",
+        job_id: "job-1",
+      },
+    });
+  });
+
+  it("does not return 201 when the request and its details cannot be committed together", async () => {
+    ready();
+    submitAccessRequest.mockRejectedValueOnce(new Error("audit insert failed"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await post();
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: "unavailable" });
+      expect(logged).toHaveBeenCalledWith("[api/access-requests] submit failed", { category: "access_request_submit_failed" });
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   // The binding rule. A 404, not a 403: the answer must not confirm the job exists.
   it("answers 404 for a job the caller is not eligible for, writing nothing", async () => {
     ready({ eligible: false });
     expect((await post()).status).toBe(404);
-    expect(recordAccessRequest).not.toHaveBeenCalled();
-    expect(recordNeonEvent).not.toHaveBeenCalled();
+    expect(submitAccessRequest).not.toHaveBeenCalled();
   });
 
   it("answers 404 for a job that does not exist", async () => {
@@ -128,6 +136,6 @@ describe("POST /api/access-requests", () => {
   ])("rejects %s", async (_label, body) => {
     ready();
     expect((await post(body)).status).toBe(400);
-    expect(recordAccessRequest).not.toHaveBeenCalled();
+    expect(submitAccessRequest).not.toHaveBeenCalled();
   });
 });

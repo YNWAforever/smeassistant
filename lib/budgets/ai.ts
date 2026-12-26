@@ -3,8 +3,8 @@ import { logBudgetCheckFailed, logBudgetRefusal } from "./log";
 import { logPauseRefusal, pauseState } from "./pause";
 
 /**
- * AI spend budget (P3.5a). The unit is the US$ cost_usd already recorded on
- * action_runs. Known subtotals are retained when a tracked request is
+ * AI spend budget (P3.5a). The unit is recorded US$ across action runs,
+ * Studio answers and report summaries. Known subtotals are retained when a tracked request is
  * unresolved; a configured limit refuses rather than interpreting its
  * missing usage as zero.
  *
@@ -36,7 +36,7 @@ export class AiBudgetRefusal extends Error {
 /** Any failure to evaluate the budget refuses. Call it before llmComplete. */
 export async function checkAiBudget(
   readSpend: () => Promise<AiSpend>,
-  input: { entry: "ai_run" | "assistant_draft" },
+  input: { entry: "ai_run" | "assistant_draft" | "report_summary" },
   env: Record<string, string | undefined> = process.env,
 ): Promise<AiBudgetDecision> {
   // P3.5d: the incident pause first, before reading spend.

@@ -125,7 +125,7 @@ describe("InstagramPublishCard", () => {
 
   it("auto-reconciles an old uncertain receipt once per load", async () => {
     fetchMock.mockImplementation(() => ok({ state: "published", settledNow: true }))
-    const old = receipt({ state: "publishing", verifiedAt: null, createdAt: new Date(Date.now() - 120_000).toISOString() })
+    const old = receipt({ state: "publishing", verifiedAt: null, createdAt: new Date(Date.now() - 180_000).toISOString() })
     mount({ panel: panel({ deliveries: [old] }) })
     await waitFor(() => expect(posts("/reconcile-instagram")).toHaveLength(1))
     expect(onChanged).toHaveBeenCalled()

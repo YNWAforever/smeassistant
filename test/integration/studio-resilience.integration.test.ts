@@ -290,7 +290,10 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Studio real-session resili
     expect(busy.status).toBe(409);
     expect(await busy.json()).toEqual({ error: "conversation_busy" });
     expect(refused.calls).toEqual([]);
-    expect((await runtime.query("SELECT seq,role,content FROM studio_messages WHERE conversation_id=$1 ORDER BY seq", [a.conversationId])).rows).toEqual([{ seq: 1, role: "user", content: "turn-A" }]);
+    expect((await runtime.query("SELECT seq,role,content,message_state FROM studio_messages WHERE conversation_id=$1 ORDER BY seq", [a.conversationId])).rows).toEqual([
+      { seq: 1, role: "user", content: "turn-A", message_state: "complete" },
+      { seq: 2, role: "assistant", content: "", message_state: "pending" },
+    ]);
     const other = await send(c, "turn-C");
     expect(other.status).toBe(200);
     expect(await other.text()).toContain("Fixture complete.");
@@ -302,7 +305,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Studio real-session resili
     expect(held.calls).toEqual(["classify", "answer"]);
     expect(independent.calls).toEqual(["classify", "answer"]);
     expect(foreignScript.calls).toEqual(["classify", "answer"]);
-    expect((await runtime.query("SELECT count(*)::int AS n FROM studio_messages WHERE conversation_id=$1", [a.conversationId])).rows[0].n).toBe(1);
+    expect((await runtime.query("SELECT count(*)::int AS n FROM studio_messages WHERE conversation_id=$1", [a.conversationId])).rows[0].n).toBe(2);
     held.release.resolve();
     await Promise.all(state.retained);
     const next = await send(a, "turn-D");
@@ -316,7 +319,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Studio real-session resili
       expect(rows.every(row => row.workspace_id === scope.workspaceId)).toBe(true);
       expect(rows.filter(row => row.role === "user").every(row => row.author_id === scope.actorId)).toBe(true);
       expect(rows.filter(row => row.role === "assistant").map(row => [row.content, row.input_tokens, row.output_tokens, row.author_id]))
-        .toEqual(expected.map(value => [value.text, value.usage.inputTokens, value.usage.outputTokens, null]));
+        .toEqual(expected.map(value => [value.text, value.usage.inputTokens + 3, value.usage.outputTokens + 2, null]));
       expect((await runtime.query("SELECT workspace_id,actor_id FROM audit_events WHERE event='assistant.run' AND entity_id=$1", [scope.conversationId])).rows).toEqual(Array.from({ length: turns }, () => ({ workspace_id: scope.workspaceId, actor_id: scope.actorId })));
     }
   });
@@ -349,12 +352,15 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Studio real-session resili
       expect(rows).toEqual([
         { role: "user", content: "turn-stop", input_tokens: null, output_tokens: null },
         // Tokens already used are kept; the partial text is not.
-        { role: "assistant", content: notice, input_tokens: 7, output_tokens: null },
+        { role: "assistant", content: notice, input_tokens: 10, output_tokens: null },
       ]);
       expect((await runtime.query("SELECT payload FROM audit_events WHERE event='assistant.run' AND entity_id=$1", [scope.conversationId])).rows)
         .toMatchObject([{ payload: { surface: "studio", intent: null, artifact: false, turn: "chat", stopped: true } }]);
       expect(await lockAvailable(probe, scope.conversationId)).toBe(true);
-      // The conversation takes the next turn normally.
+      const blocked = await send(scope, "turn-before-usage-settled");
+      expect(blocked.status).toBe(503);
+      expect(await blocked.json()).toMatchObject({ error: "ai_unavailable" });
+      await runtime.query("UPDATE studio_messages SET created_at=now()-interval '25 hours' WHERE conversation_id=$1", [scope.conversationId]);
       script("turn-after-stop");
       const next = await send(scope, "turn-after-stop");
       expect(next.status).toBe(200);
@@ -434,7 +440,7 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Studio real-session resili
       expect((await runtime.query(runSql, [runId])).rows[0]).toEqual(before);
       expect((await runtime.query("SELECT count(*)::int AS n FROM output_versions WHERE action_id=$1", [actionId])).rows[0].n).toBe(0);
       expect((await runtime.query("SELECT count(*)::int AS n FROM audit_events WHERE entity_id=$1 AND event='run.usage_observed'", [runId])).rows[0].n).toBe(0);
-      expect((await runtime.query("SELECT role FROM studio_messages WHERE conversation_id=$1", [scope.conversationId])).rows).toEqual([{ role: "user" }]);
+      expect((await runtime.query("SELECT role,message_state FROM studio_messages WHERE conversation_id=$1 ORDER BY seq", [scope.conversationId])).rows).toEqual([{ role: "user", message_state: "complete" }, { role: "assistant", message_state: "pending" }]);
       // This stranded run is still running+pending: the in-flight action fence applies.
       // The global unknown-usage guard covers unknown/partial and terminal pending runs.
       const runs = actionRunRepository(run => withTransaction(run, runtime));

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const authorizeWorkspaceRequest = vi.fn();
 const workspaces = vi.fn(),
@@ -34,29 +34,24 @@ function get(workspaceId = WORKSPACE_ID) {
   );
 }
 
-function tables(input: {
-  tier: string;
-  usage: Record<string, unknown> | null;
-}) {
-  workspaces.mockResolvedValue([
-    { tier: input.tier, timezone: "Asia/Hong_Kong" },
-  ]);
-  usage.mockImplementation(
-    async (_workspace: string, period: string, allowance: number | null) =>
-      input.usage ?? { period, approved_deliveries: 0, allowance },
-  );
-  return { insert: usage };
+function tables(tier: "lite" | "paid", approvedDeliveries: number, allowance: number | null) {
+  workspaces.mockResolvedValue([{ tier, timezone: "Asia/Hong_Kong" }]);
+  usage.mockResolvedValue({ period: "2026-09", approved_deliveries: approvedDeliveries, allowance });
 }
 
-afterEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-08-31T20:00:00Z"));
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.resetAllMocks();
+});
 
 describe("GET /api/workspaces/[workspaceId]/usage", () => {
   it("returns the current period row for any member", async () => {
     authorizeWorkspaceRequest.mockResolvedValue(VIEWER);
-    const { insert } = tables({
-      tier: "paid",
-      usage: { period: "2026-09", approved_deliveries: 2, allowance: null },
-    });
+    tables("paid", 2, null);
     const res = await get();
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
@@ -65,16 +60,17 @@ describe("GET /api/workspaces/[workspaceId]/usage", () => {
       allowance: null,
       tier: "paid",
     });
-    expect(insert).toHaveBeenCalledWith(WORKSPACE_ID, expect.any(String), null);
+    expect(usage).toHaveBeenCalledExactlyOnceWith(WORKSPACE_ID, "2026-09");
   });
 
-  it("creates the row lazily with the tier's allowance when missing", async () => {
+  it("returns the repository's initialized lite allowance", async () => {
     authorizeWorkspaceRequest.mockResolvedValue(VIEWER);
-    const { insert } = tables({ tier: "lite", usage: null });
+    tables("lite", 0, 3);
     const res = await get();
     expect(res.status).toBe(200);
-    expect(insert).toHaveBeenCalledWith(WORKSPACE_ID, expect.any(String), 3);
-    expect(await res.json()).toMatchObject({
+    expect(usage).toHaveBeenCalledExactlyOnceWith(WORKSPACE_ID, "2026-09");
+    expect(await res.json()).toEqual({
+      period: "2026-09",
       approved_deliveries: 0,
       allowance: 3,
       tier: "lite",

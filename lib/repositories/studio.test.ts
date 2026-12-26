@@ -334,6 +334,7 @@ describe("studioRepository.renameConversation / archiveConversation", () => {
 describe("studioRepository.listMessages", () => {
   it("proves scope through the conversation join and returns the window oldest-first", async () => {
     const db = executor((sql, values) => {
+      if (sql.includes("message_state='pending'")) return { rows: [] };
       expect(sql).toContain("JOIN studio_conversations c ON c.id=m.conversation_id AND c.workspace_id=m.workspace_id");
       expect(sql).toContain("c.created_by=$3 OR EXISTS(");
       expect(sql).toContain("m.workspace_id=$1 AND m.conversation_id=$2");
@@ -356,7 +357,8 @@ describe("studioRepository.listMessages", () => {
   });
 
   it("passes beforeSeq exclusively and clamps the limit", async () => {
-    const db = executor((_sql, values) => {
+    const db = executor((sql, values) => {
+      if (sql.includes("message_state='pending'")) return { rows: [] };
       expect(values).toEqual([WORKSPACE, CONVERSATION, ACTOR, 10, 201]);
       return { rows: [] };
     });
@@ -743,7 +745,12 @@ describe("studioRepository.importConversation (convergence bridge)", () => {
     transactionQuery
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ present: true }] })
-      .mockResolvedValueOnce({ rows: [conversationRow({ id: derived, location_id: LOCATION, title: "Local idea" })] });
+      .mockResolvedValueOnce({ rows: [conversationRow({ id: derived, location_id: LOCATION, title: "Local idea" })] })
+      .mockResolvedValueOnce({ rows: [{ ...conversationRow({ id: derived, location_id: LOCATION, title: "Local idea" }), imported_note_count: 2 }] })
+      .mockResolvedValueOnce({ rows: [
+        { seq: 1, role: "user", content: "First note", parts: [{ kind: "text", text: "First note" }] },
+        { seq: 2, role: "user", content: "Second note", parts: [{ kind: "text", text: "Second note" }] },
+      ] });
 
     const retried = await studioRepository().importConversation({
       workspaceId: WORKSPACE,
@@ -755,7 +762,7 @@ describe("studioRepository.importConversation (convergence bridge)", () => {
     });
 
     expect(retried).toEqual({ conversation: expect.objectContaining({ id: derived }), messageCount: 0, deduplicated: true });
-    expect(transactionQuery).toHaveBeenCalledTimes(3);
+    expect(transactionQuery).toHaveBeenCalledTimes(5);
     expect(transactionQuery.mock.calls.some(([sql]) => String(sql).includes("INSERT INTO studio_messages"))).toBe(false);
     expect(transactionQuery.mock.calls.some(([sql]) => String(sql).includes("UPDATE studio_conversations"))).toBe(false);
   });

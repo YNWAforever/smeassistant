@@ -4,9 +4,9 @@ const calls: string[] = [];
 vi.mock("./llm", () => ({
   // llmComplete returns { text, usage } so callers can account for spend; a bare
   // string here would let the real shape drift away from the stub unnoticed.
-  llmComplete: async (prompt: string) => {
+  llmCompleteDetailed: async (prompt: string) => {
     calls.push(prompt);
-    return { text: "ok", usage: { inputTokens: 120, outputTokens: 40 } };
+    return { ok: true, result: { text: "ok", usage: { inputTokens: 120, outputTokens: 40 } } };
   },
 }));
 

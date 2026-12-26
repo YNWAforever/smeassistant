@@ -156,9 +156,19 @@ describe("durable checkout", () => {
     expect((await request()).status).toBe(200); expect(state.customer).not.toHaveBeenCalled();
     expect(state.search.mock.calls[0][0].query).toBe(`metadata['workspace_id']:'${id}'`);
   });
-  it.each(["active", "incomplete", "past_due", "paused", "unpaid"])("blocks another payable checkout for a current %s subscription", async (status) => {
+  it.each(["active", "trialing"])("returns subscription_exists for a current %s subscription", async (status) => {
     state.subscriptions.mockResolvedValue({ data: [{ id: "sub_1", customer: "cus_fixture", status, metadata: { workspace_id: id } }], has_more: false });
-    expect((await request()).status).toBe(409); expect(state.create).not.toHaveBeenCalled();
+    const response = await request();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "subscription_exists" });
+    expect(state.create).not.toHaveBeenCalled();
+  });
+  it.each(["incomplete", "past_due", "paused", "unpaid"])("returns subscription_action_required for a current %s subscription", async (status) => {
+    state.subscriptions.mockResolvedValue({ data: [{ id: "sub_1", customer: "cus_fixture", status, metadata: { workspace_id: id } }], has_more: false });
+    const response = await request();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "subscription_action_required" });
+    expect(state.create).not.toHaveBeenCalled();
   });
   it("does not create after legacy checkout completes between subscription and checkout inventory reads", async () => {
     state.workspace.stripe_customer_id = "cus_fixture";
@@ -197,6 +207,13 @@ describe("durable checkout", () => {
   it("does not contact Stripe when ownership is denied", async () => {
     state.load.mockResolvedValue({ access: { ok: false, code: "forbidden", status: 403 }, workspace: null });
     expect((await request()).status).toBe(403); expect(state.customer).not.toHaveBeenCalled();
+  });
+  it("reports a billing storage outage as 503, not an authorization denial", async () => {
+    state.load.mockResolvedValue({ access: { ok: true }, workspace: null, unavailable: true });
+    const response = await request();
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "unavailable" });
+    expect(state.customer).not.toHaveBeenCalled();
   });
   it("closes new checkout when the contract is unapproved", async () => {
     vi.stubEnv("COMMERCIAL_CONTRACT_APPROVED", "");

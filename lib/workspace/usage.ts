@@ -1,8 +1,5 @@
 import type { workspaceReadRepository } from "@/lib/repositories/workspace-read";
-import {
-  deliveryAllowanceForTier,
-  type WorkspaceTier,
-} from "@/lib/workspace/entitlement";
+import type { WorkspaceTier } from "@/lib/workspace/entitlement";
 import { currentPeriod } from "@/lib/workspace/queries";
 
 /**
@@ -42,11 +39,7 @@ export async function getUsage(
   now: Date = new Date(),
 ): Promise<Usage> {
   const period = currentPeriod(timezone, now);
-  const row = await db.usage(
-    workspaceId,
-    period,
-    deliveryAllowanceForTier(tier),
-  );
+  const row = await db.usage(workspaceId, period);
   return {
     period: row.period,
     approvedDeliveries: row.approved_deliveries ?? 0,

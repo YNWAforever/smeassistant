@@ -36,6 +36,16 @@ export function createScanExecutionStore(
   } = {},
 ): ScanExecutionStore {
   const pool = () => options.pool ?? getPool();
+  const claimedAttempts = new Map<string, number>();
+  const attemptFence = async (jobId: string): Promise<number | null> => {
+    const remembered = claimedAttempts.get(jobId);
+    if (remembered) return remembered;
+    // Direct store callers in tests persist without claiming. A claimed stale
+    // attempt keeps its remembered counter and cannot adopt a newer one.
+    const current = await pool().query<{ attempt_count: number }>("SELECT attempt_count FROM audit_jobs WHERE id=$1", [jobId]);
+    const attempt = current.rows[0]?.attempt_count;
+    return Number.isInteger(attempt) ? attempt : null;
+  };
   // The store never calls analytics.insert: scan_completed is written inside
   // persist()/fail(). insert exists only because AnalyticsDependencies
   // requires it and forwardEventToPostHog takes that type. It throws so a
@@ -72,7 +82,11 @@ export function createScanExecutionStore(
         options.onBudgetRefused?.("scan_paused");
         return null;
       }
-      return outcome.kind === "claimed" ? asClaimedJob(outcome.row) : null;
+      if (outcome.kind !== "claimed") return null;
+      const attempt = Number(outcome.row.attempt_count);
+      if (!Number.isInteger(attempt) || attempt < 1) throw new Error("claim_failed");
+      claimedAttempts.set(jobId, attempt);
+      return asClaimedJob(outcome.row);
     },
     async setStage(jobId, stage) {
       const status =
@@ -80,10 +94,13 @@ export function createScanExecutionStore(
           ? "collecting"
           : stage;
       try {
-        await pool().query(
-          "UPDATE audit_jobs SET processing_stage=$2,status=$3 WHERE id=$1",
-          [jobId, stage, status],
+        const attempt = await attemptFence(jobId);
+        if (attempt === null) throw new Error("stage_persistence_failed");
+        const updated = await pool().query(
+          "UPDATE audit_jobs SET processing_stage=$2,status=$3 WHERE id=$1 AND attempt_count=$4 AND status IN ('collecting','scoring','persisting')",
+          [jobId, stage, status, attempt],
         );
+        if (!updated.rowCount) throw new Error("stage_persistence_failed");
       } catch {
         throw new Error("stage_persistence_failed");
       }
@@ -123,7 +140,7 @@ export function createScanExecutionStore(
         );
         try {
           const updated = await client.query(
-            `UPDATE audit_jobs SET status=$2,processing_stage=$2,overall_score=$3,module_scores=$4::jsonb,module_results=$5::jsonb,score_coverage=$6,scoring_version=$7,raw_data=$8::jsonb,completed_at=now() WHERE id=$1 RETURNING id`,
+            `UPDATE audit_jobs SET status=$2,processing_stage=$2,overall_score=$3,module_scores=$4::jsonb,module_results=$5::jsonb,score_coverage=$6,scoring_version=$7,raw_data=$8::jsonb,completed_at=now() WHERE id=$1 AND attempt_count=$9 AND status IN ('collecting','scoring','persisting','done','partial','failed') RETURNING id`,
             [
               result.jobId,
               result.status,
@@ -133,6 +150,7 @@ export function createScanExecutionStore(
               result.coverage,
               result.scoringVersion,
               JSON.stringify(result.rawData ?? null),
+              await attemptFence(result.jobId),
             ],
           );
           if (!updated.rowCount) throw new Error("missing_job");
@@ -155,8 +173,8 @@ export function createScanExecutionStore(
         return await withTransaction(async (client) => {
           const result = await client.query(
             `UPDATE audit_jobs SET status='failed',processing_stage='failed',failure_category=$2,failure_correlation_id=$3,completed_at=now()
-             WHERE id=$1 AND status IN ('collecting','scoring','persisting') RETURNING id`,
-            [failure.jobId, failure.category, failure.correlationId],
+             WHERE id=$1 AND attempt_count=$4 AND status IN ('collecting','scoring','persisting') RETURNING id`,
+            [failure.jobId, failure.category, failure.correlationId, await attemptFence(failure.jobId)],
           );
           // Only a job this call actually moved to failed gets the event; one
           // that was already terminal gets nothing.

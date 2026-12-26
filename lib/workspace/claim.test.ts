@@ -93,6 +93,9 @@ interface FakeLocation {
   id: string;
   place_id: string | null;
   is_primary: boolean;
+  district?: string | null;
+  ig_handle?: string | null;
+  website_url?: string | null;
 }
 
 /**
@@ -283,7 +286,7 @@ describe("completeWorkspaceClaim", () => {
     const usage = calls.find((call) => call.table === "workspace_usage")!;
     expect(usage.op).toBe("upsert");
     // 18:30 UTC on the 3rd is already the 4th in Hong Kong, still 2026-09.
-    expect(usage.payload).toEqual({ workspace_id: "ws-1", period: "2026-09", allowance: 3 });
+    expect(usage.payload).toEqual({ workspace_id: "ws-1", period: "2026-09" });
     expect(usage.options).toEqual({ onConflict: "workspace_id,period", ignoreDuplicates: true });
 
     expect(buildSnapshot).toHaveBeenCalledWith("job-1", "ws-1", "loc-1");
@@ -322,6 +325,23 @@ describe("completeWorkspaceClaim", () => {
 
     expect(second.calls.filter((call) => call.table === "audit_events" && call.op === "insert")).toEqual([]);
     expect(state.events).toBe(1);
+  });
+
+  it("does not restore scan handle or website over a later owner edit", async () => {
+    const state = {
+      location: { id: "loc-1", place_id: "ChIJ_kmh", is_primary: true, district: "Edited", ig_handle: "owner.edited", website_url: "https://owner.example" } as FakeLocation,
+      workspaceSlug: "kam-man-house",
+      events: 1,
+      jobLocationId: "loc-1",
+    };
+    const { db, calls } = fakeDb(happyResponder(state));
+    await completeWorkspaceClaim(db, INPUT);
+    const locationUpdate = calls.find((call) => call.table === "locations" && call.op === "update")!;
+    expect(locationUpdate.payload).toEqual(expect.objectContaining({
+      ig_handle: "owner.edited",
+      website_url: "https://owner.example",
+      district: "Edited",
+    }));
   });
 
   /**
@@ -465,7 +485,7 @@ describe("completeWorkspaceClaim", () => {
 
     const usage = calls.find((call) => call.table === "workspace_usage")!;
     // 20:00 UTC on 31 Aug is 04:00 on 1 Sep in Taipei.
-    expect(usage.payload).toEqual({ workspace_id: "ws-1", period: "2026-09", allowance: null });
+    expect(usage.payload).toEqual({ workspace_id: "ws-1", period: "2026-09" });
     const workspaceUpdate = calls.find((call) => call.table === "workspaces" && call.op === "update")!;
     expect(workspaceUpdate.payload).toEqual(expect.objectContaining({ timezone: "Asia/Taipei" }));
   });

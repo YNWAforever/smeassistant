@@ -76,7 +76,10 @@ beforeEach(() => {
     ...row, overall_score: null, coverage: null, observed_at: null,
     ...state.snapshots[String(row.id)], urgent_actions: state.urgent, waiting_actions: 3,
   })));
-  repository.usage.mockImplementation(async (_id, period, allowance) => state.usage ?? { period, approved_deliveries: 0, allowance });
+  repository.usage.mockImplementation(async (_id, period) => state.usage ?? {
+    period, approved_deliveries: 0,
+    allowance: state.workspaces[0]?.tier === "paid" ? null : 3,
+  });
   repository.unreadNotifications.mockImplementation(async () => state.unread);
   repository.urgentActions.mockImplementation(async () => state.urgent);
   repository.latestSnapshot.mockImplementation(async (_workspaceId, locationId) => state.snapshots[locationId] ?? null);
@@ -142,7 +145,7 @@ describe("loadWorkspaceContext", () => {
     state.workspaces = [workspaceRow];
     const context = await loadWorkspaceContext(membership);
 
-    expect(repository.usage).toHaveBeenCalledWith("ws-1", expect.stringMatching(/^\d{4}-\d{2}$/), 3);
+    expect(repository.usage).toHaveBeenCalledWith("ws-1", expect.stringMatching(/^\d{4}-\d{2}$/));
     expect(context.usage).toMatchObject({ approvedDeliveries: 0, allowance: 3 });
   });
 
@@ -151,7 +154,7 @@ describe("loadWorkspaceContext", () => {
     const context = await loadWorkspaceContext(membership);
     expect(context.workspace.tier).toBe("paid");
     expect(context.workspace.market).toBe("tw");
-    expect(repository.usage).toHaveBeenCalledWith("ws-1", expect.any(String), null);
+    expect(repository.usage).toHaveBeenCalledWith("ws-1", expect.any(String));
     expect(context.usage.allowance).toBeNull();
   });
 

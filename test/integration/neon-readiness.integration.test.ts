@@ -112,6 +112,14 @@ it("refuses a different expected target before transport", async () =>
   expect(
     (await readiness({ ...env, NEON_READINESS_DATABASE: "other" })).category,
   ).toBe("target"));
+it("rejects a runtime role that can delete report summary accounting", async () => {
+  await db.query("GRANT DELETE ON public.report_summary_runs TO readiness_login");
+  try {
+    expect(await readiness(env)).toMatchObject({ status: "not_ready", category: "privileges" });
+  } finally {
+    await db.query("REVOKE DELETE ON public.report_summary_runs FROM readiness_login");
+  }
+});
 it('T21 rejects mutation privileges on immutable brand history',async()=>{
   expect((await readiness(env)).status).toBe('ready');
   await db.query('GRANT UPDATE,DELETE,TRUNCATE ON brand_revisions TO sme_app_runtime');

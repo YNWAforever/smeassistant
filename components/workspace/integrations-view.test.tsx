@@ -107,10 +107,13 @@ describe("IntegrationsView Google disconnect", () => {
     expect(render("active").textContent).toContain("Disconnect");
   });
 
-  it("offers nothing to disconnect when no connection is active", () => {
+  it("offers token cleanup for expired, errored and legacy revoked connections but not a missing one", () => {
     // There is no granted scope left to withdraw in any of these states, and
     // the route would answer disconnected:false anyway.
-    for (const status of ["not_connected", "expired", "revoked", "error"] as const) {
+    for (const status of ["expired", "revoked", "error"] as const) {
+      expect(render(status).textContent).toContain("Disconnect");
+    }
+    for (const status of ["not_connected"] as const) {
       expect(render(status).textContent).not.toContain("Disconnect");
     }
   });

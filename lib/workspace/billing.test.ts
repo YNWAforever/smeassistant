@@ -6,8 +6,6 @@ type Row = Record<string, unknown>;
 const state = vi.hoisted(() => ({
   tierEvents: [] as Row[],
   workspace: { stripe_customer_id: null as string | null },
-  usage: null as Row | null,
-  inserts: [] as Row[],
 }));
 
 vi.mock("server-only", () => ({}));
@@ -19,13 +17,6 @@ function makeDb() {
   return {
     tierEvents: async () => state.tierEvents,
     workspace: async () => state.workspace,
-    usage: async (_id: string, period: string, allowance: number | null) => {
-      if (!state.usage) {
-        state.inserts.push({ workspace_id: _id, period, allowance });
-        state.usage = { period, approved_deliveries: 0, allowance };
-      }
-      return state.usage;
-    },
   };
 }
 
@@ -76,8 +67,6 @@ beforeEach(() => {
     },
   ];
   state.workspace = { stripe_customer_id: null };
-  state.usage = null;
-  state.inserts = [];
 });
 
 describe("getBilling", () => {
@@ -133,37 +122,40 @@ describe("listTierEvents", () => {
 });
 
 describe("readUsage", () => {
-  it("returns the existing row without inserting", async () => {
-    state.usage = {
+  it("maps current usage from the repository", async () => {
+    const usage = vi.fn(async () => ({
       period: "2026-09",
       approved_deliveries: 2,
       allowance: null,
-    };
-    const usage = await readUsage(makeDb() as never, {
+    }));
+    const result = await readUsage({ usage }, {
       workspaceId: "ws-1",
       tier: "paid",
       timezone: "Asia/Hong_Kong",
       now: new Date("2026-09-15T00:00:00Z"),
     });
-    expect(usage).toEqual({
+    expect(result).toEqual({
       period: "2026-09",
       approvedDeliveries: 2,
       allowance: null,
     });
-    expect(state.inserts).toEqual([]);
+    expect(usage).toHaveBeenCalledExactlyOnceWith("ws-1", "2026-09");
   });
 
-  it("creates the period row lazily with the tier allowance (lite → 3)", async () => {
-    const usage = await readUsage(makeDb() as never, {
+  it("uses the repository's allowance even when the caller has an older tier", async () => {
+    const usage = vi.fn(async () => ({
+      period: "2026-09",
+      approved_deliveries: 0,
+      allowance: 3,
+    }));
+    const result = await readUsage({ usage }, {
       workspaceId: "ws-1",
-      tier: "lite",
+      tier: "paid",
       timezone: "Asia/Hong_Kong",
       now: new Date("2026-09-15T00:00:00Z"),
     });
-    expect(state.inserts).toEqual([
-      { workspace_id: "ws-1", period: "2026-09", allowance: 3 },
-    ]);
-    expect(usage).toEqual({
+    expect(usage).toHaveBeenCalledExactlyOnceWith("ws-1", "2026-09");
+    expect(result).toEqual({
       period: "2026-09",
       approvedDeliveries: 0,
       allowance: 3,

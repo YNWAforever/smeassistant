@@ -1,5 +1,10 @@
 # Hosted acceptance checklist for main `080ddf6`
 
+> For the verified-owner export pilot on the prelaunch remediation candidate,
+> use [VERIFIED-OWNER-EXPORT-PILOT-CHECKLIST.md](VERIFIED-OWNER-EXPORT-PILOT-CHECKLIST.md).
+> This historical checklist remains for the `080ddf6` record and is not its
+> authorization.
+
 An owner runbook for the hosted rows of [`RELEASE-EVIDENCE-080ddf6.md`](RELEASE-EVIDENCE-080ddf6.md) §5. Each section is one scenario on **`https://smeassistant.vercel.app`**, deployment `dpl_E2HNGePLBHpdDVNzejLTZVrBepqN` (commit `080ddf6`) (§22 excepted: a non-production deployment of a later candidate).
 
 > **Current candidate (2026-10-05):** `main` at `029d86a`, production deployment `dpl_51eqbSJz9sdiy8vD2ACxbj89ucWQ`; evidence in [`RELEASE-EVIDENCE-029d86a.md`](RELEASE-EVIDENCE-029d86a.md). The sections below apply unchanged to it. Run them against the current production deployment and record its ID. Two exceptions:

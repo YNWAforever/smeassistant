@@ -74,17 +74,17 @@ afterEach(() => {
 describe("reconcileInstagramDelivery", () => {
   it("settles published with the receipt when exactly one recent media matches the caption", async () => {
     const repo = repository();
-    const listMedia = vi.fn(async () => [media()]);
+    const listMediaPage = vi.fn(async () => ({ items: [media()], nextCursor: null }));
 
     await expect(
       reconcileInstagramDelivery(delivery(), ACTOR, {
         repository: repo as never,
         withToken,
-        listMedia: listMedia as never,
+        listMediaPage: listMediaPage as never,
         now: () => NOW,
       }),
     ).resolves.toEqual({ state: "published", counted: true, settledNow: true });
-    expect(listMedia).toHaveBeenCalledWith(TOKEN, ACCOUNT.id, { limit: 20 });
+    expect(listMediaPage).toHaveBeenCalledWith(TOKEN, ACCOUNT.id, { limit: 50 });
     expect(repo.finish).toHaveBeenCalledWith({
       deliveryId: DELIVERY,
       actorId: ACTOR,
@@ -102,7 +102,7 @@ describe("reconcileInstagramDelivery", () => {
       reconcileInstagramDelivery(delivery(), ACTOR, {
         repository: repo as never,
         withToken,
-        listMedia: (async () => [media({ caption: "a different post" })]) as never,
+        listMediaPage: (async () => ({ items: [media({ caption: "a different post" })], nextCursor: null })) as never,
         now: () => NOW,
       }),
     ).resolves.toEqual({ state: "failed", counted: false, reason: "not_applied", settledNow: true });
@@ -117,10 +117,10 @@ describe("reconcileInstagramDelivery", () => {
       reconcileInstagramDelivery(delivery(), ACTOR, {
         repository: repo as never,
         withToken,
-        listMedia: (async () => [
+        listMediaPage: (async () => ({ items: [
           media({ id: "old", timestamp: "2026-11-18T00:30:00+0000" }),
           media({ id: "no-time", timestamp: null }),
-        ]) as never,
+        ], nextCursor: null })) as never,
         now: () => NOW,
       }),
     ).resolves.toMatchObject({ state: "failed", reason: "not_applied" });
@@ -133,7 +133,7 @@ describe("reconcileInstagramDelivery", () => {
       reconcileInstagramDelivery(delivery(), ACTOR, {
         repository: repo as never,
         withToken,
-        listMedia: (async () => [media({ id: "a" }), media({ id: "b" })]) as never,
+        listMediaPage: (async () => ({ items: [media({ id: "a" }), media({ id: "b" })], nextCursor: null })) as never,
         now: () => NOW,
       }),
     ).resolves.toEqual({ state: "publishing", counted: false, reason: "ambiguous", settledNow: false });
@@ -148,7 +148,7 @@ describe("reconcileInstagramDelivery", () => {
       reconcileInstagramDelivery(delivery({ payload: { version_no: 1 } }), ACTOR, {
         repository: repo as never,
         withToken,
-        listMedia: (async () => [media()]) as never,
+        listMediaPage: (async () => ({ items: [media()], nextCursor: null })) as never,
         now: () => NOW,
       }),
     ).resolves.toMatchObject({ state: "failed", reason: "not_applied" });
@@ -161,12 +161,94 @@ describe("reconcileInstagramDelivery", () => {
       reconcileInstagramDelivery(delivery(), ACTOR, {
         repository: repo as never,
         withToken,
-        listMedia: (async () => {
+        listMediaPage: (async () => {
           throw new Error("graph down");
         }) as never,
         now: () => NOW,
       }),
     ).rejects.toThrow("graph down");
+    expect(repo.finish).not.toHaveBeenCalled();
+  });
+  it("finds a unique post on a later page instead of settling not_applied from the first page", async () => {
+    const repo = repository();
+    const listMediaPage = vi.fn()
+      .mockResolvedValueOnce({ items: [media({ id: "newer", caption: "Other post" })], nextCursor: "page-2" })
+      .mockResolvedValueOnce({ items: [media({ id: "ours" })], nextCursor: null });
+    await expect(
+      reconcileInstagramDelivery(delivery(), ACTOR, { repository: repo as never, withToken, listMediaPage: listMediaPage as never, now: () => NOW }),
+    ).resolves.toEqual({ state: "published", counted: true, settledNow: true });
+    expect(listMediaPage.mock.calls).toEqual([
+      [TOKEN, ACCOUNT.id, { limit: 50 }],
+      [TOKEN, ACCOUNT.id, { limit: 50, after: "page-2" }],
+    ]);
+    expect(repo.finish).toHaveBeenCalledWith(expect.objectContaining({ outcome: "published", receipt: expect.objectContaining({ media_id: "ours" }) }));
+  });
+  it("stays publishing when the bounded scan cannot prove complete absence", async () => {
+    const repo = repository();
+    const listMediaPage = vi.fn(async (_token: string, _account: string, options: { after?: string }) => ({
+      items: [media({ caption: "Other post", id: options.after ?? "first" })], nextCursor: `cursor-${options.after ?? "start"}`,
+    }));
+    await expect(
+      reconcileInstagramDelivery(delivery(), ACTOR, { repository: repo as never, withToken, listMediaPage: listMediaPage as never, now: () => NOW }),
+    ).resolves.toEqual({ state: "publishing", counted: false, settledNow: false });
+    expect(listMediaPage).toHaveBeenCalledTimes(5);
+    expect(repo.finish).not.toHaveBeenCalled();
+  });
+  it("settles absence when descending pages pass the window even if older pages remain", async () => {
+    const repo = repository();
+    repo.finish.mockResolvedValue({ kind: "finished", state: "failed", counted: false });
+    const listMediaPage = vi.fn()
+      .mockResolvedValueOnce({ items: [media({ id: "recent", caption: "Other post" })], nextCursor: "page-2" })
+      .mockResolvedValue({
+        items: [media({ id: "old", timestamp: "2026-11-18T00:51:00Z" })],
+        nextCursor: "older-history",
+      });
+    await expect(
+      reconcileInstagramDelivery(delivery(), ACTOR, { repository: repo as never, withToken, listMediaPage, now: () => NOW }),
+    ).resolves.toEqual({ state: "failed", counted: false, reason: "not_applied", settledNow: true });
+    expect(listMediaPage).toHaveBeenCalledTimes(2);
+  });
+  it("does not stop at an out-of-order timestamp inside a page", async () => {
+    const repo = repository();
+    const listMediaPage = vi.fn()
+      .mockResolvedValueOnce({
+        items: [media({ id: "old", timestamp: "2026-11-18T00:51:00Z" }), media({ id: "recent", caption: "Other post" })],
+        nextCursor: "page-2",
+      })
+      .mockResolvedValueOnce({ items: [media({ id: "ours" })], nextCursor: null });
+    await expect(
+      reconcileInstagramDelivery(delivery(), ACTOR, { repository: repo as never, withToken, listMediaPage, now: () => NOW }),
+    ).resolves.toEqual({ state: "published", counted: true, settledNow: true });
+    expect(listMediaPage).toHaveBeenCalledTimes(2);
+  });
+  it("does not settle a unique match while more pages could contain another match", async () => {
+    const repo = repository();
+    const listMediaPage = vi.fn(async (_token: string, _account: string, options: { after?: string } = {}) => ({
+      items: [media({ id: options.after ?? "first", caption: options.after ? "Other post" : CAPTION })],
+      nextCursor: `cursor-${options.after ?? "start"}`,
+    }));
+    await expect(
+      reconcileInstagramDelivery(delivery(), ACTOR, { repository: repo as never, withToken, listMediaPage, now: () => NOW }),
+    ).resolves.toEqual({ state: "publishing", counted: false, settledNow: false });
+    expect(repo.finish).not.toHaveBeenCalled();
+  });
+  it("rejects a repeating cursor and leaves the delivery uncertain", async () => {
+    const repo = repository();
+    const listMediaPage = vi.fn(async () => ({ items: [media({ caption: "Other post" })], nextCursor: "same" }));
+    await expect(
+      reconcileInstagramDelivery(delivery(), ACTOR, { repository: repo as never, withToken, listMediaPage: listMediaPage as never, now: () => NOW }),
+    ).rejects.toMatchObject({ code: "provider_unavailable" });
+    expect(repo.finish).not.toHaveBeenCalled();
+  });
+  it("does not read or settle the replacement account after a reconnect", async () => {
+    const repo = repository();
+    const replacement = (async (_workspaceId: string, fn: (token: string, account: typeof ACCOUNT) => Promise<unknown>) =>
+      fn(TOKEN, { id: "17841499999999999", username: "replacement" })) as unknown as typeof withInstagramAccessToken;
+    const listMediaPage = vi.fn();
+    await expect(
+      reconcileInstagramDelivery(delivery(), ACTOR, { repository: repo as never, withToken: replacement, listMediaPage: listMediaPage as never, now: () => NOW }),
+    ).resolves.toEqual({ state: "publishing", counted: false, reason: "connection_missing", settledNow: false });
+    expect(listMediaPage).not.toHaveBeenCalled();
     expect(repo.finish).not.toHaveBeenCalled();
   });
 });

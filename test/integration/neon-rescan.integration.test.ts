@@ -77,6 +77,26 @@ describe.runIf(process.env.NEON_INTEGRATION==='1')('Neon rescan and owner profil
    }), { params: Promise.resolve({ workspaceId }) });
  }
 
+ it('retires a queued rescan granted under an old policy before admitting its replacement', async () => {
+   const { ws, loc } = await setup();
+   const first = await post(ws, loc);
+   expect(first.status).toBe(201);
+   const { jobId } = await first.json() as { jobId: string };
+   await runtime.query(
+     `INSERT INTO consent_records(job_id,consent_type,granted,policy_version,locale,recorded_at)
+      VALUES($1,'public_evidence',true,'2020-01-01','en',now()+interval '1 minute')`,
+     [jobId],
+   );
+   const fresh = await post(ws, loc);
+   expect(fresh.status).toBe(201);
+   const replacement = await fresh.json() as { jobId: string };
+   expect(replacement.jobId).not.toBe(jobId);
+   expect((await runtime.query(
+     'SELECT status,failure_category FROM audit_jobs WHERE id=$1', [jobId],
+   )).rows[0]).toEqual({ status: 'failed', failure_category: 'consent_policy_stale' });
+   expect(await rescanRepository(runtime).inFlightJob(ws, loc)).toBe(replacement.jobId);
+ });
+
  it('QA28 keeps corrected, cleared and never-supplied inputs local and historical snapshots immutable', async () => {
    const { ws, loc, actor, job } = await setup();
    const profiles = workspaceProfileRepository(runtime);

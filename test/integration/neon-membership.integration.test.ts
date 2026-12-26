@@ -255,6 +255,20 @@ describe.runIf(process.env.NEON_INTEGRATION === "1")("Neon membership boundaries
   expect(await state(other)).toEqual({action_state:"recommended",done:false});
   expect(await state(dismissed)).toEqual({action_state:"dismissed",done:false});
  });
+  it("disconnect and reconnect destroy tokens retained on expired Google rows", async () => {
+    const ws = await workspace();
+    await runtime.query(
+      "INSERT INTO oauth_connections(workspace_id,provider,access_token_encrypted,refresh_token_encrypted,status,expires_at) VALUES($1,'google_gbp','legacy-access','legacy-refresh','expired',now()-interval '1 day')",
+      [ws],
+    );
+    await claims.replaceGoogleConnection({ workspaceId: ws, accessTokenEncrypted: "new-access", refreshTokenEncrypted: "new-refresh", scopes: ["business.manage"], expiresAt: null });
+    const cleanCount = async () => (await runtime.query("SELECT count(*)::int AS n FROM oauth_connections WHERE workspace_id=$1 AND provider='google_gbp' AND status='revoked' AND access_token_encrypted='' AND refresh_token_encrypted IS NULL", [ws])).rows[0].n;
+    expect(await cleanCount()).toBe(1);
+    await runtime.query("UPDATE oauth_connections SET status='expired', expires_at=now()-interval '1 day' WHERE workspace_id=$1 AND provider='google_gbp' AND status='active'", [ws]);
+    expect(await claims.disconnectGoogleConnection(ws)).toBe(true);
+    expect(await cleanCount()).toBe(2);
+    expect(await claims.disconnectGoogleConnection(ws)).toBe(false);
+  });
 
  it("reports the active connection even when a non-active row is newer", async () => {
   // The Integrations card reads latestConnection, and the Disconnect control
