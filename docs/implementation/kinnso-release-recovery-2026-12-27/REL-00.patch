@@ -1,0 +1,1259 @@
+diff --git a/.env.example b/.env.example
+--- a/.env.example
++++ b/.env.example
+@@ -9,6 +9,7 @@
+ # Explicit nonsecret expected target for read-only readiness. Hosted target NOT CHOSEN.
+ NEON_READINESS_HOST=
+ NEON_READINESS_DATABASE=
++NEON_READINESS_BRANCH_ID=                                    # operator only, pin the independently verified Neon branch for releases
+ # Evidence providers                                           — optional; missing → module 'unavailable' (never 'failed')
+ RAPIDAPI_INSTAGRAM_KEY=
+ RAPIDAPI_INSTAGRAM_SEARCH_PATH=                                # default search_ig.php
+@@ -151,7 +152,7 @@
+ # publish and delete-reply routes answer 404 {"error":"not_enabled"} before any SQL; reconcile stays on (read-only) but finds nothing
+ # before 0014. Apply neon/migrations/0014_publish_reply.sql (rollout/apply-0014.sql) before setting it, and only after Google has
+ # approved Business Profile API access for the GCP project; with the flag on and no 0014 every publish answers "unavailable".
+-GBP_REPLY_PUBLISH_ENABLED=                                     # exactly true lets an owner or in-scope manager publish one approved review reply to Google; leave unset (separate release approval)
++GBP_REPLY_PUBLISH_ENABLED=                                     # local owned fixtures only. Leave unset on hosted targets. No production transport in this release.
+ # Demo seed: corepack pnpm seed:demo --owned-test only; creates/verifies/destroys its own disposable local PostgreSQL fixture.
+ # Ambient DB URLs are ignored; no production demo data or managed Auth seeding. SEED_DEMO_ALLOW is obsolete.
+ POSTHOG_KEY=
+diff --git a/app/api/workspaces/[workspaceId]/rescan-reminder/route.test.ts b/app/api/workspaces/[workspaceId]/rescan-reminder/route.test.ts
+new file mode 100644
+--- /dev/null
++++ b/app/api/workspaces/[workspaceId]/rescan-reminder/route.test.ts
+@@ -0,0 +1,34 @@
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { GET, PUT } from "./route";
++
++const { auth, repository } = vi.hoisted(() => ({ auth: vi.fn(), repository: vi.fn() }));
++vi.mock("@/lib/auth", () => ({ authorizeWorkspaceRequest: auth }));
++vi.mock("@/lib/repositories/rescan-reminders", () => ({ rescanReminder: repository }));
++
++const workspaceId = "11111111-1111-4111-8111-111111111111";
++const locationId = "22222222-2222-4222-8222-222222222222";
++const context = { params: Promise.resolve({ workspaceId }) };
++const url = "https://example.test/reminder?locationId=" + locationId;
++
++afterEach(() => { vi.restoreAllMocks(); vi.resetAllMocks(); });
++describe("reminder diagnostics", () => {
++  it.each([["read", "42P01", "42P01"], ["update", "42501", "42501"], ["read", "private text", "unknown"]])(
++    "keeps a %s failure private and classifies %s", async (operation, code, expected) => {
++      const log = vi.spyOn(console, "error").mockImplementation(() => {});
++      auth.mockResolvedValue({ ok: true, user: { id: "owner" } });
++      repository.mockRejectedValue(Object.assign(new Error("private text"), { code }));
++      const response = operation === "read" ? await GET(new Request(url), context)
++        : await PUT(new Request(url, { method: "PUT", body: JSON.stringify({ locationId, enabled: true, expectedRevision: 0 }) }), context);
++      expect(response.status).toBe(503);
++      expect(await response.json()).toEqual({ error: "unavailable" });
++      expect(log.mock.calls).toEqual([["[rescan-reminder] unavailable", { operation, code: expected }]]);
++    });
++  it("denies out-of-scope reads before hitting the repository", async () => {
++    const log = vi.spyOn(console, "error").mockImplementation(() => {});
++    auth.mockResolvedValue({ ok: false, code: "forbidden", status: 403 });
++    expect((await GET(new Request(url), context)).status).toBe(403);
++    expect(auth).toHaveBeenCalledWith({ id: workspaceId }, { minRole: "manager", locationId });
++    expect(repository).not.toHaveBeenCalled();
++    expect(log).not.toHaveBeenCalled();
++  });
++});
+diff --git a/app/api/workspaces/[workspaceId]/rescan-reminder/route.ts b/app/api/workspaces/[workspaceId]/rescan-reminder/route.ts
+--- a/app/api/workspaces/[workspaceId]/rescan-reminder/route.ts
++++ b/app/api/workspaces/[workspaceId]/rescan-reminder/route.ts
+@@ -22,7 +22,14 @@
+         : result.reason === "no_finished_scan" ? 404 : 409,
+     });
+     return NextResponse.json(result, { headers: { "Cache-Control": "private, no-store" } });
+-  } catch {
++  } catch (cause) {
++    // The database message and request may contain tenant data. Log fixed categories only.
++    const code = (cause as { code?: unknown } | null)?.code;
++    console.error("[rescan-reminder] unavailable", {
++      operation: change ? "update" : "read",
++      code: typeof code === "string" && ["42P01", "42703", "42501", "55P03", "57014", "40001", "40P01"].includes(code)
++        ? code : "unknown",
++    });
+     return NextResponse.json({ error: "unavailable" }, { status: 503 });
+   }
+ }
+diff --git a/docs/operations/preview-databases.md b/docs/operations/preview-databases.md
+--- a/docs/operations/preview-databases.md
++++ b/docs/operations/preview-databases.md
+@@ -1,75 +1,38 @@
+-# Preview databases (schema-only Neon branches)
++# Preview databases and migration checks
+ 
+-Preview deployments must never read or write production business rows. This repo's preview strategy is:
++Use an isolated database for each preview. Keep production customer rows and credentials out of preview deployments. The planning command only prints a proposal. The verification command reads the preview migration journal and never issues DDL.
+ 
+-- **One schema-only Neon branch per PR** (Beta), created from the `production` branch, with an expiry.
+-- Migrations are applied to that branch before the preview deploy uses it.
+-- The deploy's `DATABASE_URL` / `DATABASE_URL_UNPOOLED` point at the branch, and a verify step fails closed if they point at production.
+-- The branch is deleted when the PR closes or expires.
+-
+-This is an operator workflow. The tooling in this repo only **plans** and **verifies**; it never creates a branch or touches hosted data. No preview branch has been created by this change.
+-
+-## Plan a branch
++## Plan and identify the branch
+ 
+ ```powershell
+ pnpm preview:db plan --pr 138 --slug studio-sharing
+ ```
+ 
+-Output (JSON): branch name (`preview-pr-138-studio-sharing`), parent, `schemaOnly: true`, expiry, and the exact `neon branches create` / migration / cleanup commands.
++Review the proposed branch name, project, parent and expiry (14 days by default, 30 maximum). The create and cleanup commands are operator templates. No command imports an owner connection into the application runtime.
+ 
+-Create it with the printed command (requires an authenticated Neon CLI):
++Before **any** database operation, match each endpoint to the intended Neon project, branch ID and database using the provider control plane. Confirm the preview and production branch IDs differ. Check both pooled and direct endpoints. A different hostname may still identify a compute on the same branch. If a branch binding is missing or ambiguous, stop. A Vercel preview without a verified isolated binding must have no database access.
++
++## Establish a safe migration baseline
++
++1. Prefer an empty, isolated preview database or a previously verified fixture with synthetic records only. Inspect `to_regclass('neon_migrations.journal')` and public application objects first. If the journal exists, compare every ordinal, filename and SHA-256 with the exact committed SQL from this checkout, ordered from 0001. A branch created with `--schema-only` can contain existing tables and an empty journal because row data was omitted. Never replay the full DDL over it or invent journal entries. If that condition occurs, keep the branch untouched and provision a separate empty fixture for the migration rehearsal.
++2. For an already populated preview, stop on a missing journal, a gap, an ahead-of-code row, a mismatched checksum or evidence of partially installed objects. Investigate drift before advancing. Record a restorable snapshot and recovery point before any authorised migration. For an empty fixture, provision the runtime group as described in `neon/README.md`.
++3. Only an authorised operator can supply a direct, non-pooled, migration-only connection to `applyMigrations` in `scripts/neon/migrations.ts`. Keep it in a protected operator process, separate from the web runtime. Never write the URL to a file or export it as the application's `DATABASE_URL`. Review the exact pending suffix and object ownership before applying it. The runner locks one transaction and writes each migration and journal entry together. It sets a 5-second lock timeout and a 120-second statement timeout.
++4. If a statement or lock times out, inspect the journal and catalog before a supervised retry. If the connection drops during commit, treat the result as unknown and reconcile it first. Preserve the previous compatible app and schema. No reset, ledger rewrite or automatic retry.
++
++## Verify the preview before deployment
++
++Run the following from the trusted operator environment against the same release revision. Supply `PREVIEW_DATABASE_URL` via a secret manager using a preview metadata reader with permission to read the journal. Pass a credential-free `PRODUCTION_DATABASE_URL` reference of the form `postgresql://<production-host>/<database>`. It is parsed locally and never queried.
+ 
+ ```powershell
+-neon branches create --project-id <project-id> \
+-  --name preview-pr-138-studio-sharing \
+-  --parent production --schema-only \
+-  --expires-at <from-plan>
+-```
+-
+-Schema-only branches are a Neon Beta feature and are independent root branches: they carry structure, not rows. If the preview needs realistic row volumes for a migration test, use a normal branch from an anonymized source instead — never production data.
+-
+-## Apply migrations to the branch
+-
+-Use the owner connection for the preview branch and the repository migration runner (same process as production migrations):
+-
+-```powershell
+-neon connection-string preview-pr-138-studio-sharing --role-name neondb_owner --database-name neondb > $env:TEMP\preview-owner.txt
+-$env:DATABASE_URL = Get-Content $env:TEMP\preview-owner.txt -Raw
+-# run the repository's pending-migration runner; it refuses journal mismatches
+-```
+-
+-Then verify the preview target:
+-
+-```powershell
+-$env:PREVIEW_DATABASE_URL = "<preview branch pooled URL>"
+-$env:PRODUCTION_DATABASE_URL = "<production pooled URL>"
+ pnpm preview:db verify
+ ```
+ 
+-`verify` parses both URLs, rejects the production endpoint, rejects a different database name, opens a READ ONLY session, and prints `{ isolated: true, previewHost, previewDatabase, productionHost, journalMaxOrdinal }`. It never prints URLs or credentials.
++The CLI rejects pooled and direct aliases of the same endpoint, mismatched database names and unsupported URL options. It reports `distinctEndpoint`, `journalVerified` and `journalMaxOrdinal` only if every journal row matches the current checkout. A missing, empty, partial or divergent journal fails the check. This does not prove branch identity, runtime privileges, schema parity or tenant isolation.
+ 
+-## Wire the preview deploy
++Independently check the catalog, RLS policies, grants and restricted runtime role with the release runbook and `pnpm neon:readiness` in a protected process. Verify a synthetic owner journey and an out-of-scope location refusal. Only the restricted preview application URL belongs in the preview runtime. Keep owner access, journal readers and production references outside its environment.
+ 
+-Vercel's project has a single Preview environment shared by every preview branch, which cannot be pointed at a different Neon branch per PR by itself. Two supported shapes:
++## Local verification and cleanup
+ 
+-1. **Neon–Vercel integration preview branches** (preferred when available): let the integration create a branch per preview deployment and inject its `DATABASE_URL`; still use the schema-only/anonymized policy above and delete on close.
+-2. **Dedicated preview project**: a separate Vercel project whose Preview `DATABASE_URL` points at one staging schema-only branch refreshed from `production` on a schedule. Use this when per-PR environments are not available.
+-
+-Until one of those is wired, preview deployments must not receive a production `DATABASE_URL`; leave the Preview DB variables unset and keep DB-backed preview checks on the isolated acceptance harness instead.
+-
+-## CI
+-
+-- The existing `verify` CI job runs `db:verify` against a disposable PostgreSQL fixture. That is the migration correctness gate; it does not use Neon branches.
+-- The `preview:db verify` step is for a preview environment's runtime configuration, run wherever that environment is built. It is read-only and needs only the two URLs.
+-- Do not put `PRODUCTION_DATABASE_URL` or branch credentials in a preview build.
+-
+-## Cleanup
+-
+-- Set `--expires-at` on every branch (plan default: 14 days, max 30).
+-- Delete on PR close with the plan's `cleanupCommand`, or let the expiry remove it.
+-- Run `neon branches list --project-id <project-id>` periodically; schema-only branches are root branches and do not share history.
+-
+-## Verification
+-
+-- `lib/operations/preview-databases.test.ts` covers slug/branch planning, expiry bounds, command shape, isolation pass/fail, and the read-only journal check.
+-- `scripts/neon/preview-branch.ts` is the CLI (`pnpm preview:db`), typechecked and linted.
++- Run `pnpm exec vitest run lib/operations/preview-databases.test.ts scripts/neon/migrations.test.ts` for the offline checks.
++- Run `pnpm db:verify` with Docker and a local PostgreSQL 16 fixture image for fresh schema and replay checks. This uses its own labelled loopback fixture and ignores ambient database URLs.
++- Track expiry and ownership. Only retire a confirmed disposable branch after checking its project, branch ID and outstanding work. Keep verification receipts free of connection strings and credentials.
+diff --git a/lib/operations/preview-databases.test.ts b/lib/operations/preview-databases.test.ts
+--- a/lib/operations/preview-databases.test.ts
++++ b/lib/operations/preview-databases.test.ts
+@@ -5,6 +5,6 @@
+   buildPreviewBranchPlan,
+   normalisePreviewSlug,
+   previewBranchName,
+-  readPreviewJournalMin,
++  verifyPreviewJournal,
+ } from "./preview-databases";
+ 
+@@ -20,19 +20,19 @@
+     expect(() => previewBranchName(1, "")).toThrow();
+   });
+ 
+-  it("plans a schema-only branch with create/migrate/cleanup commands and an expiry", () => {
++  it("plans an expiring schema-only branch without an owner URL in the runtime", () => {
+     const plan = buildPreviewBranchPlan({ prNumber: 138, slug: "studio sharing", days: 7, now: new Date("2026-11-09T00:00:00.000Z") });
+     expect(plan).toMatchObject({
+       branchName: "preview-pr-138-studio-sharing",
+       parentBranch: "production",
+       schemaOnly: true,
+       expiresAt: "2026-11-16T00:00:00.000Z",
+-      envKeys: ["DATABASE_URL", "DATABASE_URL_UNPOOLED"],
++      envKeys: ["DATABASE_URL"],
+     });
+     expect(plan.createCommand).toContain("--schema-only");
+     expect(plan.createCommand).toContain("--expires-at 2026-11-16T00:00:00.000Z");
+     expect(plan.cleanupCommand).toContain("neon branches delete");
+-    expect(plan.migrateCommand).not.toContain("secret");
++    expect(plan.migrateCommand).not.toMatch(/DATABASE_URL|connection-string|neondb_owner/);
+   });
+ 
+   it("rejects unsafe windows and parents", () => {
+@@ -58,11 +58,38 @@
+     const otherDatabase = PREVIEW.replace("/neondb?", "/other?");
+     expect(() => assertPreviewIsolation(otherDatabase, PRODUCTION)).toThrow("database names must match");
+   });
++
++  it("rejects pooled, direct and DNS aliases of the same endpoint in either direction", () => {
++    const pooled = PRODUCTION.replace(".c-3.", "-pooler.c-3.").replace("neon.tech/", "NEON.TECH./");
++    expect(() => assertPreviewIsolation(pooled, PRODUCTION)).toThrow("production endpoint");
++    expect(() => assertPreviewIsolation(PRODUCTION, pooled)).toThrow("production endpoint");
++  });
++
++  it("accepts a production reference without a password and rejects target overrides", () => {
++    const reference = "postgresql://ep-reference.example.test/neondb";
++    expect(assertPreviewIsolation(PREVIEW, reference).productionHost).toBe("ep-reference.example.test");
++    expect(() => assertPreviewIsolation(PREVIEW + "&host=ep-reference.example.test", reference)).toThrow("configuration");
++    expect(() => assertPreviewIsolation(PREVIEW, reference + "?host=other.test")).toThrow("configuration");
++    expect(() => assertPreviewIsolation("postgresql://ep-preview.example.test/neondb", reference)).toThrow("configuration");
++  });
+ });
+ 
+ describe("preview journal read", () => {
+-  it("returns the max ordinal or null", async () => {
+-    expect(await readPreviewJournalMin({ query: async () => ({ rows: [{ n: 22 }] }) } as never)).toBe(22);
+-    expect(await readPreviewJournalMin({ query: async () => ({ rows: [{ n: null }] }) } as never)).toBeNull();
++  const first = { ordinal: 1, name: "0001_one.sql", checksum: "a".repeat(64) };
++  const last = { ordinal: 2, name: "0002_two.sql", checksum: "b".repeat(64) };
++  const verify = (rows: typeof first[]) => verifyPreviewJournal({
++    query: async (sql: string) => {
++      expect(sql).toBe("SELECT ordinal,name,checksum FROM neon_migrations.journal ORDER BY ordinal");
++      return { rows };
++    },
++  } as never, [first, last]);
++
++  it("requires the full matching prefix even when the highest ordinal looks right", async () => {
++    await expect(verify([first, last])).resolves.toBe(2);
++    await expect(verify([])).rejects.toThrow("migration_journal_incomplete");
++    await expect(verify([first])).rejects.toThrow("migration_journal_incomplete");
++    await expect(verify([last])).rejects.toThrow("migration_history_mismatch");
++    await expect(verify([first, { ...last, name: "0002_other.sql" }])).rejects.toThrow("migration_history_mismatch");
++    await expect(verify([first, { ...last, checksum: first.checksum }])).rejects.toThrow("migration_checksum_mismatch");
+   });
+ });
+diff --git a/lib/operations/preview-databases.ts b/lib/operations/preview-databases.ts
+--- a/lib/operations/preview-databases.ts
++++ b/lib/operations/preview-databases.ts
+@@ -1,4 +1,6 @@
+ import type { Pool } from "pg";
++import { assertJournalPrefix, type JournalEntry } from "../../scripts/neon/migrations";
++import { assertDatabaseUrl, canonicalHost, safeName } from "../../scripts/neon/target";
+ 
+ /**
+  * Preview database strategy (v1.1 P2.2).
+@@ -38,7 +40,7 @@
+   return `${PREVIEW_BRANCH_PREFIX}-${prNumber}-${normalisePreviewSlug(slug)}`;
+ }
+ 
+-/** A deterministic, copy-pasteable plan; executing the commands is an owner action. */
++/** Planning only. Owner operations require independent branch and catalog checks. */
+ export function buildPreviewBranchPlan(input: {
+   prNumber: number;
+   slug: string;
+@@ -60,8 +62,8 @@
+     schemaOnly: true,
+     expiresAt,
+     createCommand: `neon branches create --project-id <project-id> --name ${branchName} --parent ${parentBranch} --schema-only --expires-at ${expiresAt}`,
+-    migrateCommand: `DATABASE_URL="$(neon connection-string ${branchName} --role-name neondb_owner --database-name neondb)" corepack pnpm tsx <owner migration runner>`,
+-    envKeys: ["DATABASE_URL", "DATABASE_URL_UNPOOLED"],
++    migrateCommand: `Confirm the endpoints and journal for ${branchName} before any owner migration. See docs/operations/preview-databases.md.`,
++    envKeys: ["DATABASE_URL"],
+     cleanupCommand: `neon branches delete --project-id <project-id> ${branchName}`,
+   };
+ }
+@@ -74,12 +76,13 @@
+ };
+ 
+ /**
+- * Fails closed unless the preview URL is a different Neon endpoint/database
+- * from production. URLs are only parsed for host/database and are never
+- * returned or logged.
++ * Reject the same endpoint even across pooled and direct aliases. A distinct
++ * endpoint alone cannot establish a distinct parent branch. Operators must
++ * confirm the provider's branch binding separately before using either URL.
+  */
+ export function assertPreviewIsolation(previewUrl: string, productionUrl: string): PreviewIsolation {
+-  const parse = (url: string, label: string): { host: string; database: string } => {
++  const parse = (url: string, reference: boolean): { host: string; database: string } => {
++    const label = reference ? "production DATABASE_URL" : "preview DATABASE_URL";
+     let parsed: URL;
+     try {
+       parsed = new URL(url);
+@@ -87,12 +90,18 @@
+       throw new Error(`${label} is not a valid database URL`);
+     }
+     if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") throw new Error(`${label} must be a PostgreSQL URL`);
+-    const database = parsed.pathname.replace(/^\//, "");
+-    if (!parsed.hostname || !database) throw new Error(`${label} must include a host and database name`);
+-    return { host: parsed.hostname.toLowerCase(), database };
++    const host = canonicalHost(parsed.hostname.replace(/\.$/, ""));
++    const database = parsed.pathname.slice(1);
++    if (!safeName(host) || !safeName(database) || host.endsWith(".")) throw new Error(`${label} must include a host and database name`);
++    // The production reference may be a credential-free URL. Reject parameters
++    // that can change the pg connection target after this hostname check.
++    if (!reference || parsed.username || parsed.password) {
++      assertDatabaseUrl(parsed);
++    } else if (parsed.search || parsed.hash) throw new Error("configuration");
++    return { host, database };
+   };
+-  const preview = parse(previewUrl, "preview DATABASE_URL");
+-  const production = parse(productionUrl, "production DATABASE_URL");
++  const preview = parse(previewUrl, false);
++  const production = parse(productionUrl, true);
+   if (preview.host === production.host) throw new Error("preview DATABASE_URL points at the production endpoint");
+   if (preview.database !== production.database) {
+     // A different database can still be the same tenant; require a different branch host above.
+@@ -106,8 +115,12 @@
+   };
+ }
+ 
+-/** Read-only sanity check used by the CLI; no writes and no content. */
+-export async function readPreviewJournalMin(pool: Pick<Pool, "query">): Promise<number | null> {
+-  const row = (await pool.query<{ n: number | null }>("SELECT max(ordinal)::int AS n FROM neon_migrations.journal")).rows[0];
+-  return typeof row?.n === "number" ? row.n : null;
++/** Exact read-only release check. Missing or partially applied journals fail closed. */
++export async function verifyPreviewJournal(pool: Pick<Pool, "query">, manifest: JournalEntry[]): Promise<number> {
++  const history = (await pool.query<JournalEntry>(
++    "SELECT ordinal,name,checksum FROM neon_migrations.journal ORDER BY ordinal",
++  )).rows;
++  assertJournalPrefix(history, manifest);
++  if (!history.length || history.length !== manifest.length) throw new Error("migration_journal_incomplete");
++  return history.length;
+ }
+diff --git a/lib/scan/notify-due-schedules.test.ts b/lib/scan/notify-due-schedules.test.ts
+--- a/lib/scan/notify-due-schedules.test.ts
++++ b/lib/scan/notify-due-schedules.test.ts
+@@ -22,10 +22,16 @@
+   occurrence?: { id: string; outcome: string; workspace_id: string; location_id: string };
+   recipients?: string[];
+   notification?: () => Promise<unknown>;
++  settlement?: (outcome: string) => number;
++  failControl?: string;
+   existingNotification?: unknown;
+ } = {}) {
+-  query.mockImplementation(async (text: unknown) => {
++  query.mockImplementation(async (text: unknown, params: unknown[] = []) => {
+     const sql = String(text);
++    if (sql === options.failControl) throw new Error("fixture_control_failure");
++    if (sql.includes("UPDATE reminder_occurrences SET outcome")) {
++      return { rows: [], rowCount: options.settlement?.(String(params[1])) ?? 1 };
++    }
+     if (sql.includes("reminders_consistent")) return { rows: options.facts === undefined ? [scope] : [options.facts] };
+     if (sql.includes("INSERT INTO reminder_occurrences")) {
+       return { rows: [options.occurrence ?? { id: "occ-1", outcome: "pending", workspace_id: "ws-1", location_id: "loc-1" }], rowCount: 1 };
+@@ -104,6 +110,51 @@
+     expect(await notifyDueSchedules(NOW)).toMatchObject({ due: 1, notified: 0, skipped: 0, failed: 0, duplicate: 1 });
+     expect(calls("UPDATE reminder_occurrences SET outcome")[0]?.[1]).toEqual(["occ-1", "delivered", null]);
+     expect(calls("INSERT INTO reminder_recipient_results")[0]?.[1]?.[2]).toBe("duplicate");
++  });
++
++  it.each(["delivery", "retry"])("rolls back a failed %s settlement before releasing the savepoint", async phase => {
++    if (phase === "delivery") dueSchedules.mockResolvedValueOnce([schedule]);
++    else pendingOccurrences.mockResolvedValueOnce([{
++      id: "occ-1", scheduleId: schedule.id, scheduledAt: schedule.scheduledAt,
++      workspaceId: schedule.workspaceId, locationId: schedule.locationId,
++    }]);
++    client({ settlement: outcome => {
++      if (outcome === "delivered") throw new Error("fixture_settlement_failure");
++      return 1;
++    } });
++    expect(await notifyDueSchedules(NOW)).toMatchObject({ notified: 0, failed: 1, skipped: 0, duplicate: 0 });
++    const transitions = query.mock.calls.flatMap(([sql, params]) => {
++      if (String(sql).includes("SAVEPOINT")) return [sql];
++      if (String(sql).includes("UPDATE reminder_occurrences SET outcome")) return [params[1]];
++      return [];
++    });
++    expect(transitions).toEqual([
++      `SAVEPOINT reminder_${phase}`, "delivered", `ROLLBACK TO SAVEPOINT reminder_${phase}`,
++      "failed", `RELEASE SAVEPOINT reminder_${phase}`,
++    ]);
++  });
++
++  it("does not report a duplicate when the occurrence update affects no rows", async () => {
++    dueSchedules.mockResolvedValueOnce([schedule]);
++    client({
++      notification: async () => ({ rows: [], rowCount: 0 }),
++      existingNotification: { workspace_id: "ws-1", user_id: "user-1", kind: "schedule.due" },
++      settlement: outcome => outcome === "delivered" ? 0 : 1,
++    });
++    expect(await notifyDueSchedules(NOW)).toMatchObject({ notified: 0, failed: 1, skipped: 0, duplicate: 0 });
++  });
++
++  it("aborts the outer transaction if even the failure record cannot be persisted", async () => {
++    dueSchedules.mockResolvedValueOnce([schedule]);
++    client({ settlement: () => 0 });
++    await expect(notifyDueSchedules(NOW)).rejects.toThrow("reminder_settlement_conflict");
++  });
++
++  it.each(["SAVEPOINT", "RELEASE SAVEPOINT"])("propagates %s errors without rolling back to a missing savepoint", async command => {
++    dueSchedules.mockResolvedValueOnce([schedule]);
++    client({ failControl: `${command} reminder_delivery` });
++    await expect(notifyDueSchedules(NOW)).rejects.toThrow("fixture_control_failure");
++    expect(calls("ROLLBACK TO SAVEPOINT")).toHaveLength(0);
+   });
+ 
+   it("persists a transient insert failure for the next tick, without retrying inside the same tick", async () => {
+@@ -142,6 +193,7 @@
+       if (sql.includes("reminders_consistent")) return { rows: [scope] };
+       if (sql.includes("INSERT INTO reminder_occurrences")) return { rows: [{ id: "occ-1", outcome: "pending", workspace_id: "ws-1", location_id: "loc-1" }], rowCount: 1 };
+       if (sql.includes("SELECT DISTINCT r.user_id")) return { rows: recipients.map(user_id => ({ user_id })) };
++      if (sql.includes("UPDATE reminder_occurrences SET outcome")) return { rows: [], rowCount: 1 };
+       if (sql.includes("INSERT INTO workspace_notifications")) {
+         inserts += 1;
+         throw new Error("fixture_transient");
+diff --git a/lib/scan/notify-due-schedules.ts b/lib/scan/notify-due-schedules.ts
+--- a/lib/scan/notify-due-schedules.ts
++++ b/lib/scan/notify-due-schedules.ts
+@@ -170,12 +170,13 @@
+ }
+ 
+ async function settle(client: PoolClient, occurrenceId: string, outcome: "delivered" | "skipped" | "failed", error: string | null): Promise<void> {
+-  await client.query(
++  const settled = await client.query(
+     `UPDATE reminder_occurrences SET outcome=$2, last_error=$3, attempt_count=attempt_count+1,
+        completed_at=CASE WHEN $2='failed' THEN NULL ELSE now() END
+      WHERE id=$1 AND outcome IN ('pending','failed')`,
+     [occurrenceId, outcome, error],
+   );
++  if (settled.rowCount !== 1) throw new Error("reminder_settlement_conflict");
+ }
+ 
+ async function attemptDelivery(
+@@ -187,10 +188,11 @@
+   savepoint: string,
+ ): Promise<DeliveryCounts> {
+   const counts = zeroCounts();
++  // A notice and its settlement must survive together. Let transaction-control
++  // errors abort the outer page instead of trying to reuse a missing savepoint.
++  await client.query(`SAVEPOINT ${savepoint}`);
+   try {
+-    await client.query(`SAVEPOINT ${savepoint}`);
+     const result = await deliver(client, occurrenceId, workspaceId, scope.slug ? `/owner/${scope.slug}` : null, userIds);
+-    await client.query(`RELEASE SAVEPOINT ${savepoint}`);
+     if (result.delivered + result.duplicate === 0) {
+       await settle(client, occurrenceId, "skipped", null);
+       counts.skipped = 1;
+@@ -204,6 +206,7 @@
+     await settle(client, occurrenceId, "failed", "notification_failed");
+     counts.failed = 1;
+   }
++  await client.query(`RELEASE SAVEPOINT ${savepoint}`);
+   return counts;
+ }
+ 
+diff --git a/scripts/neon/migrations.test.ts b/scripts/neon/migrations.test.ts
+new file mode 100644
+--- /dev/null
++++ b/scripts/neon/migrations.test.ts
+@@ -0,0 +1,63 @@
++import type { Pool } from "pg";
++import { describe, expect, it, vi } from "vitest";
++import { applyMigrations, migrationManifest, type JournalEntry } from "./migrations";
++
++const first = { name: "0001_one.sql", sql: "SELECT 1" };
++const second = { name: "0002_two.sql", sql: "SELECT 2" };
++const ordered = [first, second];
++
++function fixture(history: JournalEntry[] = [], failLock = false) {
++  const statements: string[] = [];
++  const release = vi.fn();
++  const query = vi.fn(async (sql: string, values?: unknown[]) => {
++    statements.push(sql);
++    if (failLock && sql.includes("pg_advisory_xact_lock")) throw new Error("lock_timeout");
++    if (sql.startsWith("INSERT INTO neon_migrations.journal")) {
++      expect(values).toEqual([2, second.name, migrationManifest(ordered)[1].checksum]);
++    }
++    return { rows: sql.startsWith("SELECT ordinal") ? history : [] };
++  });
++  const connect = vi.fn(async () => ({ query, release }));
++  return { pool: { connect } as unknown as Pool, connect, release, statements };
++}
++
++describe("owner migration runner", () => {
++  it("refuses gaps and duplicate numeric prefixes before connecting", async () => {
++    const db = fixture();
++    for (const invalid of [
++      [], [second], [second, first],
++      [first, { ...second, name: "0003_gap.sql" }],
++      [first, { ...second, name: "0001_two.sql" }],
++    ]) await expect(applyMigrations(db.pool, invalid)).rejects.toThrow("migration_order_invalid");
++    expect(db.connect).not.toHaveBeenCalled();
++  });
++
++  it("uses a bounded transaction and advances only the verified suffix", async () => {
++    const db = fixture(migrationManifest([first]));
++    await expect(applyMigrations(db.pool, ordered)).resolves.toEqual([second.name]);
++    expect(db.statements.slice(0, 4)).toEqual([
++      "BEGIN",
++      "SET LOCAL lock_timeout = '5s'",
++      "SET LOCAL statement_timeout = '120s'",
++      "SELECT pg_advisory_xact_lock(1936549221, 3)",
++    ]);
++    expect(db.statements).not.toContain(first.sql);
++    expect(db.statements.slice(-3)).toEqual([second.sql, expect.stringContaining("INSERT INTO neon_migrations.journal"), "COMMIT"]);
++    expect(db.release).toHaveBeenCalledWith(false);
++  });
++
++  it("fails before DDL when the advisory lock times out", async () => {
++    const db = fixture([], true);
++    await expect(applyMigrations(db.pool, ordered)).rejects.toThrow("lock_timeout");
++    expect(db.statements.at(-1)).toBe("ROLLBACK");
++    expect(db.statements.some(sql => sql.includes("CREATE") || sql.includes("INSERT"))).toBe(false);
++    expect(db.release).toHaveBeenCalledWith(false);
++  });
++
++  it("never advances a journal whose recorded SQL differs", async () => {
++    const db = fixture(migrationManifest([{ ...first, sql: first.sql + " " }]));
++    await expect(applyMigrations(db.pool, ordered)).rejects.toThrow("migration_checksum_mismatch");
++    expect(db.statements).not.toContain(second.sql);
++    expect(db.statements.at(-1)).toBe("ROLLBACK");
++  });
++});
+diff --git a/scripts/neon/migrations.ts b/scripts/neon/migrations.ts
+--- a/scripts/neon/migrations.ts
++++ b/scripts/neon/migrations.ts
+@@ -3,23 +3,43 @@
+ import type { Pool } from "pg";
+ 
+ export interface Migration { name: string; sql: string }
++export interface JournalEntry { ordinal: number; name: string; checksum: string }
+ export async function loadMigrations(): Promise<Migration[]> {
+   const directory = new URL("../../neon/migrations/", import.meta.url);
+   const names = (await readdir(directory)).filter(name => name.endsWith(".sql")).sort();
+   return Promise.all(names.map(async name => ({ name, sql: await readFile(new URL(name, directory), "utf8") })));
+ }
+ 
++/** Ordinals must match the filenames even on a fresh database with no journal yet. */
++export function migrationManifest(ordered: Migration[]): JournalEntry[] {
++  if (!ordered.length || ordered.some((entry, i) =>
++    !/^\d{4}_[a-z0-9_]+\.sql$/.test(entry.name) || Number(entry.name.slice(0, 4)) !== i + 1)) {
++    throw new Error("migration_order_invalid");
++  }
++  return ordered.map((entry, i) => ({
++    ordinal: i + 1,
++    name: entry.name,
++    checksum: createHash("sha256").update(entry.sql).digest("hex"),
++  }));
++}
++
++/** The owner can advance a verified prefix. Release checks must require the full journal. */
++export function assertJournalPrefix(history: JournalEntry[], manifest: JournalEntry[]): void {
++  if (history.length > manifest.length || history.some((row, i) =>
++    row.ordinal !== manifest[i].ordinal || row.name !== manifest[i].name)) throw new Error("migration_history_mismatch");
++  if (history.some((row, i) => row.checksum !== manifest[i].checksum)) throw new Error("migration_checksum_mismatch");
++}
++
+ /** Owner-only runner. One locked transaction covers DDL and its immutable journal. */
+ export async function applyMigrations(pool: Pool, migrations?: Migration[]): Promise<string[]> {
+   const ordered = migrations ?? await loadMigrations();
+-  if (!ordered.length || ordered.some((entry, i) => !/^\d{4}_[a-z0-9_]+\.sql$/.test(entry.name) || (i > 0 && entry.name <= ordered[i - 1].name))) {
+-    throw new Error("migration_order_invalid");
+-  }
+-  const checksums = ordered.map(entry => createHash("sha256").update(entry.sql).digest("hex"));
++  const manifest = migrationManifest(ordered);
+   const client = await pool.connect();
+   let destroy = false;
+   try {
+     await client.query("BEGIN");
++    await client.query("SET LOCAL lock_timeout = '5s'");
++    await client.query("SET LOCAL statement_timeout = '120s'");
+     await client.query("SELECT pg_advisory_xact_lock(1936549221, 3)");
+     await client.query(`CREATE SCHEMA IF NOT EXISTS neon_migrations;
+       REVOKE ALL ON SCHEMA neon_migrations FROM PUBLIC;
+@@ -28,13 +48,12 @@
+         checksum text NOT NULL CHECK (checksum ~ '^[a-f0-9]{64}$'),
+         applied_at timestamptz NOT NULL DEFAULT now()
+       ); REVOKE ALL ON neon_migrations.journal FROM PUBLIC`);
+-    const history = (await client.query<{ordinal:number;name:string;checksum:string}>("SELECT ordinal,name,checksum FROM neon_migrations.journal ORDER BY ordinal")).rows;
+-    if (history.length > ordered.length || history.some((entry, i) => entry.ordinal !== i + 1 || entry.name !== ordered[i]?.name)) throw new Error("migration_history_mismatch");
+-    if (history.some((entry, i) => entry.checksum !== checksums[i])) throw new Error("migration_checksum_mismatch");
++    const history = (await client.query<JournalEntry>("SELECT ordinal,name,checksum FROM neon_migrations.journal ORDER BY ordinal")).rows;
++    assertJournalPrefix(history, manifest);
+     const applied: string[] = [];
+     for (let i = history.length; i < ordered.length; i++) {
+       await client.query(ordered[i].sql);
+-      await client.query("INSERT INTO neon_migrations.journal(ordinal,name,checksum) VALUES($1,$2,$3)", [i + 1, ordered[i].name, checksums[i]]);
++      await client.query("INSERT INTO neon_migrations.journal(ordinal,name,checksum) VALUES($1,$2,$3)", [i + 1, ordered[i].name, manifest[i].checksum]);
+       applied.push(ordered[i].name);
+     }
+     await client.query("COMMIT");
+diff --git a/scripts/neon/preview-branch.ts b/scripts/neon/preview-branch.ts
+--- a/scripts/neon/preview-branch.ts
++++ b/scripts/neon/preview-branch.ts
+@@ -1,18 +1,19 @@
+ import { Pool } from "pg";
++import { loadMigrations, migrationManifest } from "./migrations";
+ 
+ import {
+   assertPreviewIsolation,
+   buildPreviewBranchPlan,
+   PREVIEW_BRANCH_MAX_DAYS,
++  verifyPreviewJournal,
+ } from "../../lib/operations/preview-databases";
+ 
+ /**
+  * `pnpm preview:db plan --pr N --slug S [--parent production] [--days N]`
+  * `pnpm preview:db verify`  (reads PREVIEW_DATABASE_URL + PRODUCTION_DATABASE_URL)
+  *
+- * Plans a schema-only Neon preview branch or verifies that a preview database
+- * URL is isolated from production. It never creates a branch; executing the
+- * printed command is an owner action. URLs are never printed.
++ * Check provider branch identity independently. The verifier compares endpoints
++ * and reads only the preview journal. It never creates a branch or prints URLs.
+  */
+ const HELP = `Preview database (plan / verify)
+ 
+@@ -20,10 +21,10 @@
+   pnpm preview:db plan --pr <number> --slug <slug> [--parent production] [--days ${1}-${PREVIEW_BRANCH_MAX_DAYS}]
+   pnpm preview:db verify
+ 
+-plan   prints the schema-only Neon branch name, create/migrate/cleanup commands
+-verify reads PREVIEW_DATABASE_URL and PRODUCTION_DATABASE_URL, fails unless the
+-       preview host/database are a different branch from production, and prints
+-       a read-only journal check
++plan   prints the schema-only Neon branch name, operator guidance and expiry
++verify compares PREVIEW_DATABASE_URL with a credential-free PRODUCTION_DATABASE_URL
++       reference and requires a full preview journal with matching checksums
++       after an independent branch identity check
+ 
+ No hosted branch is created and no URL is printed.`;
+ 
+@@ -42,25 +43,25 @@
+     return;
+   }
+   const isolation = assertPreviewIsolation(previewUrl, productionUrl);
++  const manifest = migrationManifest(await loadMigrations());
+   const pool = new Pool({
+     connectionString: previewUrl,
+     max: 1,
+     connectionTimeoutMillis: 10_000,
++    query_timeout: 10_000,
+     application_name: "sme-preview-db-verify",
+     options: "-c default_transaction_read_only=on",
+   });
+   try {
+-    const journal = (await pool.query<{ n: number | null }>("SELECT max(ordinal)::int AS n FROM neon_migrations.journal")).rows[0];
++    const journalMaxOrdinal = await verifyPreviewJournal(pool, manifest);
+     console.log(JSON.stringify({
+-      isolated: true,
++      distinctEndpoint: true,
++      journalVerified: true,
+       previewHost: isolation.previewHost,
+       previewDatabase: isolation.previewDatabase,
+       productionHost: isolation.productionHost,
+-      journalMaxOrdinal: typeof journal?.n === "number" ? journal.n : null,
++      journalMaxOrdinal,
+     }, null, 2));
+-  } catch (error) {
+-    console.error(`preview isolation verification failed: ${error instanceof Error ? error.message : "unknown error"}`);
+-    process.exitCode = 1;
+   } finally {
+     await pool.end();
+   }
+@@ -90,9 +91,13 @@
+   try {
+     if (command === "plan") plan(argv);
+     else if (command === "verify") await verify();
+-    else throw new Error(`unknown command: ${command}`);
++    else throw new Error("unknown command");
+   } catch (error) {
+-    console.error(error instanceof Error ? error.message : "unknown error");
++    // Driver errors can include connection details. Emit only known categories.
++    const safe = ["migration_order_invalid", "migration_journal_incomplete", "migration_history_mismatch", "migration_checksum_mismatch"];
++    console.error(error instanceof Error && safe.includes(error.message)
++      ? error.message
++      : command === "verify" ? "preview_target_or_connection_failed" : "invalid_preview_plan_or_command");
+     process.exitCode = 1;
+   }
+ }
+diff --git a/scripts/neon/readiness.ts b/scripts/neon/readiness.ts
+--- a/scripts/neon/readiness.ts
++++ b/scripts/neon/readiness.ts
+@@ -1,13 +1,14 @@
+-import { createHash } from "node:crypto";
+ import { pathToFileURL } from "node:url";
+ import { Pool } from "pg";
+ import { is, getTableName } from "drizzle-orm";
+ import { PgTable, getTableConfig } from "drizzle-orm/pg-core";
+ import * as schema from "../../lib/db/schema";
+-import { loadMigrations } from "./migrations";
++import { assertJournalPrefix, loadMigrations, migrationManifest, type JournalEntry } from "./migrations";
++import { releaseContractSql } from "./release-contract";
+ import { retainedFunctions } from "./catalog";
+ import { assertDatabaseUrl, assertTarget } from "./target";
+ type Env = Record<string, string | undefined>;
++const isNeonHost = (host: string) => host.toLowerCase().replace(/\.$/, "").endsWith(".neon.tech");
+ type Connection = {
+   query(
+     sql: string,
+@@ -43,6 +44,12 @@
+     direct = new URL(env.DATABASE_URL_UNPOOLED!),
+     auth = new URL(env.NEON_AUTH_BASE_URL!);
+   for (const db of [app, direct]) assertDatabaseUrl(db);
++  if (direct.hostname.split(".")[0].toLowerCase().endsWith("-pooler")) throw new Error("target");
++  for (const url of [app, direct]) {
++    if (url.searchParams.getAll("sslmode").length > 1 ||
++        (isNeonHost(url.hostname) && !url.searchParams.has("sslmode")))
++      throw new Error("configuration");
++  }
+   if (
+     auth.protocol !== "https:" ||
+     auth.username ||
+@@ -109,7 +116,7 @@
+     failureCategory = "schema";
+     const identity = (
+       await db.query(
+-        "SELECT current_database() AS database, current_user AS migration_role",
++        "SELECT current_database() AS database, current_user AS migration_role, current_setting('neon.branch_id', true) AS branch_id",
+       )
+     ).rows[0];
+     if (identity?.database !== config.target.database)
+@@ -126,17 +133,12 @@
+         "SELECT ordinal,name,checksum FROM neon_migrations.journal ORDER BY ordinal",
+       )
+     ).rows;
+-    const migrations = await loadMigrations();
+-    if (
+-      history.length !== migrations.length ||
+-      history.some(
+-        (row, i) =>
+-          row.ordinal !== i + 1 ||
+-          row.name !== migrations[i].name ||
+-          row.checksum !==
+-            createHash("sha256").update(migrations[i].sql).digest("hex"),
+-      )
+-    )
++    const manifest = migrationManifest(await loadMigrations());
++    if (!history.every((row): row is JournalEntry & Record<string, unknown> =>
++      Number.isInteger(row.ordinal) && typeof row.name === "string" && typeof row.checksum === "string"))
++      return { status: "not_ready", category: "schema", target: config.target };
++    assertJournalPrefix(history, manifest);
++    if (history.length !== manifest.length || (await db.query(releaseContractSql)).rows.length !== 0)
+       return { status: "not_ready", category: "schema", target: config.target };
+     const tables = Object.values(schema)
+       .filter((value) => is(value, PgTable))
+@@ -193,7 +195,7 @@
+     const runtime = (
+       await appDb.query(
+         `
+-    SELECT current_database() AS database,
++    SELECT current_database() AS database, current_setting('neon.branch_id', true) AS branch_id,
+       pg_has_role(current_user, 'sme_app_runtime', 'USAGE') AS runtime_member,
+       has_schema_privilege(current_user, 'public', 'USAGE') AS schema_usage,
+       EXISTS (
+@@ -242,7 +244,9 @@
+         [identity.migration_role, tables],
+       )
+     ).rows[0];
+-    if (runtime?.database !== config.target.database)
++    if (runtime?.database !== config.target.database || runtime.branch_id !== identity.branch_id ||
++        (isNeonHost(new URL(config.url).hostname) && !identity.branch_id) ||
++        (env.NEON_READINESS_BRANCH_ID && identity.branch_id !== env.NEON_READINESS_BRANCH_ID))
+       return { status: "not_ready", category: "target", target: config.target };
+     if (
+       runtime.runtime_member !== true ||
+diff --git a/scripts/neon/release-0032.test.ts b/scripts/neon/release-0032.test.ts
+new file mode 100644
+--- /dev/null
++++ b/scripts/neon/release-0032.test.ts
+@@ -0,0 +1,47 @@
++import { describe, expect, it } from "vitest";
++import { loadMigrations, migrationManifest } from "./migrations";
++import { release0032 } from "./release-0032";
++import { releaseContractSql } from "./release-contract";
++
++const target = { project: "test-project", branch: "br-test", endpoint: "ep-test", database: "testdb" };
++
++describe("offline 0029 to 0032 release SQL", () => {
++  it("requires an explicit target and rejects a missing or renamed release step", async () => {
++    const files = await loadMigrations();
++    for (const bad of [{ branch: "" }, { endpoint: "host" }, { project: "bad name" }, { database: "db'" }]) {
++      expect(() => release0032(files, { ...target, ...bad })).toThrow("explicit_neon_target_required");
++    }
++    expect(() => release0032(files.slice(0, 31), target)).toThrow("release_migrations_mismatch");
++    files[30] = { ...files[30], name: "0031_other.sql" };
++    expect(() => release0032(files, target)).toThrow("release_migrations_mismatch");
++  });
++
++  it("scopes all operations to the writer and keeps inspection read-only", async () => {
++    const { preflight, verify, apply } = release0032(await loadMigrations(), target);
++    for (const sql of [preflight, verify, apply]) {
++      for (const value of Object.values(target)) expect(sql).toContain("IS NOT DISTINCT FROM '" + value + "'");
++      expect(sql).toContain("NOT pg_is_in_recovery()");
++    }
++    for (const sql of [preflight, verify]) {
++      expect(sql).not.toMatch(/\b(?:INSERT INTO|ALTER TABLE|CREATE TABLE|DELETE FROM|UPDATE public|SET ROLE)\b/i);
++    }
++    expect(verify).toContain(releaseContractSql);
++  });
++
++  it("embeds only the three exact LF sources, under one lock with an in-transaction postcheck", async () => {
++    const files = await loadMigrations();
++    const { apply } = release0032(files, target);
++    const order = ["release_target_mismatch", "SET LOCAL ROLE smeassistant_migrator", "pg_try_advisory_xact_lock",
++      "expected[1:29]", "unexpected_partial_schema", "embedded_sql_changed_30", "embedded_sql_changed_31",
++      "embedded_sql_changed_32", "unexpected_migration_history", "journal_postcheck_failed", releaseContractSql,
++      "contract_mismatch", "END\n$rollout$;"].map(token => apply.indexOf(token));
++    expect(order[0]).toBeGreaterThan(0);
++    expect(order).toEqual([...order].sort((a, b) => a - b));
++    expect(apply.match(/INSERT INTO neon_migrations\.journal/g)).toHaveLength(3);
++    expect(apply.match(/EXECUTE ddl;/g)).toHaveLength(3);
++    for (const entry of migrationManifest(files.slice(0, 32))) {
++      expect(apply).toContain([entry.ordinal, entry.name, entry.checksum].join(" "));
++      if (entry.ordinal > 29) expect(apply).toContain("$step$" + files[entry.ordinal - 1].sql + "$step$");
++    }
++  });
++});
+diff --git a/scripts/neon/release-0032.ts b/scripts/neon/release-0032.ts
+new file mode 100644
+--- /dev/null
++++ b/scripts/neon/release-0032.ts
+@@ -0,0 +1,116 @@
++import { pathToFileURL } from "node:url";
++import { loadMigrations, migrationManifest, type Migration } from "./migrations";
++import { releaseContractSql } from "./release-contract";
++
++/** Offline SQL generator. No database connection or implicit environment selection. */
++export type Target = { project: string; branch: string; endpoint: string; database: string };
++
++export function release0032(files: Migration[], t: Target) {
++  if (!/^[a-z0-9-]+$/.test(t.project) || !/^br-[a-z0-9-]+$/.test(t.branch) ||
++      !/^ep-[a-z0-9-]+$/.test(t.endpoint) || !/^[a-zA-Z0-9_-]+$/.test(t.database) ||
++      [t.project, t.branch, t.endpoint, t.database].some(value => !value || typeof value !== "string"))
++    throw new Error("explicit_neon_target_required");
++
++  const manifest = migrationManifest(files.slice(0, 32));
++  if (manifest.length !== 32 || manifest.slice(29).map(item => item.name).join(",") !==
++      "0030_recheck_preferences.sql,0031_reminder_occurrences.sql,0032_review_reply_bindings.sql")
++    throw new Error("release_migrations_mismatch");
++
++  const target = `current_database() IS NOT DISTINCT FROM '${t.database}'
++    AND current_setting('neon.project_id', true) IS NOT DISTINCT FROM '${t.project}'
++    AND current_setting('neon.branch_id', true) IS NOT DISTINCT FROM '${t.branch}'
++    AND current_setting('neon.endpoint_id', true) IS NOT DISTINCT FROM '${t.endpoint}'
++    AND NOT pg_is_in_recovery()`;
++  const expected = manifest.map(m => `'${m.ordinal} ${m.name} ${m.checksum}'`).join(",\n    ");
++  const observed = `SELECT array_agg(ordinal::text || ' ' || name || ' ' || checksum ORDER BY ordinal)
++    FROM neon_migrations.journal`;
++  const clean = `SELECT count(*) = 0 FROM (
++    SELECT c.relname FROM pg_catalog.pg_class c WHERE c.relnamespace='public'::regnamespace
++      AND c.relname IN ('location_scan_inputs','rescan_reminders','reminder_occurrences',
++                        'reminder_recipient_results','review_reply_bindings','reminder_occurrences_pending_idx')
++    UNION ALL
++    SELECT p.proname FROM pg_catalog.pg_proc p WHERE p.pronamespace='public'::regnamespace
++      AND p.proname IN ('guard_managed_review_approval','guard_managed_review_delivery')
++    UNION ALL
++    SELECT tgname FROM pg_catalog.pg_trigger WHERE tgrelid IN ('public.deliveries'::regclass,'public.output_versions'::regclass)
++      AND tgname IN ('managed_review_approval_guard','managed_review_delivery_guard')
++  ) occupied`;
++  const rights = `has_schema_privilege('smeassistant_migrator','public','CREATE')
++    AND has_table_privilege('smeassistant_migrator','neon_migrations.journal','SELECT')
++    AND has_table_privilege('smeassistant_migrator','neon_migrations.journal','INSERT')
++    AND has_table_privilege('smeassistant_migrator','public.output_versions','TRIGGER')
++    AND has_table_privilege('smeassistant_migrator','public.deliveries','TRIGGER')
++    AND NOT EXISTS (
++      SELECT 1 FROM unnest(ARRAY['app_users','locations','workspaces','scan_schedules',
++        'workspace_notifications','oauth_connections','output_versions','deliveries']) AS parent(tbl)
++      WHERE has_table_privilege('smeassistant_migrator',('public.'||tbl)::regclass,'REFERENCES') IS NOT TRUE
++    )`;
++  const steps = manifest.slice(29).map(m => {
++    const sql = files[m.ordinal-1].sql;
++    if (sql.includes("$step$") || sql.includes("$rollout$")) throw new Error("invalid_delimiter");
++    return `    ddl := $step$${sql}$step$;
++    IF encode(sha256(convert_to(ddl,'UTF8')),'hex') IS DISTINCT FROM '${m.checksum}' THEN
++      RAISE EXCEPTION 'embedded_sql_changed_${m.ordinal}';
++    END IF;
++    EXECUTE ddl;
++    INSERT INTO neon_migrations.journal(ordinal,name,checksum)
++      VALUES (${m.ordinal},'${m.name}','${m.checksum}');`;
++  }).join("\n");
++  const preflight = `-- Read only. Expect all flags true before initial apply, zero occupied release objects.
++SELECT (${target}) AS target_matches,
++  ((${observed}) IS NOT DISTINCT FROM (ARRAY[
++    ${expected}
++  ]::text[])[1:29]) AS journal_exact_29,
++  (${clean}) AS release_objects_absent,
++  (${rights}) AS migrator_privileges,
++  pg_has_role(current_user,'smeassistant_migrator','SET') AS can_assume_migrator;`;
++  const apply = `-- 0029 -> 0032 in one standalone statement. Require verified backup and rehearsal first.
++-- Retry only after reading the journal. A complete, valid 0032 is a verified no-op.
++DO $rollout$
++DECLARE
++  expected CONSTANT text[] := ARRAY[
++    ${expected}
++  ];
++  actual text[];
++  ddl text;
++  problems text;
++BEGIN
++  PERFORM set_config('search_path','pg_catalog,public',true);
++  PERFORM set_config('lock_timeout','5s',true);
++  IF (${target}) IS NOT TRUE THEN RAISE EXCEPTION 'release_target_mismatch'; END IF;
++  SET LOCAL ROLE smeassistant_migrator;
++  IF NOT pg_try_advisory_xact_lock(1936549221,3) THEN RAISE EXCEPTION 'migration_busy'; END IF;
++  IF (${rights}) IS NOT TRUE THEN RAISE EXCEPTION 'missing_migrator_privilege'; END IF;
++  actual := (${observed});
++  IF actual IS NOT DISTINCT FROM expected[1:29] THEN
++    IF (${clean}) IS NOT TRUE THEN RAISE EXCEPTION 'unexpected_partial_schema'; END IF;
++${steps}
++  ELSIF actual IS DISTINCT FROM expected THEN
++    RAISE EXCEPTION 'unexpected_migration_history';
++  END IF;
++  IF (${observed}) IS DISTINCT FROM expected THEN RAISE EXCEPTION 'journal_postcheck_failed'; END IF;
++  SELECT string_agg(issue, ', ' ORDER BY issue) INTO problems FROM (
++${releaseContractSql}
++  ) checks;
++  IF problems IS NOT NULL THEN RAISE EXCEPTION 'contract_mismatch: %', problems; END IF;
++END
++$rollout$;`;
++  const verify = `-- Read only. Require true, true and an empty issues array.
++SELECT (${target}) AS target_matches,
++  ((${observed}) IS NOT DISTINCT FROM ARRAY[
++    ${expected}
++  ]::text[]) AS journal_exact_32,
++  ARRAY(SELECT issue FROM (
++${releaseContractSql}
++  ) checks) AS issues;`;
++  return { preflight, apply, verify };
++}
++
++if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
++  const [mode, project, branch, endpoint, database] = process.argv.slice(2);
++  if (process.argv.length !== 7 || !project || !branch || !endpoint || !database ||
++      !["preflight", "apply", "verify"].includes(mode))
++    throw new Error("usage: release-0032.ts preflight|apply|verify project branch endpoint database");
++  const statements = release0032(await loadMigrations(), { project, branch, endpoint, database });
++  process.stdout.write(statements[mode as keyof typeof statements] + "\n");
++}
+diff --git a/scripts/neon/release-contract.test.ts b/scripts/neon/release-contract.test.ts
+new file mode 100644
+--- /dev/null
++++ b/scripts/neon/release-contract.test.ts
+@@ -0,0 +1,79 @@
++import { createHash } from "node:crypto";
++import { readFileSync } from "node:fs";
++import { getTableConfig } from "drizzle-orm/pg-core";
++import { describe, expect, it } from "vitest";
++import * as tables from "../../lib/db/schema/recheck";
++import { releaseContractSql } from "./release-contract";
++
++const ddl = [
++  "0030_recheck_preferences",
++  "0031_reminder_occurrences",
++  "0032_review_reply_bindings",
++].map(name => readFileSync(new URL(`../../neon/migrations/${name}.sql`, import.meta.url), "utf8"))
++  .join("\n").replaceAll("\r\n", "\n");
++
++const aliases: Record<string, string> = {
++  "timestamp with time zone": "timestamptz",
++  integer: "int4",
++  boolean: "bool",
++};
++
++describe("read-only release contract for 0030–0032", () => {
++  it("keeps the check standalone, using only metadata even before tables exist", () => {
++    expect(releaseContractSql).toMatch(/^WITH [\s\S]*SELECT issue FROM issues ORDER BY issue$/);
++    expect(releaseContractSql).not.toMatch(/;|\$\d|::regclass\b|\b(?:FROM|JOIN)\s+public\./i);
++    expect(releaseContractSql).not.toMatch(/\b(?:INSERT INTO|DELETE FROM|UPDATE public|ALTER TABLE|DROP TABLE)\b/i);
++  });
++
++  it("covers exactly the Drizzle columns, underlying SQL types and nullability", () => {
++    const expected = Object.values(tables).flatMap(table => {
++      const config = getTableConfig(table);
++      return config.columns.map(c => [config.name, c.name, aliases[c.getSQLType()] ?? c.getSQLType(), String(c.notNull)].join("."));
++    });
++    const actual = Array.from(releaseContractSql.matchAll(/\('([a-z_]+)','([a-z_]+)','([a-z0-9]+)',(true|false),/g),
++      m => m.slice(1).join("."));
++    expect(expected).toHaveLength(41);
++    expect(actual.sort()).toEqual(expected.sort());
++  });
++
++  it("pins each FK target, delete action and ordered conflict key from the SQL", () => {
++    const create = /CREATE TABLE public\.(\w+) \(\n([\s\S]*?)\n\);/g;
++    let fkCount = 0;
++    let keyCount = 0;
++    for (const [, table, body] of ddl.matchAll(create)) {
++      for (const line of body.split("\n").map(s => s.trim())) {
++        const fk = /^(\w+) uuid .*REFERENCES public\.(\w+)\(id\)(?: ON DELETE (CASCADE|SET NULL))?/.exec(line);
++        if (fk) {
++          const action = fk[3] === "CASCADE" ? "c" : fk[3] === "SET NULL" ? "n" : "a";
++          const required = line.includes("NOT NULL") || line.includes("PRIMARY KEY");
++          expect(releaseContractSql).toContain(`('${table}','${fk[1]}','uuid',${required},'${fk[2]}','${action}')`);
++          fkCount++;
++        }
++        const inline = /^(\w+) uuid PRIMARY KEY/.exec(line);
++        const group = /^(PRIMARY KEY|UNIQUE) \(([^)]+)\)/.exec(line);
++        if (inline || group) {
++          const names = (inline?.[1] ?? group![2]).split(", ").join("','");
++          const kind = group?.[1] === "UNIQUE" ? "u" : "p";
++          expect(releaseContractSql).toContain(`('${table}','${kind}',ARRAY['${names}'])`);
++          keyCount++;
++        }
++      }
++    }
++    expect([fkCount, keyCount]).toEqual([18, 7]);
++  });
++
++  it("pins both managed review guard bodies and their table and event bindings", () => {
++    const functions = [...ddl.matchAll(/CREATE FUNCTION public\.(\w+)\(\) RETURNS trigger[\s\S]*?AS \$\$([\s\S]*?)\$\$;/g)];
++    expect(functions).toHaveLength(2);
++    for (const [, name, body] of functions) {
++      const digest = createHash("sha256").update(body).digest("hex");
++      expect(releaseContractSql).toContain(`'${digest}'`);
++      const trigger = [...ddl.matchAll(/CREATE TRIGGER (\w+) BEFORE (INSERT|UPDATE OF (\w+)) ON public\.(\w+)\nFOR EACH ROW EXECUTE FUNCTION public\.(\w+)\(\);/g)]
++        .find(match => match[5] === name);
++      expect(trigger).toBeDefined();
++      const [, trig, , col, table] = trigger!;
++      const event = col ? `19,'${col}'` : "7,NULL";
++      expect(releaseContractSql).toContain(`('${table}','${trig}','${name}',${event},`);
++    }
++  });
++});
+diff --git a/scripts/neon/release-contract.ts b/scripts/neon/release-contract.ts
+new file mode 100644
+--- /dev/null
++++ b/scripts/neon/release-contract.ts
+@@ -0,0 +1,157 @@
++/**
++ * Catalog-only release gate for 0030–0032. Run on the same pinned database
++ * as the journal check. No merchant rows, runtime credentials or writes.
++ * FK deletion codes: c = cascade, a = no action, n = set null. Trigger type
++ * flags: 19 = BEFORE UPDATE ROW, 7 = BEFORE INSERT ROW. The two body digests
++ * pin the PL/pgSQL in 0032 with CRLF normalised. Update only for reviewed DDL.
++ */
++export const releaseContractSql = `WITH runtime AS (
++  SELECT (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'sme_app_runtime') AS oid
++), expected(tbl, col, typ, required, ref_table, del) AS (
++  VALUES
++    ('location_scan_inputs','location_id','uuid',true,'locations','c'),
++    ('location_scan_inputs','workspace_id','uuid',true,'workspaces','c'),
++    ('location_scan_inputs','ig_handle','text',false,NULL,NULL),
++    ('location_scan_inputs','revision','int4',true,NULL,NULL),
++    ('location_scan_inputs','updated_by','uuid',true,'app_users','a'),
++    ('location_scan_inputs','updated_at','timestamptz',true,NULL,NULL),
++    ('rescan_reminders','location_id','uuid',true,'locations','c'),
++    ('rescan_reminders','workspace_id','uuid',true,'workspaces','c'),
++    ('rescan_reminders','user_id','uuid',true,'app_users','c'),
++    ('rescan_reminders','schedule_id','uuid',true,'scan_schedules','c'),
++    ('rescan_reminders','calendar','text',true,NULL,NULL),
++    ('rescan_reminders','enabled','bool',true,NULL,NULL),
++    ('rescan_reminders','revision','int4',true,NULL,NULL),
++    ('rescan_reminders','changed_at','timestamptz',true,NULL,NULL),
++    ('reminder_occurrences','id','uuid',true,NULL,NULL),
++    ('reminder_occurrences','schedule_id','uuid',true,'scan_schedules','c'),
++    ('reminder_occurrences','scheduled_at','timestamptz',true,NULL,NULL),
++    ('reminder_occurrences','workspace_id','uuid',true,'workspaces','c'),
++    ('reminder_occurrences','location_id','uuid',true,'locations','c'),
++    ('reminder_occurrences','outcome','text',true,NULL,NULL),
++    ('reminder_occurrences','skipped_periods','int4',true,NULL,NULL),
++    ('reminder_occurrences','attempt_count','int4',true,NULL,NULL),
++    ('reminder_occurrences','last_error','text',false,NULL,NULL),
++    ('reminder_occurrences','completed_at','timestamptz',false,NULL,NULL),
++    ('reminder_occurrences','created_at','timestamptz',true,NULL,NULL),
++    ('reminder_recipient_results','occurrence_id','uuid',true,'reminder_occurrences','c'),
++    ('reminder_recipient_results','user_id','uuid',true,'app_users','c'),
++    ('reminder_recipient_results','outcome','text',true,NULL,NULL),
++    ('reminder_recipient_results','notification_id','uuid',false,'workspace_notifications','n'),
++    ('reminder_recipient_results','updated_at','timestamptz',true,NULL,NULL),
++    ('review_reply_bindings','version_id','uuid',true,'output_versions','c'),
++    ('review_reply_bindings','workspace_id','uuid',true,'workspaces','c'),
++    ('review_reply_bindings','location_id','uuid',true,'locations','c'),
++    ('review_reply_bindings','connection_id','uuid',false,'oauth_connections','n'),
++    ('review_reply_bindings','place_id','text',true,NULL,NULL),
++    ('review_reply_bindings','review_name','text',true,NULL,NULL),
++    ('review_reply_bindings','review_revision','text',true,NULL,NULL),
++    ('review_reply_bindings','facts_revision_id','uuid',false,NULL,NULL),
++    ('review_reply_bindings','expires_at','timestamptz',true,NULL,NULL),
++    ('review_reply_bindings','created_by','uuid',true,'app_users','a'),
++    ('review_reply_bindings','created_at','timestamptz',true,NULL,NULL)
++), rels AS (
++  SELECT e.tbl, c.oid, c.relrowsecurity, c.relacl
++  FROM (SELECT DISTINCT tbl FROM expected) e
++  LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = to_regnamespace('public')
++    AND c.relname = e.tbl AND c.relkind = 'r'
++), cols AS (
++  SELECT e.*, r.oid AS relid, a.attnum, a.atttypid, a.attnotnull
++  FROM expected e JOIN rels r USING (tbl)
++  LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = r.oid AND a.attname = e.col
++    AND a.attnum > 0 AND NOT a.attisdropped
++  WHERE r.oid IS NOT NULL
++), keys(tbl, kind, names) AS (
++  VALUES
++    ('location_scan_inputs','p',ARRAY['location_id']),
++    ('rescan_reminders','p',ARRAY['location_id','user_id']),
++    ('rescan_reminders','u',ARRAY['schedule_id','user_id']),
++    ('reminder_occurrences','p',ARRAY['id']),
++    ('reminder_occurrences','u',ARRAY['schedule_id','scheduled_at']),
++    ('reminder_recipient_results','p',ARRAY['occurrence_id','user_id']),
++    ('review_reply_bindings','p',ARRAY['version_id'])
++), guards(tbl, trigname, fn, timing, update_col, body_sha) AS (
++  VALUES
++    ('output_versions','managed_review_approval_guard','guard_managed_review_approval',19,'approval_state',
++      'ecef349fb36103352d10c4be9b97b163369a58737bce3e86eed9b6347bd1e88c'),
++    ('deliveries','managed_review_delivery_guard','guard_managed_review_delivery',7,NULL,
++      '2a01cbebf94ce39a509cd4384723715f0dfee31c89cd11d915ce3570c43ea5de')
++), issues(issue) AS (
++  SELECT 'role:sme_app_runtime' FROM runtime WHERE oid IS NULL
++  UNION ALL
++  SELECT 'table:' || tbl FROM rels WHERE oid IS NULL
++  UNION ALL
++  SELECT 'column:' || tbl || '.' || col FROM cols
++  WHERE atttypid IS DISTINCT FROM to_regtype('pg_catalog.' || typ)::oid
++    OR attnotnull IS DISTINCT FROM required
++  UNION ALL
++  SELECT 'foreign_key:' || x.tbl || '.' || x.col FROM cols x
++  WHERE x.ref_table IS NOT NULL AND NOT EXISTS (
++    SELECT 1 FROM pg_catalog.pg_constraint c
++    JOIN pg_catalog.pg_attribute a ON a.attrelid = c.confrelid AND a.attname = 'id' AND NOT a.attisdropped
++    WHERE c.conrelid = x.relid AND c.contype = 'f' AND c.convalidated
++      AND c.conkey = ARRAY[x.attnum] AND c.confkey = ARRAY[a.attnum]
++      AND c.confrelid = to_regclass('public.' || x.ref_table) AND c.confdeltype::text = x.del
++  )
++  UNION ALL
++  SELECT 'key:' || k.tbl || '.' || array_to_string(k.names, ',') FROM keys k JOIN rels r USING (tbl)
++  WHERE r.oid IS NOT NULL AND NOT EXISTS (
++    SELECT 1 FROM pg_catalog.pg_constraint c
++    JOIN pg_catalog.pg_index i ON i.indexrelid = c.conindid
++    WHERE c.conrelid = r.oid AND c.contype::text = k.kind AND c.convalidated
++      AND i.indisvalid AND i.indisready AND i.indisunique AND i.indimmediate
++      AND ARRAY(SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY AS ck(num,pos)
++        JOIN pg_catalog.pg_attribute a ON a.attrelid = r.oid AND a.attnum = ck.num
++        ORDER BY ck.pos) = k.names
++  )
++  UNION ALL
++  SELECT 'rls:' || r.tbl FROM rels r CROSS JOIN runtime u WHERE r.oid IS NOT NULL AND (
++    NOT r.relrowsecurity OR (SELECT count(*) FROM pg_catalog.pg_policy WHERE polrelid = r.oid) <> 1
++    OR NOT EXISTS (
++      SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = r.oid
++        AND p.polname = 'server_application' AND p.polpermissive AND p.polcmd = '*'
++        AND p.polroles = ARRAY[u.oid]
++        AND pg_get_expr(p.polqual, p.polrelid) = 'true'
++        AND pg_get_expr(p.polwithcheck, p.polrelid) = 'true'
++    )
++  )
++  UNION ALL
++  SELECT 'grants:' || r.tbl FROM rels r CROSS JOIN runtime u
++  WHERE r.oid IS NOT NULL AND u.oid IS NOT NULL AND (
++    NOT has_table_privilege(u.oid, r.oid, 'SELECT') OR NOT has_table_privilege(u.oid, r.oid, 'INSERT')
++    OR has_table_privilege(u.oid, r.oid, 'DELETE,TRUNCATE,TRIGGER')
++    OR CASE WHEN r.tbl = 'review_reply_bindings' THEN has_any_column_privilege(u.oid, r.oid, 'UPDATE')
++            ELSE NOT has_table_privilege(u.oid, r.oid, 'UPDATE') END
++    OR EXISTS (SELECT 1 FROM aclexplode(r.relacl) WHERE grantee = 0)
++  )
++  UNION ALL
++  SELECT 'index:reminder_occurrences_pending_idx' FROM rels r
++  WHERE r.tbl = 'reminder_occurrences' AND r.oid IS NOT NULL AND NOT EXISTS (
++    SELECT 1 FROM pg_catalog.pg_index i
++    WHERE i.indrelid = r.oid AND i.indexrelid = to_regclass('public.reminder_occurrences_pending_idx')
++      AND i.indisvalid AND i.indisready
++      AND pg_get_indexdef(i.indexrelid) = 'CREATE INDEX reminder_occurrences_pending_idx ON public.reminder_occurrences USING btree (created_at, id) WHERE (outcome = ANY (ARRAY[''pending''::text, ''failed''::text]))'
++  )
++  UNION ALL
++  SELECT 'function:' || g.fn FROM guards g CROSS JOIN runtime u WHERE NOT EXISTS (
++    SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_language l ON l.oid = p.prolang
++    WHERE p.oid = to_regprocedure('public.' || g.fn || '()')
++      AND p.prorettype = 'pg_catalog.trigger'::regtype AND l.lanname = 'plpgsql'
++      AND NOT p.prosecdef AND p.proconfig && ARRAY['search_path=""','search_path=']
++      AND encode(sha256(convert_to(replace(p.prosrc, chr(13), ''), 'UTF8')), 'hex') = g.body_sha
++      AND has_function_privilege(u.oid, p.oid, 'EXECUTE')
++      AND NOT EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f',p.proowner))) WHERE grantee = 0)
++  )
++  UNION ALL
++  SELECT 'trigger:' || g.trigname FROM guards g WHERE NOT EXISTS (
++    SELECT 1 FROM pg_catalog.pg_trigger t
++    WHERE t.tgrelid = to_regclass('public.' || g.tbl) AND t.tgname = g.trigname
++      AND t.tgfoid = to_regprocedure('public.' || g.fn || '()') AND t.tgtype = g.timing
++      AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal AND t.tgqual IS NULL
++      AND t.tgattr::text = CASE WHEN g.update_col IS NULL THEN '' ELSE (
++        SELECT attnum::text FROM pg_catalog.pg_attribute
++        WHERE attrelid = t.tgrelid AND attname = g.update_col AND NOT attisdropped
++      ) END
++  )
++)
++SELECT issue FROM issues ORDER BY issue`;
+diff --git a/scripts/neon/verify-migrations.ts b/scripts/neon/verify-migrations.ts
+--- a/scripts/neon/verify-migrations.ts
++++ b/scripts/neon/verify-migrations.ts
+@@ -2,6 +2,7 @@
+ import { startNeonDatabaseFixture } from "../../test/integration/neon-database";
+ import { applyMigrations } from "./migrations";
+ import { verifyCatalog } from "./catalog";
++import { releaseContractSql } from "./release-contract";
+ 
+ // Always creates and destroys its own labeled loopback fixture. Ambient URLs are ignored.
+ const fixture = await startNeonDatabaseFixture("test");
+@@ -10,6 +11,8 @@
+   await owner.query("CREATE ROLE sme_app_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS");
+   const applied = await applyMigrations(owner);
+   const catalog = await verifyCatalog(owner);
++  const issues = (await owner.query(releaseContractSql)).rows;
++  if (issues.length) throw new Error("release_contract_mismatch: " + issues.map(row => row.issue).join(", "));
+   const replay = await applyMigrations(owner);
+   console.log(JSON.stringify({ applied, replay, ...catalog }, null, 2));
+ } finally { await owner.end(); fixture.stop(); }
+diff --git a/test/integration/neon-schema.integration.test.ts b/test/integration/neon-schema.integration.test.ts
+--- a/test/integration/neon-schema.integration.test.ts
++++ b/test/integration/neon-schema.integration.test.ts
+@@ -37,14 +37,16 @@
+   });
+   it("rolls back interrupted DDL and journal together, then permits retry", async () => {
+     const migrations = await loadMigrations();
+-    await expect(applyMigrations(owner, [...migrations, { name: "0099_probe.sql", sql: "CREATE TABLE public.interruption_probe(id integer); SELECT 1/0;" }])).rejects.toThrow();
++    const probe = String(migrations.length + 1).padStart(4, "0");
++    await expect(applyMigrations(owner, [...migrations, { name: `${probe}_probe.sql`, sql: "CREATE TABLE public.interruption_probe(id integer); SELECT 1/0;" }])).rejects.toMatchObject({ code: "22012" });
+     expect((await owner.query("SELECT to_regclass('public.interruption_probe') AS relation")).rows[0].relation).toBeNull();
+     expect((await owner.query("SELECT count(*)::int AS n FROM neon_migrations.journal")).rows[0].n).toBe(32);
+     expect(await applyMigrations(owner)).toEqual([]);
+   });
+   it("rolls back a cancelled in-flight migration before a clean retry", async () => {
+     const migrations = await loadMigrations();
+-    const running = applyMigrations(owner, [...migrations, {name:"0099_cancel.sql", sql:"CREATE TABLE public.cancel_probe(id int); SELECT pg_sleep(30) /* task3_cancel */;"}]);
++    const next = String(migrations.length + 1).padStart(4, "0");
++    const running = applyMigrations(owner, [...migrations, {name:`${next}_cancel.sql`, sql:"CREATE TABLE public.cancel_probe(id int); SELECT pg_sleep(30) /* task3_cancel */;"}]);
+     // Attach immediately so cancellation cannot become an unhandled rejection.
+     const result = running.then(() => "unexpected_success", error => (error as {code:string}).code);
+     let pid: number | undefined;
+diff --git a/tests/neon-readiness.test.ts b/tests/neon-readiness.test.ts
+--- a/tests/neon-readiness.test.ts
++++ b/tests/neon-readiness.test.ts
+@@ -2,6 +2,18 @@
+ import { readiness } from "../scripts/neon/readiness";
+ const env = { DATABASE_URL:'postgresql://user:credential@127.0.0.1:5432/owned_test', DATABASE_URL_UNPOOLED:'postgresql://owner:credential@127.0.0.1:5432/owned_test', NEON_AUTH_BASE_URL:'https://auth.example.test/auth', NEON_AUTH_COOKIE_SECRET:'x'.repeat(32), APP_ORIGIN:'https://app.example.test', NEXT_PUBLIC_SITE_URL:'https://app.example.test', NEON_READINESS_HOST:'127.0.0.1', NEON_READINESS_DATABASE:'owned_test' };
+ describe('sanitized read-only readiness',()=>{
++ it.each([
++   ['postgresql://owner:credential@ep-example-pooler.region.neon.tech/owned_test?sslmode=require','ep-example.region.neon.tech'],
++   ['postgresql://owner:credential@ep-example.region.neon.tech/owned_test','ep-example.region.neon.tech'],
++   ['postgresql://owner:credential@ep-example.region.neon.tech./owned_test','ep-example.region.neon.tech.'],
++   [env.DATABASE_URL_UNPOOLED+'?sslmode=require&sslmode=verify-full','127.0.0.1'],
++ ])('blocks a pooled migration URL or ambiguous TLS before connecting',async (direct,host)=>{
++   const connect=vi.fn();
++   const app='postgresql://user:credential@'+host+'/owned_test?sslmode=require';
++   const result=await readiness({...env,DATABASE_URL:app,DATABASE_URL_UNPOOLED:direct,NEON_READINESS_HOST:host},connect);
++   expect(result.status).toBe('not_ready');
++   expect(connect).not.toHaveBeenCalled();
++ });
+  it.each(['DATABASE_URL','DATABASE_URL_UNPOOLED','NEON_AUTH_BASE_URL','NEON_AUTH_COOKIE_SECRET','APP_ORIGIN','NEXT_PUBLIC_SITE_URL','NEON_READINESS_HOST','NEON_READINESS_DATABASE'])('rejects missing %s before connecting', async key=>{const connect=vi.fn();expect((await readiness({...env,[key]:''},connect)).status).toBe('not_ready');expect(connect).not.toHaveBeenCalled();});
+  it.each([{NEON_AUTH_BASE_URL:'postgresql://user:credential@db/auth'},{NEON_AUTH_BASE_URL:'https://user:credential@auth.example.test/auth'},{NEON_AUTH_COOKIE_SECRET:'NEON_AUTH_COOKIE_SECRET'},{NEXT_PUBLIC_SITE_URL:'https://other.example.test'},{NEON_READINESS_DATABASE:'other'},{DATABASE_URL_UNPOOLED:'postgresql://owner:credential@elsewhere/owned_test'},{DATABASE_URL_UNPOOLED:env.DATABASE_URL_UNPOOLED+'?host=elsewhere'},{DATABASE_URL_UNPOOLED:'postgresql://owner:credential@127.0.0.1:7777/owned_test'}])('rejects invalid config %j',async delta=>{const connect=vi.fn();expect((await readiness({...env,...delta},connect)).status).toBe('not_ready');expect(connect).not.toHaveBeenCalled();});
+  it('sanitizes connection failures',async()=>{const result=await readiness(env,async()=>{throw new Error(env.DATABASE_URL)});expect(result.category).toBe('connection');expect(JSON.stringify(result)).not.toContain('credential');});
